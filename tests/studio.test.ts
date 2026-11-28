@@ -298,6 +298,19 @@ test("a long draft gets one spoken CTA at a chapter transition without changing 
   assert.equal(addViewerPrompt({ ...draft, duration_seconds: 90 }).scenes.length, 12);
 });
 
+test("a like-only line does not suppress the subscription request in an imported long draft", async () => {
+  const { addViewerPrompt } = await import("../src/lib/studio-growth.ts");
+  const draft=normalizeDraft({duration_seconds:600,scenes:[
+    {narration:"Here is the opening question.",search_queries:["student reading"]},
+    {narration:"Like this video if the example helped.",search_queries:["student writing"]},
+    {narration:"Here is the final practical takeaway.",search_queries:["study notes"]},
+  ]});
+  const result=addViewerPrompt(draft);
+  assert.equal(result.scenes.filter(scene=>/\bsubscribe\b/i.test(scene.narration)).length,1);
+  assert.equal(addViewerPrompt(result).scenes.length,result.scenes.length);
+  assert.equal(result.scenes.at(-1)?.narration,draft.scenes.at(-1)?.narration);
+});
+
 test("teaser reuses reviewed narration and schedule uses the displayed Lagos time", async () => {
   const { teaserDraft, parseLagosPublishTime, formatLagosPublishInput } = await import("../src/lib/studio-growth.ts");
   const video = normalizeVideo({ title: "How this study works", status: "completed",

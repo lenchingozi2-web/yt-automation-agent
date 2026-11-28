@@ -14,7 +14,7 @@ export function withoutViewerPrompt(narration: string) {
 }
 
 export function addViewerPrompt(draft: Draft, suggestion?: unknown): Draft {
-  if (draft.duration_seconds < 300 || draft.scenes.length < 6 || draft.scenes.some(({ narration }) => existingPrompt.test(narration))) return draft;
+  if (draft.duration_seconds < 300 || draft.scenes.length < 3 || draft.scenes.some(({ narration }) => existingPrompt.test(narration) && /\bsubscribe\b/i.test(narration))) return draft;
   const proposed = typeof suggestion === "string" ? suggestion.replace(/\s+/g, " ").trim() : "";
   const narration = proposed && proposed.split(" ").length <= 25 && /\b(?:hit|give|leave|tap|drop|video a)\b[^.!?]*\blike\b|\blike (?:this|the) video\b/i.test(proposed)
     && /\bsubscribe\b/i.test(proposed) && !/[<>]|https?:|\d/.test(proposed) ? proposed : fallbackPrompt(draft);

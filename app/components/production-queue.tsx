@@ -385,6 +385,10 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
             {latest.status === "failed" && <button className="button button-secondary" disabled={!!busy} onClick={() => void retry(latest)}>
               {busy === latest.id && <LoaderCircle className="spinner" size={16} />} Retry {latest.revision ? "revision" : "render"}
             </button>}
+            {latest.status === "completed" && latest.publish_approved_at && latest.publish_status === "pending" &&
+              <button className="button button-secondary" disabled={!!busy} onClick={() => void retry(latest, true)}>
+                {busy === latest.id && <LoaderCircle className="spinner" size={16} />} Retry upload startup
+              </button>}
             {latest.status === "completed" && <button className="text-button" onClick={() => reuse(latest)}>Reuse script</button>}
             {["completed", "failed"].includes(latest.status) && <button type="button" className="button button-secondary delete-production"
               disabled={!!busy} aria-label={"Delete Studio video " + latest.title} onClick={() => setDeletingId(latest.id)}>

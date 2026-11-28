@@ -36,6 +36,7 @@ from studio_audio import (BACKUP_VOICE, MIN_NARRATION_WPM, PITCH, RATE, VOICE, N
 from studio_maintenance import metadata as stored_metadata, preview_filename
 from studio_master import OBJECT_LIMIT, bucket_exists, check_media_budget, download_upload_master, preflight_long_video_storage, remove_upload_master, save_upload_master
 from studio_publish import credential_version, has_approval, parse_timestamp, publication_due, thumbnail_due
+from studio_subscription import subscription_scenes
 from studio_revision import prepare_revision, extract_audio, footage_history, read_footage_ledger, save_footage_ledger, picture_track, stitch_revision
 from studio_pipeline import scene_pipeline, render_parallelism
 from studio_retry import RENDER_STALE_SECONDS, REVISION_STALE_SECONDS, TemporaryRenderError, retry_io, transient
@@ -1081,6 +1082,9 @@ def process(video: dict[str, Any], supabase) -> None:
     video_id = str(video["id"])
     directory = ROOT / video_id
     directory.mkdir(parents=True, exist_ok=True)
+    with_subscription = subscription_scenes(video)
+    if with_subscription is not None:
+        save_fields(supabase, video, guard_snapshot=True, scenes=with_subscription)
     scenes, ratio, details = video_details(video)
     fingerprint = checkpoint_fingerprint(scenes, ratio, details)
     saved_checkpoint = stored_metadata(video).get("render_checkpoint")

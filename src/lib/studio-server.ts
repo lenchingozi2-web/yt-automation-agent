@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { normalizeDraft, toSafeMessage, type Draft, type VideoRevision } from "@/src/lib/studio";
 import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS } from "@/src/lib/studio-limits";
+import { addViewerPrompt } from "./studio-growth";
 
 export class StudioAuthError extends Error { constructor(message = "Please sign in to use Studio.") { super(message); } }
 const url = () => process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || "";
@@ -67,7 +68,8 @@ function scriptPayload(draft: Draft) {
     tags: draft.tags, sources: draft.sources, community_post: draft.community_post, video_url: "", youtube_url: "", error_message: "" } };
 }
 export async function safeInsertVideo(client: SupabaseClient, approved: unknown, userId?: string, jobId?: string, revision?: VideoRevision) {
-  const draft = normalizeDraft(approved);
+  const normalized = normalizeDraft(approved);
+  const draft = revision ? normalized : addViewerPrompt(normalized);
   if (!draft.title.trim() || draft.scenes.length < 1 || draft.scenes.some(scene => !scene.narration.trim())) {
     throw new StudioRequestError("A title and narration for every scene are required.", 400);
   }

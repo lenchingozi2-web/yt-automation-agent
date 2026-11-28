@@ -37,7 +37,9 @@ export async function POST(request: Request) {
           return NextResponse.json({ ok: true, message: "This video is already uploaded.", video });
         }
         if (meta.publish_approved_at && ["pending", "uploading"].includes(video.publish_status ?? "")) {
-          return NextResponse.json({ ok: true, message: "This upload is already in the queue.", video });
+          const dispatch = video.publish_status === "pending" ? await dispatchStudioWorker() : undefined;
+          return NextResponse.json({ ok: true, message: video.publish_status === "uploading" ? "This video is uploading." : "The approved upload worker was requested again.", video,
+            workerDispatched: dispatch?.dispatched, note: dispatch?.note });
         }
         if (meta.narration_pace_version && body.previewVersion !== video.render_version) {
           throw new StudioRequestError("This preview was updated. Reopen it and review the new version before approving.", 409);
