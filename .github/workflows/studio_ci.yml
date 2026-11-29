@@ -20,6 +20,7 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: node --experimental-strip-types --test tests/studio.test.ts
+      - run: node --experimental-strip-types --test tests/studio-dispatch.test.ts tests/studio-depth.test.ts tests/studio-depth-draft.test.ts
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'

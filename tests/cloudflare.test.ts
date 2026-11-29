@@ -6,7 +6,7 @@ test('Cloudflare previews omit production triggers and production retains daily 
   const preview = config({ isPreview: true, mode: 'production' });
   const production = config({ isPreview: false, mode: 'production' });
   assert.equal(preview.worker.triggers, undefined);
-  assert.equal(production.worker.triggers?.length, 2);
+  assert.equal(production.worker.triggers?.length, 3);
   assert.equal(preview.worker.entrypoint, production.worker.entrypoint);
   assert.deepEqual(preview.worker.assets, production.worker.assets);
 });
