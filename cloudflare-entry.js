@@ -1,15 +1,18 @@
 import app from "vinext/server/fetch-handler";
-import { scheduledResearch } from "./src/lib/studio-schedule.ts";
+import { scheduledQueue, scheduledResearch } from "./src/lib/studio-schedule.ts";
 export * from "vinext/server/fetch-handler";
 
 const studio = {
   ...app,
   async scheduled(controller, env) {
-    return scheduledResearch({
+    const config = {
       url: env.NEXT_PUBLIC_SUPABASE_URL,
       key: env.SUPABASE_SERVICE_ROLE_KEY,
       token: env.STUDIO_GITHUB_DISPATCH_TOKEN,
-    }, new Date(controller.scheduledTime));
+    };
+    return controller.cron === "*/10 * * * *"
+      ? scheduledQueue(config)
+      : scheduledResearch(config, new Date(controller.scheduledTime));
   },
 };
 export default studio;

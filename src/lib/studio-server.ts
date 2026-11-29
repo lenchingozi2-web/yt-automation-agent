@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { normalizeDraft, toSafeMessage, type Draft, type VideoRevision } from "@/src/lib/studio";
 import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS } from "@/src/lib/studio-limits";
 import { addViewerPrompt } from "./studio-growth";
+import { dispatchWorkflow } from "./studio-dispatch";
 
 export class StudioAuthError extends Error { constructor(message = "Please sign in to use Studio.") { super(message); } }
 const url = () => process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || "";
@@ -144,16 +145,10 @@ export async function dispatchStudioAction(
   const token = dispatchToken();
   if (!token) return false;
   try {
-    const response = await fetch("https://api.github.com/repos/lenchingozi2-web/yt-automation-agent/actions/workflows/" + workflow + "/dispatches", {
-      method: "POST",
-      headers: { Accept: "application/vnd.github+json", Authorization: "Bearer " + token, "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json" },
-      body: JSON.stringify({ ref: "main", inputs }),
-      cache: "no-store", signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) console.warn("[studio dispatch]", workflow, response.status);
-    return response.ok;
+    await dispatchWorkflow(token, workflow, inputs);
+    return true;
   } catch (error) {
-    console.warn("[studio dispatch]", workflow, error instanceof Error ? error.name : "Unknown error");
+    console.warn("[studio dispatch]", workflow, error instanceof Error ? error.message : "Unknown error");
     return false;
   }
 }

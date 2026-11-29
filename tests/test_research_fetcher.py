@@ -112,6 +112,16 @@ class ResearchBriefingTest(unittest.TestCase):
         self.assertEqual(write_briefing(None, self.groups, []), self.stories)
 
     @patch("research_fetcher.ask")
+    def test_source_auditor_receives_explicit_scope_for_each_topic(self, ask):
+        ask.side_effect = [self.numbered, [{"passed": True}] * 3]
+        write_briefing(None, self.groups, [])
+        instruction, payload = ask.call_args_list[1].args[1:3]
+        self.assertEqual([item["topic_area"] for item in payload], list(BEATS))
+        self.assertIn("no education connection is required", instruction)
+        self.assertIn("no learning or teaching connection is required", instruction)
+        self.assertIn("this story alone", instruction)
+
+    @patch("research_fetcher.ask")
     def test_overlong_summary_is_repaired_without_replacing_sources_then_audited(self, ask):
         overlong = [dict(item) for item in self.numbered]
         overlong[1]["hook_summary"] = "A long but grounded summary. " * 32

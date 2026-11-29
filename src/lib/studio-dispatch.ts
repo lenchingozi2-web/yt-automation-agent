@@ -1,0 +1,26 @@
+export type StudioWorkflow = "studio_worker.yml" | "nightly_research.yml" | "studio_maintenance.yml";
+const base = "https://api.github.com/repos/lenchingozi2-web/yt-automation-agent/actions/workflows/";
+
+/** GitHub requires a User-Agent, including requests originating in Workers. */
+export async function dispatchWorkflow(token: string, workflow: StudioWorkflow,
+  inputs?: Record<string, string>, request: typeof fetch = fetch, skipActive = false) {
+  if (!token.trim()) throw new Error("Studio worker dispatch is not configured.");
+  const headers = { Accept: "application/vnd.github+json", Authorization: "Bearer " + token.trim(),
+    "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json", "User-Agent": "LenxiQ-Studio" };
+  if (skipActive) {
+    for (const status of ["in_progress", "queued"]) {
+      const active = await request(base + workflow + "/runs?branch=main&status=" + status + "&per_page=1", {
+        headers, cache: "no-store", signal: AbortSignal.timeout(8000),
+      });
+      if (!active.ok) throw new Error("Studio worker status failed: HTTP " + active.status);
+      const runs = await active.json() as { workflow_runs?: unknown[] };
+      if (runs.workflow_runs?.length) return { dispatched: false, active: true };
+    }
+  }
+  const response = await request(base + workflow + "/dispatches", {
+    method: "POST", headers, body: JSON.stringify({ ref: "main", ...(inputs ? { inputs } : {}) }),
+    cache: "no-store", signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error("Studio worker dispatch failed: HTTP " + response.status);
+  return { dispatched: true, active: false };
+}
