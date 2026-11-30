@@ -60,9 +60,20 @@ class ProviderHttpError extends Error {
 }
 
 async function fetchJson<T>(url: string, init: RequestInit = {}, timeout = 12000): Promise<T> {
-  const response = await fetch(url, { ...init, cache: "no-store", signal: AbortSignal.timeout(timeout) });
-  if (!response.ok) throw new ProviderHttpError(response);
-  return await response.json() as T;
+  const attempts = !init.method || init.method === "GET" ? 2 : 1;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(url, { ...init, cache: "no-store", signal: AbortSignal.timeout(timeout) });
+      if (!response.ok) throw new ProviderHttpError(response);
+      return await response.json() as T;
+    } catch (error) {
+      if (attempt >= attempts || (error instanceof ProviderHttpError &&
+          error.status !== 408 && error.status !== 429 && error.status < 500)) throw error;
+      const delay = error instanceof ProviderHttpError ? error.retrySeconds * 1000 : 0;
+      if (delay > 5000) throw error;
+      await new Promise(resolve => setTimeout(resolve, Math.max(delay, 450)));
+    }
+  }
 }
 
 async function modelJson(instruction: string, maxTokens = 1400, timeout = 16000): Promise<Json> {

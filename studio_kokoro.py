@@ -28,7 +28,7 @@ DEFAULT_SPEED = 1.0
 SENTENCE_PAUSE = 0.23
 CLAUSE_PAUSE = 0.085
 FRAGMENT_PAUSE = 0.07
-VOICE_PROFILE = "studio-natural-v3"
+VOICE_PROFILE = "studio-natural-v4"
 VOICE_ALLOWLIST = {
     "af_heart", "af_bella", "af_sarah", "af_nicole", "af_aoede", "af_kore",
     "am_michael", "am_fenrir", "am_puck", "bf_emma", "bf_isabella", "bm_george",
@@ -216,10 +216,20 @@ def generate(text: str, wav: Path, voice: str = DEFAULT_VOICE,
         # single gigantic word span.
         for a, b, word in _boundaries(fragment.split(), fragment_seconds, timings):
             all_timings.append((elapsed + a, elapsed + b, word))
+        # Ramp fragment edges to zero, avoiding clicks at silence and scene cuts.
+        ramp = min(int(sample_rate * .006), len(audio) // 2)
+        if ramp:
+            fade = np.linspace(0, 1, ramp, dtype=np.float32)
+            audio = audio.copy()
+            audio[:ramp] *= fade
+            audio[-ramp:] *= fade[::-1]
         spoken.append(audio)
         elapsed += fragment_seconds
     joined = np.concatenate(spoken)
-    joined = np.clip(joined, -1.0, 1.0)
+    # Scale over-range speech as a unit before PCM conversion to preserve peaks.
+    peak = float(np.max(np.abs(joined)))
+    if peak > .92:
+        joined *= .92 / peak
     if len(joined) < len(text.split()) * sample_rate / 6:
         raise ValueError("Kokoro output appears truncated")
     wav.parent.mkdir(parents=True, exist_ok=True)

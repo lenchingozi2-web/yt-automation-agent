@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { normalizeDraft, normalizeVideo, toSafeMessage } from "@/src/lib/studio";
 import { researchedDraft } from "@/src/lib/studio-research";
 import { MAX_VIDEO_SECONDS, validVideoDuration } from "@/src/lib/studio-limits";
-import { getResearchIdea, markBriefingQueued } from "@/src/lib/studio-briefing";
+import { getResearchIdea, markBriefingQueued, queueBriefingResearch } from "@/src/lib/studio-briefing";
 import { dispatchStudioWorker, errorResponse, findVideo, jobIdOf, quotaOf, recentTitles, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
 
 export const maxDuration = 300;
@@ -29,6 +29,13 @@ export async function POST(request: Request) {
     const format = body.format === "9:16" ? "9:16" : "16:9";
     const story = storyId ? await getResearchIdea(client, storyId) : undefined;
     const brief = story ? "Create a video script from this story. Naturally cite its references in the voiceover and append the exact URLs to the YouTube description." : prompt;
+    if (story && autoRender) {
+      const saved = await queueBriefingResearch(client, userId, story, seconds, format);
+      await markBriefingQueued(client, story.id);
+      const dispatch = await dispatchStudioWorker();
+      return NextResponse.json({ ok: true, video: normalizeVideo(saved),
+        message: "Research queued.", note: dispatch.note }, { status: 202 });
+    }
     const draft = await researchedDraft(brief, seconds, format, await recentTitles(client), story);
     if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft });
     try {

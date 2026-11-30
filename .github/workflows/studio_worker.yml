@@ -89,6 +89,9 @@ jobs:
       - name: Verify and prepare the offline Kokoro model
         if: needs.probe.outputs.render == 'true'
         run: python3 studio_kokoro.py --prepare
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - name: Drain queued videos and retry pending uploads
         if: needs.probe.outputs.render == 'true' && !((github.event_name == 'push' && contains(github.event.head_commit.message, '[refresh-pws-thumbnail]')) || inputs.redesign_pws_video_id != '')
         env:
@@ -99,6 +102,7 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           REPAIR_PACE_ID: ${{ inputs.repair_pace_id }}
           RETRY_NARRATION_ID: ${{ inputs.retry_narration_id }}
           THUMBNAIL_VIDEO_ID: ${{ inputs.thumbnail_video_id }}

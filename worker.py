@@ -421,7 +421,7 @@ def verify_render_geometry(path: Path, size: tuple[int, int] | None = None, seco
 def video_encoder():
     # Better quality per bit without increasing the long-form size limit.
     # Preserve B-frame and timestamp behavior for frame-accurate stitching.
-    return ["-c:v", "libx264", "-threads", "2", "-preset", "medium", "-crf", "18",
+    return ["-c:v", "libx264", "-threads", "2", "-preset", "fast", "-crf", "18",
             "-bf", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000"]
 
 
@@ -649,7 +649,7 @@ def upload_youtube(video: dict[str, Any], file_path: Path, on_progress=None) -> 
     status = youtube_upload_status(video, datetime.now(timezone.utc))
     youtube = build("youtube", "v3", credentials=youtube_credentials())
     request = youtube.videos().insert(part="snippet,status", body={"snippet": youtube_snippet(video), "status": status},
-        media_body=MediaFileUpload(str(file_path), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True))
+        media_body=MediaFileUpload(str(file_path), mimetype="video/mp4", chunksize=16 * 1024 * 1024, resumable=True))
     response = None
     failures = 0
     while response is None:
@@ -1075,10 +1075,44 @@ def resume_checkpoint(client, video, directory, fingerprint, checkpoint):
     finish_checkpoint(client, video, final, checkpoint, thumbnail_path)
 
 
+def prepare_briefing_script(video, client):
+    details = stored_metadata(video)
+    story = details.get("briefing_request")
+    if not story:
+        return
+    save_fields(client, video, progress_note="Researching sources and writing the selected video")
+    recent = client.table("videos").select("title").neq("id", video["id"]).order("created_at", desc=True).limit(40).execute()
+    settings = video["scenes"][0]["_studio"]
+    request = {"brief": "Explain this briefing story and its verified evidence.",
+               "briefing": story, "seconds": settings["duration_seconds"], "ratio": settings["format"],
+               "recent": [row["title"] for row in recent.data or [] if row.get("title")]}
+    writer = Path(__file__).resolve().parent / "src/lib/studio-daily.ts"
+    result = subprocess.run(["node", "--experimental-strip-types", str(writer)], input=json.dumps(request),
+                            capture_output=True, text=True, timeout=1200)
+    if result.returncode:
+        lines = result.stderr.strip().splitlines()
+        reason = lines[-1][:300] if lines else "Research writer unavailable"
+        if any(term in reason.lower() for term in ("timeout", "timed out", "unavailable", "fetch failed", "try again shortly")):
+            raise TemporaryRenderError("Research provider temporarily unavailable: " + reason, retry_after=15)
+        raise ValueError("Briefing research: " + reason)
+    draft = json.loads(result.stdout)
+    scenes = draft["scenes"]
+    if not scenes or not all(scene.get("narration", "").strip() for scene in scenes):
+        raise ValueError("The briefing writer returned an incomplete script")
+    # Replace the request and verified script atomically, so a render retry skips drafting.
+    scenes[0]["_studio"] = {**video["scenes"][0]["_studio"],
+                           **{key: value for key, value in draft.items() if key != "scenes"},
+                           "briefing_request": None, "progress_note": "Script checked. Preparing narration."}
+    changes = {key: draft[key] for key in ("title", "description", "tags", "format", "duration_seconds", "thumbnail_title")
+               if key in video and key in draft}
+    save_fields(client, video, guard_snapshot=True, scenes=scenes, **changes)
+
+
 def process(video: dict[str, Any], supabase) -> None:
     video_id = str(video["id"])
     directory = ROOT / video_id
     directory.mkdir(parents=True, exist_ok=True)
+    prepare_briefing_script(video, supabase)
     with_subscription = subscription_scenes(video)
     if with_subscription is not None:
         save_fields(supabase, video, guard_snapshot=True, scenes=with_subscription)
@@ -1449,7 +1483,13 @@ def publish_saved(video: dict[str, Any], supabase, master: Path | None = None, t
             picture = picture_track(master)
             print(f"[youtube] approved file {picture['width']}x{picture['height']}, {master.stat().st_size:,} bytes", flush=True)
         validate_audio(master)
+        last_update = 0.0
         def record_progress(percent):
+            nonlocal last_update
+            now = time.monotonic()
+            if last_update and now - last_update < 10:
+                return
+            last_update = now
             try:
                 save_fields(supabase, video, publish_heartbeat_at=datetime.now(timezone.utc).isoformat(),
                             progress_note=f"Uploading to YouTube · {percent}%")
@@ -1463,7 +1503,8 @@ def publish_saved(video: dict[str, Any], supabase, master: Path | None = None, t
         if state == "retry" and attempts >= 5:
             state = "failed"
             message = "Automatic upload retries were exhausted. You can retry from the saved preview."
-        retry_at = datetime.now(timezone.utc) + timedelta(seconds=min(86400, 900 * 2 ** min(attempts, 6)))
+        base_delay = 900 if "quota" in message.lower() else 60
+        retry_at = datetime.now(timezone.utc) + timedelta(seconds=min(86400, base_delay * 2 ** min(attempts, 6)))
         save_fields(supabase, video, publish_status=state, publish_error=message,
                     publish_retry_at=retry_at.isoformat() if state == "retry" else None,
                     progress_note="MP4 ready. " + message)

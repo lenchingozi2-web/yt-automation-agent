@@ -76,7 +76,7 @@ function Briefing() {
       });
       if (!result.video) throw new Error("The draft was created but Studio could not queue the render. Try again.");
       setData((current) => current && { ...current, ideas: current.ideas.map((row) => row.id === idea.id ? { ...row, status: "queued" } : row) });
-      setFeedback({ kind: "success", message: "Video queued for review.", detail: result.note });
+      setFeedback({ kind: "success", message: "Research and rendering queued. You can close this page and follow progress in the production queue.", detail: result.note });
     } catch (error) {
       setFeedback({ kind: "error", message: toSafeMessage(error, "Could not queue this video.") });
     } finally {
@@ -139,7 +139,7 @@ function Briefing() {
           <div className="flex flex-wrap gap-3">
             {idea.status === "queued" ? <Link className="button button-secondary" href="/#queue">Open production queue</Link> :
               <button className="button button-primary" onClick={() => void draftVideo(idea)} disabled={duration === null || !!drafting || loading}>
-                {drafting === idea.id ? <><LoaderCircle className="spinner" size={17} /> Drafting and checking…</> : <><Film size={17} /> {duration === null ? "Choose duration above" : `Draft ${duration / 60}-minute video`}</>}
+                {drafting === idea.id ? <><LoaderCircle className="spinner" size={17} /> Queueing research…</> : <><Film size={17} /> {duration === null ? "Choose duration above" : `Draft ${duration / 60}-minute video`}</>}
               </button>}
           </div>
         </article>)}

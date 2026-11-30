@@ -68,6 +68,12 @@ function scriptPayload(draft: Draft) {
     aspect_ratio: draft.format, duration: draft.duration_seconds, description: draft.description,
     tags: draft.tags, sources: draft.sources, community_post: draft.community_post, video_url: "", youtube_url: "", error_message: "" } };
 }
+export async function checkPreviewCapacity(client: SupabaseClient) {
+  const { data: stored, error: storageError } = await client.storage.from(process.env.SUPABASE_VIDEO_BUCKET || "renders").list("", { limit: 1000 });
+  if (!storageError && stored && stored.reduce((sum, obj) => sum + (Number(obj.metadata?.size) || 0), 0) >= 800 * 1024 * 1024) {
+    throw new StudioRequestError("Preview storage is nearly full. Publish or safely archive older videos before queueing another.", 507);
+  }
+}
 export async function safeInsertVideo(client: SupabaseClient, approved: unknown, userId?: string, jobId?: string, revision?: VideoRevision) {
   const normalized = normalizeDraft(approved);
   const draft = revision ? normalized : addViewerPrompt(normalized);
@@ -78,10 +84,7 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
   if (!Number.isFinite(draft.duration_seconds) || draft.duration_seconds < MIN_VIDEO_SECONDS || draft.duration_seconds > MAX_VIDEO_SECONDS) {
     throw new StudioRequestError(`Set a target duration between 1 and ${MAX_VIDEO_MINUTES} minutes.`, 400);
   }
-  const { data: stored, error: storageError } = await client.storage.from(process.env.SUPABASE_VIDEO_BUCKET || "renders").list("", { limit: 1000 });
-  if (!storageError && stored && stored.reduce((sum, obj) => sum + (Number(obj.metadata?.size) || 0), 0) >= 800 * 1024 * 1024) {
-    throw new StudioRequestError("Preview storage is nearly full. Publish or safely archive older videos before queueing another.", 507);
-  }
+  await checkPreviewCapacity(client);
   const packed = scriptPayload(draft);
   const metadata = { ...packed.metadata, ...(revision ? { revision } : {}) };
   // Actual production table uses scenes JSON and may have no metadata/script columns.

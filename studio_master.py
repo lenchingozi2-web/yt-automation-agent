@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -189,15 +190,22 @@ def download_upload_master(client, video_id: str, manifest: dict, target: Path) 
     bucket = client.storage.from_(MASTER_BUCKET)
     temporary = target.with_suffix(".part")
     checksum = hashlib.sha256()
+    def fetch_part(index):
+        filename = part_path(video_id, digest, index)
+        return retry_io(lambda: bucket.download(filename), "download full-resolution Studio upload")
     try:
-        with temporary.open("wb") as output:
+        with temporary.open("wb") as output, ThreadPoolExecutor(max_workers=2) as pool:
+            # Keep at most two parts in flight, always verify and write in manifest order.
+            pending = {index: pool.submit(fetch_part, index) for index in range(min(2, count))}
             for index in range(count):
-                filename = part_path(video_id, digest, index)
-                chunk = retry_io(lambda: bucket.download(filename), "download full-resolution Studio upload")
+                chunk = pending.pop(index).result()
                 if len(chunk) != min(PART_BYTES, size - index * PART_BYTES):
                     raise ValueError("A full-resolution upload part has an unexpected size")
                 checksum.update(chunk)
                 output.write(chunk)
+                del chunk
+                if index + 2 < count:
+                    pending[index + 2] = pool.submit(fetch_part, index + 2)
         if checksum.hexdigest() != digest:
             raise ValueError("The full-resolution Studio upload failed its checksum")
         temporary.replace(target)

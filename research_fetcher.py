@@ -305,10 +305,15 @@ def related_search(client: httpx.Client, primary: Source, terms: list[str], toda
     if primary.beat == "education" or primary.record_id.startswith("E"):
         eric_query = " OR ".join(f'"{term}"' for term in dict.fromkeys(terms))
         candidates = eric_search(client, f"({eric_query}) AND publicationdateyear:[{start.year} TO {today.year}]", 12) + candidates
-    return [
-        item for item in candidates
-        if item.url != primary.url and item.publisher.casefold() != primary.publisher.casefold()
-    ][:4]
+    independent = {item.url: item for item in candidates
+                   if item.url != primary.url and item.publisher.casefold() != primary.publisher.casefold()}
+    # The search matches any term. Prefer reports covering several concepts before
+    # selecting a supporting article that mentions just one broad term.
+    def relevance(item):
+        title = item.title.casefold()
+        content = title + " " + item.abstract.casefold()
+        return sum((term.casefold() in content) + (term.casefold() in title) for term in terms)
+    return sorted(independent.values(), key=relevance, reverse=True)[:4]
 
 
 def appropriate_beat(source: Source, beat: str) -> bool:
@@ -364,7 +369,12 @@ def discover(client: httpx.Client, gemini: genai.Client, today: date, used: set[
             options = [source for (area, _), source in candidates.items()
                        if area == beat and appropriate_beat(source, beat)]
             offset = today.toordinal() % len(options) if options else 0
-            shortlist[beat] = (options[offset:] + options[:offset])[:24]
+            # Interleave journals so a single prolific publisher cannot fill the pitch list.
+            by_journal = {}
+            for source in options[offset:] + options[:offset]:
+                by_journal.setdefault(source.publisher.casefold(), []).append(source)
+            shortlist[beat] = [source for rank in zip_longest(*by_journal.values())
+                               for source in rank if source][:24]
         selected = [source.evidence(420) for sources in shortlist.values() for source in sources]
         if not selected:
             break
@@ -389,7 +399,7 @@ Return a JSON array of objects with record_id, beat, and terms (array of strings
                 if not isinstance(entry, dict) or not isinstance(entry.get("terms"), list):
                     continue
                 key = (str(entry.get("beat", "")), str(entry.get("record_id", "")))
-                primary = candidates.get(key)
+                primary = next((source for source in shortlist.get(key[0], []) if source.record_id == key[1]), None)
                 terms = [term.strip() for term in entry["terms"] if isinstance(term, str) and re.fullmatch(r"[\w -]{3,45}", term.strip())]
                 if primary and terms and primary.url not in seen:
                     seen.add(primary.url)

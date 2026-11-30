@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { StudioRequestError } from "@/src/lib/studio-server";
+import { checkPreviewCapacity, StudioRequestError } from "@/src/lib/studio-server";
 import type { BriefingEvidence } from "@/src/lib/studio-research";
 
 export type ResearchIdea = BriefingEvidence & {
@@ -41,4 +41,22 @@ export async function getResearchIdea(client: SupabaseClient, id: string): Promi
 export async function markBriefingQueued(client: SupabaseClient, id: string) {
   const { error } = await client.from("research_ideas").update({ status: "queued" }).eq("id", id);
   if (error) console.error("Studio could not mark the briefing story as queued", error.code);
+}
+
+export async function queueBriefingResearch(client: SupabaseClient, userId: string, idea: ResearchIdea,
+  seconds: number, format: "9:16" | "16:9") {
+  await checkPreviewCapacity(client);
+  const { title, hook_summary, references, topic_area } = idea;
+  const row = { id: idea.id, title, user_id: userId, status: "pending", scenes: [{ _studio: {
+    briefing_request: { title, hook_summary, references, topic_area }, duration_seconds: seconds, format,
+    progress_note: "Waiting for background research and script checks.",
+  } }] };
+  const { data, error } = await client.from("videos").insert(row).select("*").single();
+  if (error?.code === "23505") {
+    const existing = await client.from("videos").select("*").eq("id", idea.id).single();
+    if (existing.error) throw existing.error;
+    return existing.data;
+  }
+  if (error) throw error;
+  return data;
 }

@@ -1,4 +1,5 @@
 """Verify save-stage recovery without live credentials or publishing."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +20,24 @@ def fixture():
     return row, cp
 
 class CheckpointTest(unittest.TestCase):
+    def test_briefing_drafts_selected_duration_once_before_render(self):
+        story = {"title":"A selected story","hook_summary":"Verified evidence","references":["lead","context"]}
+        row = {"id":"fixture", "title":story["title"], "status":"rendering",
+               "scenes":[{"_studio":{"briefing_request":story, "duration_seconds":1200, "format":"16:9"}}]}
+        client = Mock()
+        client.table.return_value.select.return_value.neq.return_value.order.return_value.limit.return_value.execute.return_value.data = []
+        draft = {"title":"Reviewed story","duration_seconds":1200,"format":"16:9",
+                 "scenes":[{"scene_number":1,"narration":"Verified narration."}]}
+        with patch("worker.subprocess.run",return_value=Mock(returncode=0, stdout=json.dumps(draft))) as writer:
+            worker.prepare_briefing_script(row,client)
+            worker.prepare_briefing_script(row,client)
+            writer.assert_called_once()
+            request = json.loads(writer.call_args.kwargs["input"])
+            self.assertEqual((request["briefing"],request["seconds"],request["ratio"]),(story,1200,"16:9"))
+            self.assertEqual(row["scenes"][0]["narration"],"Verified narration.")
+            self.assertIsNone(row["scenes"][0]["_studio"]["briefing_request"])
+            self.assertEqual(row["title"],draft["title"])
+
     def test_process_restores_without_generating_narration_or_scenes(self):
         row, cp=fixture()
         with tempfile.TemporaryDirectory() as tmp, patch("worker.ROOT",Path(tmp)), \
