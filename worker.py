@@ -421,7 +421,7 @@ def verify_render_geometry(path: Path, size: tuple[int, int] | None = None, seco
 def video_encoder():
     # Better quality per bit without increasing the long-form size limit.
     # Preserve B-frame and timestamp behavior for frame-accurate stitching.
-    return ["-c:v", "libx264", "-threads", "2", "-preset", "fast", "-crf", "18",
+    return ["-c:v", "libx264", "-threads", "2", "-preset", "medium", "-crf", "18",
             "-bf", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000"]
 
 
@@ -455,8 +455,10 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     output = directory / f"rendered_{int(scene['scene_number']):02d}.mp4"
     escaped = str(srt.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     width, height = size or video_size(scene)
-    source_duration = validate_audio(audio)
-    duration = duration or math.ceil(source_duration * 30) / 30
+    # Timed callers have already verified the source during synthesis or extraction.
+    # The prepared PCM and encoded output are both validated below.
+    if duration is None:
+        duration = math.ceil(validate_audio(audio) * 30) / 30
     pcm = output.with_suffix(".wav")
     prepare_scene_audio(audio, pcm, duration, normalize=not normalized_audio, tempo=tempo)
     sources = raw if isinstance(raw, list) else [raw]

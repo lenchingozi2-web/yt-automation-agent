@@ -34,6 +34,7 @@ jobs:
       - run: PYTHONPATH=. python3 tests/test_studio_media.py
       - run: PYTHONPATH=. python3 tests/test_studio_thumbnail_art.py
       - run: PYTHONPATH=. python3 tests/test_retention.py
+      - run: python3 -m unittest discover -s tests -p "test_render_checkpoint.py" -v
       - run: python3 -m unittest discover -s tests -p "test_pipeline.py" -v
       - run: python3 -m unittest discover -s tests -p "test_voice_fallback.py" -v
       - run: python3 -m unittest discover -s tests -p "test_kokoro.py" -v
