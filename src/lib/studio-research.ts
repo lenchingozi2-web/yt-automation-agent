@@ -40,6 +40,7 @@ const EDITORIAL = [
   "Keep a distinction between observed evidence, hypotheses, and clearly labelled hypothetical examples. Preserve the original population, dates, quantities and limitations of any findings.",
   "Do not infer efficacy, diagnosis, safety, or causation from a technical capability, an association, or an early study. Never invent a citation.",
   "For experiments on animals or cells, identify the study population in the opening, and keep every experimental result scoped to that population. Develop practical scientific interpretation and clearly hypothetical illustrations. Avoid giving medical advice.",
+  "When reporting a number or comparison, explicitly identify the exact study sample, endpoint, method and comparator in the same scene. Describe a technical detection result as such, not as evidence of patient benefit or future prediction. Avoid speculative impact and comparative adjectives unless directly measured.",
   "Preserve the exact comparator, shared inputs, population and endpoint. If a model and baseline both use one test's results, describe a comparison between calculations rather than between the model and the test itself.",
   "When a source interviews people, its themes describe what those participants believe or report. Never present these as measured benefits, causal effects, or conclusions about every institution. Keep the actual country, population and limitations alongside the finding. Do not move a finding from one source to another.",
   "Visual search terms must be 2–4 words describing concrete visible actions, objects or settings. Give each scene an identifiable visual idea. Avoid green screens, brands, logos and generic filler.",
@@ -499,24 +500,44 @@ export async function researchedDraft(brief: string, duration: number, format: D
   let lastStage = "format";
   let structureIssue: DraftIssue | undefined;
   const verifiedBatches = new Set<string>();
-  for (let attempt = 0; attempt < (duration >= 300 ? 5 : process.env.STUDIO_PREFER_GROQ === "1" ? 3 : 2); attempt++) {
+  const repairLimit = duration >= 300 ? 5 : process.env.STUDIO_PREFER_GROQ === "1" ? 3 : 2;
+  // One conservative final pass can excise a small number of persistently
+  // unsupported interior scenes; it still undergoes every structural and source check.
+  for (let attempt = 0; attempt <= repairLimit; attempt++) {
     trace("Draft attempt " + (attempt + 1) + ".");
     const correction = problem ? "\nCorrect every issue from the previous draft while retaining enough distinct, grounded narration for the selected duration. " +
       JSON.stringify(duration >= 300 ? { issues: problem } : { issues: problem, previous: prior }) : "";
     let raw: Json;
-    if (auditedDraft && problem) {
+    if (attempt === repairLimit) {
+      if (duration < 300 || lastStage !== "evidence" || !auditedDraft) break;
+      const findings = problem.split(" | ");
+      const numbers = new Set(findings.map(issue => /^Scene\s+#?(\d{1,3})\b/i.exec(issue)?.[1]).filter(Boolean).map(Number));
+      // Do not remove an introduction, conclusion, chapter opening, or framing.
+      // If substantial changes are needed, fail closed rather than dilute evidence.
+      if (!numbers.size || numbers.size > 2 || findings.some(issue => !/^Scene\s+#?\d{1,3}\b/i.test(issue)) ||
+          auditedDraft.scenes.some((scene, index, all) => numbers.has(scene.scene_number) &&
+            (index === 0 || index === all.length - 1 || !!scene.chapter_title))) break;
+      raw = { ...auditedDraft, scenes: auditedDraft.scenes.filter(scene => !numbers.has(scene.scene_number)) };
+      trace("Removing " + numbers.size + " unresolved interior claims before a complete re-audit.");
+    } else if (auditedDraft && problem) {
       const numbers = [...new Set([...problem.matchAll(/\bscene\s+#?(\d{1,3})\b/gi)].map((match) => Number(match[1])))];
+      const targetScenes = numbers.length ? auditedDraft.scenes.filter(scene => numbers.includes(scene.scene_number)) : auditedDraft.scenes;
+      const affectedIds = new Set(targetScenes.flatMap(scene => scene.source_ids ?? []));
+      const relevantEvidence = numbers.length && problem.split(" | ").every(issue => /^Scene\s+#?\d/i.test(issue))
+        ? evidence.filter(source => affectedIds.has(source.id || 0) || source.id === 1) : evidence;
       const repair = await modelJson([
         EDITORIAL,
         "Fix every audit finding below. Return JSON with scenes (only changed scenes) and any changed title, thumbnail_title, or description.",
         "Keep the rest of the script intact. For each changed scene keep its scene_number and about the same narration length. Return narration, search_queries for visible subjects named in that scene, and source_ids.",
-        "Remove each unsupported statement completely, including any implied result, comparison, time frame or suggested effectiveness. Do not just soften the claim or add a citation.",
+        "Remove each unsupported statement completely, including any implied result, comparison, time frame or suggested effectiveness. Do not just soften the claim or add a citation. If it cannot be stated with the exact sample, endpoint and comparator established in the excerpt, omit the result and explain the remaining verified question instead. Never introduce a new claim during a repair.",
+        "Change only scenes identified in the audit. In a scene containing several assertions, drop the disputed assertion completely rather than paraphrasing it; preserve the other supported statements. A brief scene is preferable to a factual error.",
         "Replace it with a neutral transition or a concrete fictional illustration without predictions, efficacy claims, invented statistics or invented study details. Keep valid attribution and do not introduce extra findings.",
         "If the title, thumbnail or description is flagged, use a simple title based on the verified research question and an original neutral description.",
         JSON.stringify({ issues: problem, framing: { title: auditedDraft.title, description: auditedDraft.description, thumbnail_title: auditedDraft.thumbnail_title },
-          scenes: numbers.length ? auditedDraft.scenes.filter((scene) => numbers.includes(scene.scene_number)) : auditedDraft.scenes, evidence }),
+          scenes: targetScenes, evidence: relevantEvidence }),
       ].join("\n"), 5500, 32000);
-      const changed = new Map(list(repair.scenes).map((scene) => {
+      const allowedNumbers = new Set(targetScenes.map(scene => scene.scene_number));
+      const changed = new Map(list(repair.scenes).filter(scene => allowedNumbers.has(Number(object(scene).scene_number))).map((scene) => {
         const patch = object(scene);
         return [Number(patch.scene_number), { ...(text(patch.narration) ? { narration: text(patch.narration) } : {}),
           ...(Array.isArray(patch.search_queries) ? { search_queries: patch.search_queries } : {}),

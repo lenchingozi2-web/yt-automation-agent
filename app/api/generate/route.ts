@@ -20,7 +20,14 @@ export async function POST(request: Request) {
     const requestId = storyId || jobIdOf(body.requestId);
     if (autoRender) {
       const existing = requestId ? await findVideo(client, requestId) : null;
-      if (existing) return NextResponse.json({ ok: true, message: "This production is already queued.", draft: normalizeDraft(existing), video: normalizeVideo(existing) });
+      if (existing) {
+        // A client may retry after the response was lost; never create a duplicate.
+        // Reconcile the briefing marker and wake a still-pending production.
+        if (storyId) await markBriefingQueued(client, storyId);
+        const dispatch = existing.status === "pending" ? await dispatchStudioWorker() : undefined;
+        return NextResponse.json({ ok: true, message: "This production is already queued.", draft: normalizeDraft(existing),
+          video: normalizeVideo(existing), note: dispatch?.note });
+      }
       const quota = await quotaOf(client);
       if (quota.used >= quota.limit) return NextResponse.json({ ok: false, error: "Daily production allowance reached. You can retry existing failed videos." }, { status: 429 });
     }

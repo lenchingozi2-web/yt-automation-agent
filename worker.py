@@ -1638,8 +1638,8 @@ def main(argv: list[str] | None = None) -> None:
         print("[recovery] Saved MP4 ready for review; duration:",
               stored_metadata(row).get("actual_duration_seconds"), "seconds", flush=True)
         return
-    publish_due(supabase, max(1, min(12, args.max_uploads)))
     if args.publish_only:
+        publish_due(supabase, max(1, min(12, args.max_uploads)))
         return
     processed, failures = 0, 0
     while True:
@@ -1682,8 +1682,6 @@ def main(argv: list[str] | None = None) -> None:
             break
         else:
             time.sleep(POLL_SECONDS)
-        if video:
-            publish_due(supabase, max(1, min(12, args.max_uploads)))
         if args.once or (args.drain and processed >= args.max_jobs):
             break
     if failures:
