@@ -60,6 +60,7 @@ jobs:
           STUDIO_PUBLIC_FIXTURE_TRACE: '1'
           LONG_DRAFT_CHECK: ${{ contains(github.event.head_commit.message, '[verify-30-minute-draft]') }}
           DRAFT_MATRIX: ${{ contains(github.event.head_commit.message, '[verify-draft-matrix]') }}
+          EXTENDED_HEALTH_CHECK: ${{ contains(github.event.head_commit.message, '[20-minute]') }}
           HEALTH_DRAFT_CHECK: ${{ contains(github.event.head_commit.message, '[verify-health-draft]') }}
         run: |
           python - <<'PYTHON'
@@ -78,7 +79,8 @@ jobs:
           assert {idea["topic_area"] for idea in ideas} == {"health", "education", "intelligence"}
           health_check = os.getenv("HEALTH_DRAFT_CHECK") == "true"
           by_topic = {idea["topic_area"]: idea for idea in ideas}
-          fixtures = [(300, "16:9", by_topic["health"])] if health_check else [(720, "16:9", by_topic["education"])]
+          health_seconds = 1200 if os.getenv("EXTENDED_HEALTH_CHECK") == "true" else 300
+          fixtures = [(health_seconds, "16:9", by_topic["health"])] if health_check else [(720, "16:9", by_topic["education"])]
           if os.getenv("LONG_DRAFT_CHECK") == "true":
               fixtures = [(1800, "16:9", by_topic["education"])]
           if os.getenv("DRAFT_MATRIX") == "true":
