@@ -160,3 +160,30 @@ test("depth packet sizes and outline repair requests stay bounded",async()=>{
   assert.equal(plans,4);
   assert.ok(result.evidence.every(s=>s.text.length<=4000));
 });
+
+
+test("daily packet repairs only the disputed chapter and independently rechecks it", async()=> {
+  let audited=0, repaired=0;
+  const chapters=outline();
+  const result=await deepenResearch("Daily story",sources.slice(0,2),1800,{
+    plan:async instruction=>{
+      if(instruction.includes("Plan deeper research"))return proposal;
+      if(instruction.includes("Act as an independent long-video research editor"))return {sufficient:true,chapters};
+      if(instruction.includes("Fact-check this long-video outline")){
+        audited++;
+        return {issues:audited===1?[chapters[2].title+": The first point needs its study population."]:[]};
+      }
+      assert.ok(instruction.includes("Repair exactly this chapter"));
+      repaired++;
+      const data=JSON.parse(instruction.split("\n").find(line=>line.startsWith("{"))!);
+      assert.equal(data.chapter.title,chapters[2].title);
+      const revised={...chapters[2],key_points:chapters[2].key_points.map((point,i)=>i===0?{...point,point:point.point+" In the specific study sample."}:point)};
+      return {chapter:revised};
+    },
+    search:async()=>sources.slice(2,8),
+  },true);
+  assert.equal(audited,2);
+  assert.equal(repaired,1);
+  assert.deepEqual(result.chapters[1],chapters[1]);
+  assert.match(result.chapters[2].key_points[0].point,/specific study sample/);
+});
