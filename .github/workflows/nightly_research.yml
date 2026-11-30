@@ -9,7 +9,7 @@ on:
     - cron: '37 9 * * *'
   push:
     branches: [main]
-    paths: [research_fetcher.py, src/lib/studio-research.ts, src/lib/studio-depth.ts, .github/workflows/nightly_research.yml]
+    paths: [research_fetcher.py, src/lib/studio-research.ts, src/lib/studio-depth.ts, src/lib/studio-daily.ts, .github/workflows/nightly_research.yml]
   workflow_dispatch:
     inputs:
       preview_only:
@@ -24,11 +24,10 @@ concurrency:
 jobs:
   discover:
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 34
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        if: contains(github.event.head_commit.message, '[verify-briefing-writer]') || contains(github.event.head_commit.message, '[verify-health-draft]') || contains(github.event.head_commit.message, '[verify-draft-matrix]') || contains(github.event.head_commit.message, '[verify-30-minute-draft]')
         with:
           node-version: '24'
       - uses: actions/setup-python@v5
@@ -73,16 +72,17 @@ jobs:
           if not key.startswith("sb_secret_"):
               headers["Authorization"] = "Bearer " + key
           response = httpx.get(url + "/rest/v1/research_ideas", headers=headers, timeout=15,
-                              params={"select": "briefing_date,topic_area,title,hook_summary,references", "order": "position", "limit": 3})
+                              params={"select": "briefing_date,topic_area,title,hook_summary,references,research_packet,research_ready", "order": "position", "limit": 3})
           response.raise_for_status()
           ideas = response.json()
           assert {idea["topic_area"] for idea in ideas} == {"health", "education", "intelligence"}
+          assert all(idea["research_ready"] for idea in ideas)
           health_check = os.getenv("HEALTH_DRAFT_CHECK") == "true"
           by_topic = {idea["topic_area"]: idea for idea in ideas}
           health_seconds = 1200 if os.getenv("EXTENDED_HEALTH_CHECK") == "true" else 300
           fixtures = [(health_seconds, "16:9", by_topic["health"])] if health_check else [(720, "16:9", by_topic["education"])]
           if os.getenv("LONG_DRAFT_CHECK") == "true":
-              fixtures = [(1800, "16:9", by_topic["education"])]
+              fixtures = [(1800, "16:9", by_topic["health"]), (60, "9:16", by_topic["health"])]
           if os.getenv("DRAFT_MATRIX") == "true":
               reported_story = {"topic_area": "health", "title": "Gut bacteria and CAR T-cell therapy",
                                 "hook_summary": "The lead study examined gut bacteria in a mouse lymphoma model.",
@@ -92,6 +92,11 @@ jobs:
           print("Verified briefing date and all three topics:", ideas[0]["briefing_date"], flush=True)
           for target, ratio, lead in fixtures:
               print(f"Checking {lead['topic_area']} at {target}s ({ratio})", flush=True)
+              if not lead.get("research_packet"):
+                  prepared = subprocess.run(["node", "--experimental-strip-types", "src/lib/studio-daily.ts"],
+                                            input=json.dumps(dict(operation="prepare-briefing", briefing=lead)),
+                                            text=True, stdout=subprocess.PIPE, timeout=420, check=True)
+                  lead["research_packet"] = json.loads(prepared.stdout)
               result = subprocess.run(["node", "--experimental-strip-types", "src/lib/studio-daily.ts"],
                                       input=json.dumps(dict(brief="Explain the selected study using its exact findings and limitations.",
                                           seconds=target, ratio=ratio, recent=[], briefing=lead)),

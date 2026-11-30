@@ -1,15 +1,16 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { checkPreviewCapacity, StudioRequestError } from "@/src/lib/studio-server";
-import type { BriefingEvidence } from "@/src/lib/studio-research";
+import { validateBriefingPacket, type BriefingEvidence } from "@/src/lib/studio-research";
 
 export type ResearchIdea = BriefingEvidence & {
   id: string;
   briefing_date: string;
   topic_area: "health" | "education" | "intelligence" | null;
   status: "pending" | "queued";
+  research_ready: boolean;
 };
 
-const columns = "id,briefing_date,title,hook_summary,references,status,topic_area";
+const columns = "id,briefing_date,title,hook_summary,references,status,topic_area,research_ready";
 function checkStorage(error: { code: string; message: string } | null) {
   if (!error) return;
   if (["PGRST205", "42P01", "42501"].includes(error.code)) {
@@ -32,10 +33,13 @@ export async function getBriefing(client: SupabaseClient): Promise<ResearchIdea[
 }
 
 export async function getResearchIdea(client: SupabaseClient, id: string): Promise<ResearchIdea> {
-  const { data, error } = await client.from("research_ideas").select(columns).eq("id", id).maybeSingle();
+  const { data, error } = await client.from("research_ideas").select(columns + ",research_packet").eq("id", id).maybeSingle();
   checkStorage(error);
   if (!data) throw new StudioRequestError("This briefing story has rotated out. Refresh the briefing to see the current stories.", 404);
-  return data as ResearchIdea;
+  const idea = data as ResearchIdea;
+  if (!idea.research_ready) throw new StudioRequestError("This story is still completing its daily research. Refresh in a few minutes.", 409);
+  try { validateBriefingPacket(idea); } catch { throw new StudioRequestError("This story's saved research is incomplete. Request the daily briefing again.", 409); }
+  return idea;
 }
 
 export async function markBriefingQueued(client: SupabaseClient, id: string) {
@@ -47,9 +51,10 @@ export async function queueBriefingResearch(client: SupabaseClient, userId: stri
   seconds: number, format: "9:16" | "16:9") {
   await checkPreviewCapacity(client);
   const { title, hook_summary, references, topic_area } = idea;
+  const research_packet = validateBriefingPacket(idea);
   const row = { id: idea.id, title, user_id: userId, status: "pending", scenes: [{ _studio: {
-    briefing_request: { title, hook_summary, references, topic_area }, duration_seconds: seconds, format,
-    progress_note: "Waiting for background research and script checks.",
+    briefing_request: { title, hook_summary, references, topic_area, research_packet }, duration_seconds: seconds, format,
+    progress_note: "Completed daily research saved. Waiting to write the selected video.",
   } }] };
   const { data, error } = await client.from("videos").insert(row).select("*").single();
   if (error?.code === "23505") {

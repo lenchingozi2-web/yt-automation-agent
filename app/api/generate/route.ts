@@ -41,7 +41,7 @@ export async function POST(request: Request) {
       await markBriefingQueued(client, story.id);
       const dispatch = await dispatchStudioWorker();
       return NextResponse.json({ ok: true, video: normalizeVideo(saved),
-        message: "Research queued.", note: dispatch.note }, { status: 202 });
+        message: "Video preparation queued from completed daily research.", note: dispatch.note }, { status: 202 });
     }
     const draft = await researchedDraft(brief, seconds, format, await recentTitles(client), story);
     if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft });

@@ -1,9 +1,9 @@
 import { dispatchWorkflow } from "./studio-dispatch.ts";
 type ResearchSchedule = { url: string; key: string; token: string };
-type BriefingRow = { briefing_date: string; topic_area: string; references: string[] };
+type BriefingRow = { briefing_date: string; topic_area: string; references: string[]; research_ready: boolean };
 export const lagosDay = (now: Date) => new Date(now.getTime() + 3600_000).toISOString().slice(0, 10);
 export function freshBriefing(rows: BriefingRow[], today: string) {
-  const beats = new Set(rows.filter(row => row.briefing_date === today && new Set(row.references ?? []).size >= 2).map(row => row.topic_area));
+  const beats = new Set(rows.filter(row => row.briefing_date === today && row.research_ready === true && new Set(row.references ?? []).size >= 2).map(row => row.topic_area));
   return ["health", "education", "intelligence"].every(beat => beats.has(beat));
 }
 
@@ -12,7 +12,7 @@ export async function scheduledResearch(config: ResearchSchedule, now = new Date
   if (!config.url || !config.key || !config.token) throw new Error("Daily research schedule is missing its configuration.");
   const headers: Record<string, string> = { apikey: config.key };
   if (!config.key.startsWith("sb_secret_")) headers.Authorization = "Bearer " + config.key;
-  const response = await request(config.url.replace(/\/$/, "") + "/rest/v1/research_ideas?select=briefing_date,topic_area,references&order=briefing_date.desc&limit=3", {
+  const response = await request(config.url.replace(/\/$/, "") + "/rest/v1/research_ideas?select=briefing_date,topic_area,references,research_ready&order=briefing_date.desc&limit=3", {
     headers, signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error("Daily research freshness check failed: HTTP " + response.status);

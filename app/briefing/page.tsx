@@ -65,7 +65,7 @@ function Briefing() {
   }
 
   async function draftVideo(idea: ResearchIdea) {
-    if (duration === null) return;
+    if (duration === null || !idea.research_ready) return;
     if (draftLock.current) return;
     draftLock.current = true;
     setDrafting(idea.id);
@@ -76,7 +76,7 @@ function Briefing() {
       });
       if (!result.video) throw new Error("The draft was created but Studio could not queue the render. Try again.");
       setData((current) => current && { ...current, ideas: current.ideas.map((row) => row.id === idea.id ? { ...row, status: "queued" } : row) });
-      setFeedback({ kind: "success", message: "Research and rendering queued. You can close this page and follow progress in the production queue.", detail: result.note });
+      setFeedback({ kind: "success", message: "Video preparation queued from completed daily research. You can close this page and follow progress in the production queue.", detail: result.note });
     } catch (error) {
       // The durable insert may have succeeded even if dispatch or the network timed out.
       // Reconcile against the saved job before offering a retry; story IDs are idempotent.
@@ -120,7 +120,7 @@ function Briefing() {
       <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
       {loading && !data && <p role="status">Loading briefing…</p>}
       {data && !data.ideas.length && <p className="panel p-5">The first briefing is being prepared. Check again after the daily research run.</p>}
-      {data && day !== data.today && <button type="button" className="button button-secondary self-start" onClick={() => void requestBriefing()} disabled={requesting || !!drafting}>
+      {data && (day !== data.today || data.ideas.some(idea => !idea.research_ready)) && <button type="button" className="button button-secondary self-start" onClick={() => void requestBriefing()} disabled={requesting || !!drafting}>
         {requesting ? "Starting research…" : "Request today’s briefing"}
       </button>}
       {!!data?.ideas.length && <fieldset disabled={!!drafting} className="duration-options grid gap-3">
@@ -134,12 +134,13 @@ function Briefing() {
         </div>
         <p className="text-sm text-[var(--muted)]">1–3 minutes use portrait. Longer videos use landscape.</p>
       </fieldset>}
-      {duration !== null && duration >= 900 && <p className="text-sm text-[var(--muted)]" role="status">
-        Studio will expand the research and plan distinct chapters for your {duration / 60}-minute video before writing it.
+      {duration !== null && <p className="text-sm text-[var(--muted)]" role="status">
+        Studio will use the saved daily research to write and check your {duration / 60}-minute video, then prepare the render.
       </p>}
       <div className="grid gap-4">
         {data?.ideas.map((idea) => <article key={idea.id} className="panel grid gap-4 p-5 sm:p-6">
           {idea.topic_area && <p className="text-sm text-[var(--accent)]">{topicLabels[idea.topic_area]}</p>}
+          <p className="text-sm text-[var(--muted)]">{idea.research_ready ? "Research complete · ready for 1–30 minutes" : "Daily research is still being prepared"}</p>
           <h2 className="text-xl font-semibold leading-snug">{idea.title}</h2>
           <p className="text-[var(--muted)]">{idea.hook_summary}</p>
           <ul className="flex flex-wrap gap-x-4 gap-y-2" aria-label="Sources">
@@ -151,8 +152,8 @@ function Briefing() {
           </ul>
           <div className="flex flex-wrap gap-3">
             {idea.status === "queued" ? <Link className="button button-secondary" href="/#queue">Open production queue</Link> :
-              <button className="button button-primary" onClick={() => void draftVideo(idea)} disabled={duration === null || !!drafting || loading}>
-                {drafting === idea.id ? <><LoaderCircle className="spinner" size={17} /> Queueing research…</> : <><Film size={17} /> {duration === null ? "Choose duration above" : `Draft ${duration / 60}-minute video`}</>}
+              <button className="button button-primary" onClick={() => void draftVideo(idea)} disabled={!idea.research_ready || duration === null || !!drafting || loading}>
+                {drafting === idea.id ? <><LoaderCircle className="spinner" size={17} /> Queueing video…</> : <><Film size={17} /> {duration === null ? "Choose duration above" : `Draft ${duration / 60}-minute video`}</>}
               </button>}
           </div>
         </article>)}

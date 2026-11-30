@@ -20,7 +20,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const ideas = await getBriefing(await studioClient(request));
-    if (ideas[0]?.briefing_date === todayInLagos()) return NextResponse.json({ ok: true, message: "Today’s briefing is ready. Refresh to see it." });
+    if (ideas.length === 3 && ideas.every(idea => idea.briefing_date === todayInLagos() && idea.research_ready)) return NextResponse.json({ ok: true, message: "Today’s briefing is ready. Refresh to see it." });
     if (!await dispatchStudioAction("nightly_research.yml", { preview_only: "false" })) {
       throw new StudioRequestError("Could not start briefing research. Try again later.", 503);
     }

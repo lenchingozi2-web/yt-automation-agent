@@ -2,11 +2,12 @@ import { addViewerPrompt, communityQuestion, withoutViewerPrompt } from "./studi
 import { ERIC_SOURCE, PUBMED_SOURCE, isBriefingSource, normalizeDraft, type Draft, type ResearchSource, type Scene } from "./studio.ts";
 import { rankTopicOptions, type TopicOption } from "./studio-topic-scoring.ts";
 import { selectPackaging } from "./studio-packaging.ts";
-import { chapterWordBudgets, deepenResearch, depthExcerpt, depthProfile, type ResearchChapter } from "./studio-depth.ts";
+import { chapterWordBudgets, deepenResearch, depthExcerpt, depthProfile, validateResearchChapters, type ResearchChapter } from "./studio-depth.ts";
 
 type Json = Record<string, unknown>;
 type Evidence = ResearchSource & { text: string; year?: string };
-export type BriefingEvidence = { title: string; hook_summary: string; references: string[] };
+export type ResearchPacket = { version: 1; max_seconds: 1800; evidence: Evidence[]; chapters: ResearchChapter[] };
+export type BriefingEvidence = { title: string; hook_summary: string; references: string[]; research_packet?: ResearchPacket | null };
 type Candidate = { content?: { parts?: { text?: string; thought?: boolean }[] } };
 type GeminiReply = { candidates?: Candidate[] };
 type GroqReply = { choices?: { message?: { content?: string } }[] };
@@ -405,47 +406,77 @@ function normalizeWrittenScenes(raw: Json, evidence: Evidence[], briefing?: Brie
   return { scenes, namesSource };
 }
 
+const depthServices = {
+  plan: (instruction: string, budget: number) => modelJson(instruction, budget, 30000),
+  search: async (query: string) => {
+    const responses = await Promise.allSettled([medicalSearch(query, false, true), educationSearch(query, true)]);
+    const lists = responses.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+    const sources: Evidence[] = [];
+    for (let index = 0; index < 5; index++) for (const entries of lists) if (entries[index]) sources.push(entries[index]);
+    return sources;
+  },
+};
+
+/** Persist a bounded, complete evidence packet BEFORE offering a daily story. */
+export async function prepareBriefingPacket(briefing: BriefingEvidence): Promise<ResearchPacket> {
+  const seed = await briefingEvidence(briefing, true);
+  const expanded = await deepenResearch(briefing.title + ". " + briefing.hook_summary, seed, 1800, depthServices, true);
+  const packet: ResearchPacket = { version: 1, max_seconds: 1800, ...expanded };
+  return validateBriefingPacket({ ...briefing, research_packet: packet });
+}
+
+export function validateBriefingPacket(briefing: BriefingEvidence): ResearchPacket {
+  const packet = briefing.research_packet;
+  const invalid = () => new Error("This story's daily research is not complete. Refresh the Daily Briefing after its research run.");
+  if (!packet || packet.version !== 1 || packet.max_seconds !== 1800 || !Array.isArray(packet.evidence) ||
+      packet.evidence.length < 8 || packet.evidence.length > 12 || !Array.isArray(briefing.references) ||
+      briefing.references.length < 2 || briefing.references.length > 3) throw invalid();
+  const urls = new Set<string>();
+  for (const [index, source] of packet.evidence.entries()) {
+    if (!source || source.id !== index + 1 || typeof source.url !== "string" || !isBriefingSource(source.url) ||
+        urls.has(source.url) || !text(source.title) || !text(source.publisher) || typeof source.text !== "string" ||
+        source.text.length < 200 || source.text.length > 8000) throw invalid();
+    urls.add(source.url);
+  }
+  if (!briefing.references.every((url, index) => packet.evidence[index]?.url === url)) throw invalid();
+  const chapters = validateResearchChapters(packet.chapters, packet.evidence, 1800);
+  return { ...packet, chapters };
+}
+
+/** Reuse finished research at every length; consolidate adjacent chapters without new searches. */
+export function briefingDraftResearch(briefing: BriefingEvidence, duration: number) {
+  const packet = validateBriefingPacket(briefing);
+  const profile = depthProfile(duration);
+  if (!profile) {
+    return { evidence: duration < 300 ? packet.evidence.slice(0, briefing.references.length) : packet.evidence.slice(0, 6),
+      chapters: [] as ResearchChapter[] };
+  }
+  if (profile.chapters === packet.chapters.length) return { evidence: packet.evidence, chapters: packet.chapters };
+  const chapters = Array.from({ length: profile.chapters }, (_, index) => {
+    const group = packet.chapters.slice(Math.floor(index * packet.chapters.length / profile.chapters),
+      Math.floor((index + 1) * packet.chapters.length / profile.chapters));
+    return { title: group[0].title, question: group.map(chapter => chapter.question).join(" "),
+      key_points: group.flatMap(chapter => chapter.key_points),
+      source_ids: [...new Set(group.flatMap(chapter => chapter.source_ids))] };
+  });
+  return { evidence: packet.evidence, chapters };
+}
+
 export async function researchedDraft(brief: string, duration: number, format: Draft["format"], recent: string[], briefing?: BriefingEvidence) {
-  const selectedEvidence = briefing ? await briefingEvidence(briefing, duration >= 300) : undefined;
-  const initial = selectedEvidence
-    ? { angle: selectedEvidence[0].title, evidence: selectedEvidence }
-    : await research(brief, recent);
+  // A selected daily story must never discover sources or plan new research.
+  // Custom prompts retain their existing on-demand research path.
+  const prepared = briefing ? briefingDraftResearch(briefing, duration) : undefined;
+  const initial = prepared ? { angle: prepared.evidence[0].title, evidence: prepared.evidence } : await research(brief, recent);
   const angle = initial.angle;
   let evidence = initial.evidence;
-  let researchChapters: ResearchChapter[] = [];
-  if (briefing && duration >= 300 && !depthProfile(duration)) {
-    const lead = evidence[0];
-    const terms = lead.title.split(/[:;–]/)[0].match(/[a-z][a-z-]{4,}/gi) || [];
-    const search = terms.filter((term) => !/^(among|effects?|using|study|systematic|review|based|analysis)$/i.test(term)).slice(0, 3).join(" ");
-    if (search) {
-      const context = await Promise.allSettled([medicalSearch(search, false), educationSearch(search)]);
-      const seen = new Set(evidence.map(({ url }) => url));
-      for (const result of context) {
-        if (result.status !== "fulfilled") continue;
-        for (const source of result.value.slice(0, 2)) {
-          if (seen.has(source.url)) continue;
-          seen.add(source.url);
-          evidence.push({ ...source, id: evidence.length + 1 });
-        }
-      }
-    }
-  }
-  if (depthProfile(duration)) {
-    trace("Expanding research for the selected " + duration / 60 + "-minute video.");
-    const expanded = await deepenResearch(briefing ? briefing.title + ". " + briefing.hook_summary : brief,
-      evidence, duration, {
-        plan: (instruction, budget) => modelJson(instruction, budget, 24000),
-        search: async query => {
-          const responses = await Promise.allSettled([medicalSearch(query, false, true), educationSearch(query, true)]);
-          const lists = responses.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-          const sources: Evidence[] = [];
-          for (let index = 0; index < 5; index++) for (const entries of lists) if (entries[index]) sources.push(entries[index]);
-          return sources;
-        },
-      });
+  let researchChapters = prepared?.chapters ?? [];
+  if (prepared) {
+    trace("Using completed daily research: " + evidence.length + " sources, " + researchChapters.length + " chapter groups. No literature searches.");
+  } else if (depthProfile(duration)) {
+    trace("Expanding research for the custom " + duration / 60 + "-minute video.");
+    const expanded = await deepenResearch(brief, evidence, duration, depthServices);
     evidence = expanded.evidence;
     researchChapters = expanded.chapters;
-    trace("Research depth verified: " + evidence.length + " sources, " + researchChapters.length + " distinct chapters.");
   }
   const storyContext = briefing ? { references: briefing.references, leadTitle: evidence[0].title } : undefined;
   const count = duration >= 1800 ? 160 : Math.max(4, Math.min(120, Math.ceil(duration / (duration >= 300 ? 15 : 12))));

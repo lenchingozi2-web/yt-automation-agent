@@ -1077,12 +1077,28 @@ def resume_checkpoint(client, video, directory, fingerprint, checkpoint):
     finish_checkpoint(client, video, final, checkpoint, thumbnail_path)
 
 
+class BriefingResearchPending(Exception):
+    """A legacy queued job is waiting for the daily job, not the renderer."""
+
+
 def prepare_briefing_script(video, client):
     details = stored_metadata(video)
     story = details.get("briefing_request")
     if not story:
         return
-    save_fields(client, video, progress_note="Researching sources and writing the selected video")
+    if not story.get("research_packet"):
+        # Jobs queued under the previous UI may not contain a packet. Fetch only
+        # today's saved research; never search the literature from this worker.
+        rows = client.table("research_ideas").select("research_packet, title, references").eq("id", video["id"]).limit(1).execute().data or []
+        if not rows:
+            raise ValueError("The unfinished daily research for this older story is no longer available.")
+        if not rows[0].get("research_packet"):
+            raise BriefingResearchPending()
+        if rows[0]["title"] != story["title"] or rows[0]["references"] != story["references"]:
+            raise ValueError("The saved daily research does not match the queued story.")
+        story = {**story, "research_packet": rows[0]["research_packet"]}
+        save_fields(client, video, briefing_request=story)
+    save_fields(client, video, progress_note="Writing the selected video from completed daily research")
     recent = client.table("videos").select("title").neq("id", video["id"]).order("created_at", desc=True).limit(40).execute()
     settings = video["scenes"][0]["_studio"]
     request = {"brief": "Explain this briefing story and its verified evidence.",
@@ -1095,8 +1111,8 @@ def prepare_briefing_script(video, client):
         lines = result.stderr.strip().splitlines()
         reason = lines[-1][:300] if lines else "Research writer unavailable"
         if any(term in reason.lower() for term in ("timeout", "timed out", "unavailable", "fetch failed", "try again shortly", "could not be verified", "could not complete the source check")):
-            raise TemporaryRenderError("Research provider temporarily unavailable: " + reason, retry_after=15)
-        raise ValueError("Briefing research: " + reason)
+            raise TemporaryRenderError("Script provider temporarily unavailable: " + reason, retry_after=15)
+        raise ValueError("Briefing script: " + reason)
     draft = json.loads(result.stdout)
     scenes = draft["scenes"]
     if not scenes or not all(scene.get("narration", "").strip() for scene in scenes):
@@ -1556,6 +1572,10 @@ def render_job(video, client) -> bool:
         save_fields(client, video, render_attempts=attempts)
         try:
             process(video, client)
+            return True
+        except BriefingResearchPending:
+            save_fields(client, video, status="pending", render_attempts=attempts - 1,
+                        progress_note="Waiting for the daily research job to finish; video preparation will resume automatically")
             return True
         except Exception as error:
             if video.get("status") == "completed":

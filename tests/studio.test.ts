@@ -28,9 +28,10 @@ test('packaging rejects hype, duplicate headlines and recent angles', () => {
 test('daily research uses Lagos date, verifies every topic, and skips fresh briefings', async () => {
   const now = new Date("2026-11-27T23:11:00Z");
   assert.equal(lagosDay(now), "2026-11-28");
-  const rows = ["health", "education", "intelligence"].map(topic_area => ({ topic_area, briefing_date: "2026-11-28", references: ["a", "b"] }));
+  const rows = ["health", "education", "intelligence"].map(topic_area => ({ topic_area, briefing_date: "2026-11-28", references: ["a", "b"], research_ready: true }));
   assert.equal(freshBriefing(rows.slice(0, 2), "2026-11-28"), false);
   assert.equal(freshBriefing(rows, "2026-11-28"), true);
+  assert.equal(freshBriefing([{...rows[0], research_ready:false}, ...rows.slice(1)], "2026-11-28"), false);
   const calls: string[] = [];
   const request: typeof fetch = async input => { calls.push(String(input)); return Response.json(rows); };
   assert.deepEqual(await scheduledResearch({url:"https://studio.invalid",key:"sb_secret_fixture",token:"fixture"}, now, request), {dispatched:false,fresh:true});
@@ -204,7 +205,7 @@ test("researched drafting revises an unsupported claim and keeps cited source re
   assert.deepEqual(draft.sources?.map(({ id }) => id), [1]);
 });
 
-test("a briefing draft rechecks its selected reports and keeps all exact links in the description", async (context) => {
+test("a briefing draft reuses its saved reports and keeps all exact links in the description", async (context) => {
   const { researchedDraft } = await import("../src/lib/studio-research.ts");
   const original = process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY = "fixture";
@@ -224,19 +225,18 @@ test("a briefing draft rechecks its selected reports and keeps all exact links i
       narration: index === 0 ? line.replace("writing in the Example Journal ", "") : line,
       search_queries: index === 0 ? [] : ["hospital staff handover"], source_ids: index < 2 ? ["1", 999] : index === 3 ? [2] : [],
     }))] };
+  const evidence = Array.from({length:8}, (_,i) => ({
+    id:i+1, title: i===0?"Report 901":i===1?"ERIC study":"Context report "+i,
+    url:references[i] || `https://pubmed.ncbi.nlm.nih.gov/${903+i}/`,
+    publisher:i===0?"Example Journal":i===1?"Example Education Journal":"Journal "+i, text:"Source evidence. ".repeat(18)
+  }));
+  const chapters = Array.from({length:8},(_,i)=>({ title:`Distinct chapter ${i+1}`, question:`What does study ${i+1} establish?`, source_ids:[i+1],
+    key_points:Array.from({length:4},(_,n)=>({point:`Distinct explanation ${i+1}.${n+1} grounded in the assigned source.`, source_id:i+1})) }));
   let lookups = 0;
   context.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
-    if (input.includes("europepmc")) {
+    if (input.includes("europepmc") || input.includes("api.ies.ed.gov")) {
       lookups++;
-      assert.match(new URL(input).searchParams.get("query") || "", /EXT_ID:901/);
-      return Response.json({ resultList: { result: ["901"].map((pmid) => ({ pmid, title: `Report ${pmid}`,
-        journalInfo: { journal: { title: "Example Journal" } }, abstractText: "Source evidence. ".repeat(18) })) } });
-    }
-    if (input.includes("api.ies.ed.gov")) {
-      lookups++;
-      assert.match(new URL(input).searchParams.get("search") || "", /id:EJ902.*peerreviewed:T/);
-      return Response.json({ response: { docs: [{ id: "EJ902", title: "ERIC study", source: "Example Education Journal",
-        description: "Education evidence. ".repeat(18), publicationdateyear: 2026 }] } });
+      throw new Error("Unexpected source lookup during production");
     }
     const instruction = JSON.parse(String(init?.body)).contents[0].parts[0].text as string;
     assert.ok(!instruction.startsWith("Plan research"));
@@ -247,9 +247,9 @@ test("a briefing draft rechecks its selected reports and keeps all exact links i
     return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(audit ? { issues: [] } : draftInput) }] } }] });
   });
   const draft = await researchedDraft("Create a video from this briefing", 60, "9:16", [], {
-    title: "Fixture headline with an unsupported comparison", hook_summary: "Fixture summary with an unsupported claim", references,
+    title: "Fixture headline with an unsupported comparison", hook_summary: "Fixture summary with an unsupported claim", references, research_packet:{version:1,max_seconds:1800,evidence,chapters},
   });
-  assert.equal(lookups, 2);
+  assert.equal(lookups, 0);
   assert.match(draft.scenes[0].narration, /Example Journal/);
   assert.equal(draft.scenes.length, narration.length);
   assert.deepEqual(draft.scenes[0].source_ids, [1]);

@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
-import { researchedDraft } from "./studio-research.ts";
+import { prepareBriefingPacket, researchedDraft } from "./studio-research.ts";
 
 async function main() {
-  const { brief, seconds, ratio, recent, briefing } = JSON.parse(readFileSync(0, "utf-8"));
-  process.stdout.write(JSON.stringify(await researchedDraft(brief, seconds, ratio, recent, briefing)));
+  const { operation, brief, seconds, ratio, recent, briefing } = JSON.parse(readFileSync(0, "utf-8"));
+  process.stdout.write(JSON.stringify(operation === "prepare-briefing" ? await prepareBriefingPacket(briefing) : await researchedDraft(brief, seconds, ratio, recent, briefing)));
 }
 
 void main().catch((error: Error) => {

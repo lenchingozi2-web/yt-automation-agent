@@ -1,17 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { researchedDraft, briefingPubmedRecords, pubmedXmlRecords } from "../src/lib/studio-research.ts";
+import { prepareBriefingPacket, briefingDraftResearch, researchedDraft, briefingPubmedRecords, pubmedXmlRecords } from "../src/lib/studio-research.ts";
 
-test("30-minute briefing draft researches first, writes eight source-backed chapters and stays one production", async()=>{
+test("Daily research is prepared once and reused by every duration without literature requests", async()=>{
   const original=globalThis.fetch, oldKey=process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY="fixture-only";
-  let searches=0, chapters=0, audits=0, failAudits=false, repairProbe=false, repairs=0, persistentInteriorClaim=false;
+  let lookups=0, plans=0, searches=0, chapters=0, audits=0, failAudits=false, repairProbe=false, repairs=0, persistentInteriorClaim=false;
   const writtenChapters=new Set<string>();
   const record=(n:number)=>({pmid:String(n),title:`Verified learning evidence ${n}`,journalTitle:`Journal ${n}`,
     pubYear:"2026",abstractText:`This source ${n} reports learning methods, the observed finding, a distinct comparison and its limitations. `.repeat(15)});
   globalThis.fetch=async(input,init)=>{
     const url=String(input);
     if(url.includes("europepmc")){
+      lookups++;
       const exact=new URL(url).searchParams.get("query")?.includes("EXT_ID:");
       if(!exact){
         searches++;
@@ -19,12 +20,12 @@ test("30-minute briefing draft researches first, writes eight source-backed chap
       }
       return Response.json({resultList:{result:exact?[record(1),record(2)]:Array.from({length:5},(_,i)=>record(3+(searches-1)*5+i))}});
     }
-    if(url.includes("api.ies.ed.gov"))return Response.json({response:{docs:[]}});
+    if(url.includes("api.ies.ed.gov")) { lookups++; return Response.json({response:{docs:[]}}); }
     assert.ok(url.includes("generativelanguage.googleapis.com"),"Unexpected external request");
     const body=JSON.parse(String(init?.body));
     const prompt:string=body.contents[0].parts[0].text;
     let response:unknown;
-    if(prompt.includes("Plan deeper research for ONE"))response={queries:["retrieval practice classroom learning memory outcomes", "feedback comparison", "independent replication", "retention mechanism", "classroom application", "study limitations"]};
+    if(prompt.includes("Plan deeper research for ONE")) { plans++; response={queries:["retrieval practice classroom learning memory outcomes", "feedback comparison", "independent replication", "retention mechanism", "classroom application", "study limitations"]}; }
     else if(prompt.includes("Act as an independent long-video research editor"))response={sufficient:true,chapters:Array.from({length:8},(_,i)=>({
       title:`Research chapter ${i+1}`,question:`What does distinct question ${i+1} establish?`,
       key_points:Array.from({length:4},(_,n)=>({point:`Research point ${i+1}.${n+1} requires a distinct explanation grounded in its assigned source.`,source_id:n%2?(i+1)%8+1:i+1})),source_ids:[i+1,(i+1)%8+1]}))};
@@ -64,33 +65,49 @@ test("30-minute briefing draft researches first, writes eight source-backed chap
     return Response.json({candidates:[{content:{parts:[{text:JSON.stringify(response)}]}}]});
   };
   try{
-    const draft=await researchedDraft("Explain this story",1800,"16:9",[],{title:"Feedback and learning",hook_summary:"A source-checked learning finding.",references:["https://pubmed.ncbi.nlm.nih.gov/1/","https://pubmed.ncbi.nlm.nih.gov/2/"]});
+    const story = {title:"Feedback and learning",hook_summary:"A source-checked learning finding.",references:["https://pubmed.ncbi.nlm.nih.gov/1/","https://pubmed.ncbi.nlm.nih.gov/2/"]};
+    await assert.rejects(researchedDraft("Explain this story",1800,"16:9",[],story), /daily research is not complete/);
+    assert.equal(lookups,0);
+    const research_packet = await prepareBriefingPacket(story);
+    const prepared = { ...story, research_packet };
+    const initialLookups = lookups;
+    assert.equal(plans,1);
+    for (const seconds of [60,180,300,600,720,900,1200,1800]) {
+      const input = briefingDraftResearch(prepared,seconds);
+      assert.ok(input.evidence.length >= 2);
+      if(seconds >= 900) assert.equal(input.chapters.length, seconds===1800?8:seconds===1200?6:4);
+    }
+    const draft=await researchedDraft("Explain this story",1800,"16:9",[],prepared);
     assert.equal(draft.duration_seconds,1800);
     assert.equal(draft.format,"16:9");
     assert.equal(writtenChapters.size,8);
     assert.ok(chapters<=16);
     assert.ok(searches>=3&&searches<=6);
     assert.ok(audits>=8);
+    assert.equal(lookups,initialLookups);
+    assert.equal(plans,1);
     assert.ok(draft.sources!.length>=8);
     assert.equal(draft.scenes.filter(s=>s.chapter_title).length,8);
     assert.ok(draft.scenes.length<=160);
     assert.ok(draft.scenes.reduce((sum,s)=>sum+s.narration.split(/\s+/).length,0)>=3645);
     assert.ok(draft.description.includes("https://pubmed.ncbi.nlm.nih.gov/1/"));
     repairProbe=true;
-    const repaired=await researchedDraft("Explain this story",1800,"16:9",[],{title:"Feedback and learning",hook_summary:"A source-checked learning finding.",references:["https://pubmed.ncbi.nlm.nih.gov/1/","https://pubmed.ncbi.nlm.nih.gov/2/"]});
+    const repaired=await researchedDraft("Explain this story",1800,"16:9",[],prepared);
     assert.equal(repairs,1);
     assert.ok(repaired.scenes[0].narration.includes("Imagine"));
     assert.ok(!repaired.scenes.some(s=>s.narration.includes("UNREQUESTED CHANGE")));
     assert.notEqual(repaired.title,"Unrequested title change");
     repairProbe=false;
     persistentInteriorClaim=true;
-    const salvaged=await researchedDraft("Explain this story",1800,"16:9",[],{title:"Feedback and learning",hook_summary:"A source-checked learning finding.",references:["https://pubmed.ncbi.nlm.nih.gov/1/","https://pubmed.ncbi.nlm.nih.gov/2/"]});
+    const salvaged=await researchedDraft("Explain this story",1800,"16:9",[],prepared);
     assert.ok(!salvaged.scenes.some(scene=>scene.narration.includes("Unsupported fixture claim")));
     assert.equal(salvaged.scenes.filter(scene=>scene.chapter_title).length,8);
     assert.ok(salvaged.scenes.reduce((sum,s)=>sum+s.narration.split(/\s+/).length,0)>=3645);
     persistentInteriorClaim=false;
     failAudits=true;
-    await assert.rejects(researchedDraft("Explain this story",1800,"16:9",[],{title:"Feedback and learning",hook_summary:"A source-checked learning finding.",references:["https://pubmed.ncbi.nlm.nih.gov/1/","https://pubmed.ncbi.nlm.nih.gov/2/"]}),/claims its sources did not support/);
+    await assert.rejects(researchedDraft("Explain this story",1800,"16:9",[],prepared),/claims its sources did not support/);
+    assert.equal(lookups,initialLookups);
+    assert.equal(plans,1);
   }finally{
     globalThis.fetch=original;
     if(oldKey===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=oldKey;

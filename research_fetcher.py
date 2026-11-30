@@ -4,6 +4,8 @@ import json
 import os
 import re
 import sys
+import subprocess
+from pathlib import Path
 import time
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Sequence
@@ -385,7 +387,7 @@ Intelligence should explore reasoning, cognition, agents, creativity or human-AI
 Give preference to AI in health or education, strong human-intelligence research, practical learning,
 and everyday prevention tips supported by guidelines or reviews. Clinical cases are also eligible.
 Pick lead reports with a surprising observation, a practical payoff, a meaningful contradiction or a concrete advance that can sustain an engaging video. Prefer specific evidence over broad review topics; distinguish preliminary results. Avoid clustering around the same disease, classroom tool or AI benchmark.
-Prefer a clear one-minute finding that also opens onto mechanisms, methods, comparisons, limitations and practical interpretation for a longer explainer. Select stories with a broader related literature, not isolated curiosities that require padding to explain. The chosen video duration will determine how much of that context is researched later.
+Prefer a clear one-minute finding that also opens onto mechanisms, methods, comparisons, limitations and practical interpretation for a longer explainer. Select stories with a broader related literature, not isolated curiosities that require padding to explain. All shortlisted stories must have enough related evidence for a 30-minute explainer. Full source collection and verification will finish in this daily run, before any video is chosen.
 For each give the supplied record_id and beat, plus 2 or 3 standard terms that could independently
 return related publications, such as "retrieval practice" or "distributed learning".
 Avoid names, full questions, and overly specific acronyms.
@@ -667,6 +669,23 @@ Return one JSON object per supplied story IN THE SAME ORDER, with passed (boolea
 
 
 
+def prepare_story_packet(story: dict) -> dict:
+    """Run the same verified long-form planner used by Studio, in the daily job only."""
+    print(f"Preparing full 30-minute research: {story['topic_area']} — {story['title']}", flush=True)
+    writer = Path(__file__).resolve().parent / "src/lib/studio-daily.ts"
+    try:
+        result = subprocess.run(["node", "--experimental-strip-types", str(writer)],
+                                input=json.dumps({"operation": "prepare-briefing", "briefing": story}),
+                                stdout=subprocess.PIPE, text=True, timeout=420, check=True)
+        packet = json.loads(result.stdout)
+        if packet.get("version") != 1 or packet.get("max_seconds") != 1800 or len(packet.get("evidence", [])) < 8 or len(packet.get("chapters", [])) != 8:
+            raise ValueError("Incomplete full-length research packet")
+    except (subprocess.SubprocessError, ValueError) as error:
+        raise BriefingDeferred(f"Full research for {story['topic_area']} did not finish: {error}") from error
+    print(f"Research complete: {story['topic_area']} — {len(packet['evidence'])} sources, eight verified chapters.", flush=True)
+    return packet
+
+
 def main() -> None:
     today = datetime.now(ZoneInfo("Africa/Lagos")).date()
     url = (os.getenv("NEXT_PUBLIC_SUPABASE_URL") or os.getenv("SUPABASE_URL") or "").strip().rstrip("/")
@@ -679,13 +698,26 @@ def main() -> None:
     if not service_role.startswith("sb_secret_"):
         headers["Authorization"] = "Bearer " + service_role
     with httpx.Client(base_url=url + "/rest/v1/", headers=headers, timeout=20) as db:
-        existing = db.get("research_ideas", params={"select": "title,briefing_date,topic_area,references", "order": "briefing_date.desc", "limit": "3"})
+        existing = db.get("research_ideas", params={"select": "id,title,hook_summary,references,briefing_date,topic_area,research_ready", "order": "briefing_date.desc", "limit": "3"})
         existing.raise_for_status()
         if not preview_only and current_briefing_complete(existing.json(), today):
-            print(f"Briefing for {today} is already ready.")
+            # Upgrade today's existing ideas without changing their IDs or queued jobs.
+            failures = []
             for row in existing.json():
-                if row["briefing_date"] == today.isoformat():
-                    print(f"Current verified {row['topic_area']} story: {row['title']}")
+                if row["briefing_date"] != today.isoformat() or row.get("research_ready"):
+                    continue
+                try:
+                    packet = prepare_story_packet(row)
+                except BriefingDeferred as error:
+                    failures.append(str(error))
+                    warn_deferred(str(error))
+                    continue
+                saved = db.patch("research_ideas", params={"id": f"eq.{row['id']}", "research_ready": "eq.false"},
+                                 json={"research_packet": packet})
+                saved.raise_for_status()
+            if failures:
+                raise BriefingDeferred("; ".join(failures))
+            print(f"Briefing for {today} is ready for all durations.", flush=True)
             return
         history = db.get("research_story_history", params={"select": "lead_url,title", "briefing_date": f"gte.{today - timedelta(days=90)}", "order": "briefing_date.desc"})
         history.raise_for_status()
@@ -694,23 +726,69 @@ def main() -> None:
         titles = list(dict.fromkeys(row["title"] for row in existing.json() + history.json() + videos.json() if isinstance(row.get("title"), str)))
         gemini = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=30000)) if gemini_key else None
         try:
-            with httpx.Client(timeout=15, headers={"User-Agent": "LenxiQStudio/1.0 (daily research)"}) as sources:
-                evidence = discover(sources, gemini, today, {row["lead_url"] for row in history.json()})
-                print(f"Found {len(evidence)} recent reports with supporting literature.", flush=True)
-                stories = write_briefing(gemini, evidence, titles)
+            # Keep a single day's staging checkpoint so recovery does not repeat
+            # finished research or publish a partially prepared briefing.
+            staged = []
+            if not preview_only:
+                cleanup = db.delete("research_briefing_stage", params={"briefing_date": f"lt.{today.isoformat()}"})
+                cleanup.raise_for_status()
+                result = db.get("research_briefing_stage", params={"select": "ideas", "briefing_date": f"eq.{today.isoformat()}"})
+                result.raise_for_status()
+                staged = result.json()
+            if staged:
+                stories = staged[0]["ideas"]
+                print("Resuming today's research checkpoint.", flush=True)
+                rejected = [story for story in stories if not story.get("research_packet") and story.get("research_failures", 0) >= 2]
+                if rejected:
+                    # Do not keep trying a thin story indefinitely. Preserve all
+                    # completed packets; choose a new lead for the failed beat.
+                    used = {row["lead_url"] for row in history.json()} | {story["references"][0] for story in stories}
+                    retained = [story["title"] for story in stories]
+                    with httpx.Client(timeout=15, headers={"User-Agent": "LenxiQStudio/1.0 (daily research)"}) as sources:
+                        alternatives = write_briefing(gemini, discover(sources, gemini, today, used), titles + retained)
+                    replacements = {story["topic_area"]: story for story in alternatives}
+                    rejected_beats = {story["topic_area"] for story in rejected}
+                    stories = [replacements[story["topic_area"]] if story["topic_area"] in rejected_beats else story for story in stories]
+            else:
+                with httpx.Client(timeout=15, headers={"User-Agent": "LenxiQStudio/1.0 (daily research)"}) as sources:
+                    evidence = discover(sources, gemini, today, {row["lead_url"] for row in history.json()})
+                    print(f"Found {len(evidence)} recent reports with supporting literature.", flush=True)
+                    stories = write_briefing(gemini, evidence, titles)
+            def checkpoint():
+                if not preview_only:
+                    saved = db.post("research_briefing_stage", params={"on_conflict": "briefing_date"},
+                                    headers={"Prefer": "resolution=merge-duplicates"},
+                                    json={"briefing_date": today.isoformat(), "ideas": stories})
+                    saved.raise_for_status()
+            checkpoint()
+            failures = []
+            for story in stories:
+                if not story.get("research_packet"):
+                    try:
+                        story["research_packet"] = prepare_story_packet(story)
+                    except BriefingDeferred as error:
+                        failures.append(str(error))
+                        warn_deferred(str(error))
+                        story["research_failures"] = story.get("research_failures", 0) + 1
+                    checkpoint()
+            if failures:
+                raise BriefingDeferred("; ".join(failures))
         except BriefingDeferred as error:
-            if (may_keep_previous(existing.json(), today, preview_only, os.getenv("GITHUB_EVENT_NAME", ""))
+            if (all(row.get("research_ready") for row in existing.json())
+                    and may_keep_previous(existing.json(), today, preview_only, os.getenv("GITHUB_EVENT_NAME", ""))
                     and datetime.now(ZoneInfo("Africa/Lagos")).hour < 6):
                 warn_deferred(str(error))
                 return
             raise
         if preview_only:
             for story in stories:
-                print(f"Verified {story['topic_area']}: {story['title']} ({len(story['references'])} sources)")
+                print(f"Verified {story['topic_area']}: {story['title']} ({len(story['research_packet']['evidence'])} sources, ready for 30 minutes)")
             return
         result = db.post("rpc/replace_research_briefing", json={"p_briefing_date": today.isoformat(), "p_ideas": stories})
         result.raise_for_status()
-        print(f"Published three stories for {today}." if result.json() else f"A briefing for {today} is already ready.")
+        print(f"Published three fully researched stories for {today}." if result.json() else f"A briefing for {today} is already ready.")
+        cleanup = db.delete("research_briefing_stage", params={"briefing_date": f"lte.{today.isoformat()}"})
+        cleanup.raise_for_status()
 
 
 if __name__ == "__main__":

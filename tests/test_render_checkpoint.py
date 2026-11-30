@@ -21,7 +21,7 @@ def fixture():
 
 class CheckpointTest(unittest.TestCase):
     def test_briefing_drafts_selected_duration_once_before_render(self):
-        story = {"title":"A selected story","hook_summary":"Verified evidence","references":["lead","context"]}
+        story = {"title":"A selected story","hook_summary":"Verified evidence","references":["lead","context"], "research_packet":{"version":1}}
         row = {"id":"fixture", "title":story["title"], "status":"rendering",
                "scenes":[{"_studio":{"briefing_request":story, "duration_seconds":1200, "format":"16:9"}}]}
         client = Mock()

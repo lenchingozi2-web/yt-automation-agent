@@ -23,7 +23,7 @@ function renderTime(video: StudioVideo) {
 
 function videoState(video: StudioVideo) {
   if (video.status === "failed") return { label: video.revision ? "Revision failed" : "Render failed", tone: "error", filter: "Needs attention" };
-  if (video.status === "rendering") return { label: video.revision ? "Rendering revision" : "Rendering", tone: "active", filter: "In progress" };
+  if (video.status === "rendering") return { label: video.revision ? "Rendering revision" : video.progress_note?.startsWith("Writing the selected video") ? "Writing script" : "Rendering", tone: "active", filter: "In progress" };
   if (video.status === "pending") return { label: video.revision ? "Revision queued" : "Queued", tone: "muted", filter: "In progress" };
   if (video.youtube_url && video.thumbnail_publish_status === "failed") {
     return { label: "Thumbnail needs attention", tone: "error", filter: "Needs attention" };
@@ -356,7 +356,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
       </div>
       : <ul className="queue-list">{filtered.slice(0, shown).map(({ id, latest, playable, versions, state }) => {
         const problem = latest.status === "failed" ? latest.error_message : latest.publish_approved_at ? latest.publish_error : "";
-        const progress = latest.status === "rendering" || latest.thumbnail_publish_status === "failed" ? latest.progress_note : "";
+        const progress = (latest.status === "rendering" || latest.status === "pending") || latest.thumbnail_publish_status === "failed" ? latest.progress_note : "";
         const waiting = latest.status === "pending" ? clock(latest.created_at) : "";
         const uploaded = versions.find((version) => version.status === "completed" && version.youtube_url);
         const renderedIn = latest.revision && latest.status === "completed" ? renderTime(latest) : "";
