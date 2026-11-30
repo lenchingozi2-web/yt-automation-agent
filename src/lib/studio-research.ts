@@ -265,6 +265,55 @@ function sourceList(evidence: Evidence[]): ResearchSource[] {
   return evidence.map(({ id, title, url, publisher }) => ({ id, title, url, publisher }));
 }
 
+
+/** Parse only the bounded EFetch PubmedArticle fields, never resolve external XML entities. */
+export function pubmedXmlRecords(xml: string, requested: string[]): Json[] {
+  const value = (part: string, tag: string) => part.match(new RegExp("<" + tag + "(?:\\s[^>]*)?>([\\s\\S]*?)</" + tag + ">", "i"))?.[1] || "";
+  const records: Json[] = [];
+  for (const article of xml.matchAll(/<PubmedArticle(?:\s[^>]*)?>([\s\S]*?)<\/PubmedArticle>/gi)) {
+    const item = article[1];
+    const id = value(item, "PMID").trim();
+    if (!requested.includes(id) || /<PublicationType[^>]*>\s*(?:Retracted Publication|Retraction of Publication)\s*<\/PublicationType>/i.test(item) || /<CommentsCorrections\b[^>]*RefType=["']RetractionIn["']/i.test(item)) continue;
+    const title = value(item, "ArticleTitle");
+    const journal = value(value(item, "Journal"), "Title");
+    const abstract = [...value(item, "Abstract").matchAll(/<AbstractText(?:\s[^>]*)?>([\s\S]*?)<\/AbstractText>/gi)].map(match => match[1]).join(" ");
+    if (!title || !journal || clean(abstract, 8000).length < 200) continue;
+    records.push({ pmid: id, title, journalTitle: journal, abstractText: abstract,
+      pubYear: value(value(item, "PubDate"), "Year") || value(value(item, "ArticleDate"), "Year") });
+  }
+  return records;
+}
+
+export async function briefingPubmedRecords(ids: string[]): Promise<Json[]> {
+  if (!ids.length) return [];
+  // A failed or partial Europe PMC response must not lose a verified lead.
+  // Use NCBI EFetch for the exact missing PMIDs, not a substitute article.
+  let records: Json[] = [];
+  try {
+    const result = await fetchJson<{resultList?: {result?: Json[]}}>("https://www.ebi.ac.uk/europepmc/webservices/rest/search?" + new URLSearchParams({
+      query: "SRC:MED AND (" + ids.map(id => "EXT_ID:" + id).join(" OR ") + ') NOT PUB_TYPE:"retracted publication"',
+      resultType: "core", format: "json", pageSize: String(ids.length),
+    }));
+    records = (result.resultList?.result || []).filter(hit => ids.includes(text(hit.pmid || hit.id)) &&
+      clean(hit.title, 220) && clean(hit.abstractText, 8000).length >= 200 &&
+      clean(hit.journalTitle || object(object(hit.journalInfo).journal).title, 120));
+  } catch { trace("Europe PMC lead lookup unavailable; trying PubMed EFetch."); }
+  const missing = ids.filter(id => !records.some(hit => text(hit.pmid || hit.id) === id));
+  if (missing.length) {
+    try {
+      const response = await fetch("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?" +
+        new URLSearchParams({ db: "pubmed", id: missing.join(","), retmode: "xml", tool: "LenxiQStudio" }),
+        { cache: "no-store", signal: AbortSignal.timeout(18000) });
+      if (!response.ok) throw new ProviderHttpError(response);
+      records.push(...pubmedXmlRecords(await response.text(), missing));
+    } catch { trace("PubMed EFetch lookup temporarily unavailable."); }
+  }
+  if (ids.some(id => !records.some(hit => text(hit.pmid || hit.id) === id))) {
+    throw new Error("A briefing source could not be verified. Research source temporarily unavailable; try again later.");
+  }
+  return records;
+}
+
 async function briefingEvidence(briefing: BriefingEvidence, longForm: boolean): Promise<Evidence[]> {
   const links = briefing.references;
   if (links.length < 2 || links.length > 3 || links.some((url) => !isBriefingSource(url)) || new Set(links).size !== links.length) {
@@ -273,10 +322,7 @@ async function briefingEvidence(briefing: BriefingEvidence, longForm: boolean): 
   const pubmedIds = links.flatMap((url) => PUBMED_SOURCE.exec(url)?.[1] ?? []);
   const ericIds = links.flatMap((url) => ERIC_SOURCE.exec(url)?.[1] ?? []);
   const [pubmed, eric] = await Promise.all([
-    pubmedIds.length ? fetchJson<{ resultList?: { result?: Json[] } }>("https://www.ebi.ac.uk/europepmc/webservices/rest/search?" + new URLSearchParams({
-      query: "SRC:MED AND (" + pubmedIds.map((id) => "EXT_ID:" + id).join(" OR ") + ') NOT PUB_TYPE:"retracted publication"',
-      resultType: "core", format: "json", pageSize: String(pubmedIds.length),
-    })) : null,
+    briefingPubmedRecords(pubmedIds),
     ericIds.length ? fetchJson<{ response?: { docs?: Json[] } }>("https://api.ies.ed.gov/eric/?" + new URLSearchParams({
       search: "(" + ericIds.map((id) => "id:" + id).join(" OR ") + ") AND peerreviewed:T",
       fields: "id,title,source,description,publicationdateyear", format: "json", rows: String(ericIds.length),
@@ -286,7 +332,7 @@ async function briefingEvidence(briefing: BriefingEvidence, longForm: boolean): 
     const pubmedId = PUBMED_SOURCE.exec(url)?.[1];
     const ericId = ERIC_SOURCE.exec(url)?.[1];
     const record = pubmedId
-      ? pubmed?.resultList?.result?.find((hit) => text(hit.pmid || hit.id) === pubmedId)
+      ? pubmed.find((hit) => text(hit.pmid || hit.id) === pubmedId)
       : eric?.response?.docs?.find((hit) => hit.id === ericId);
     const title = clean(record?.title, 220);
     const abstract = clean(record?.abstractText || record?.description, 8000);

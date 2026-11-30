@@ -47,7 +47,7 @@ jobs:
           GEMINI_RESEARCH_MODEL: ${{ vars.GEMINI_RESEARCH_MODEL }}
           RESEARCH_DOMAIN: ${{ vars.RESEARCH_DOMAIN }}
           GITHUB_EVENT_SCHEDULE: ${{ github.event.schedule }}
-          RESEARCH_PREVIEW_ONLY: ${{ inputs.preview_only || 'false' }}
+          RESEARCH_PREVIEW_ONLY: ${{ inputs.preview_only || contains(github.event.head_commit.message, '[verify-topic-discovery]') || 'false' }}
         run: python research_fetcher.py
       - name: Verify a sourced briefing script without queueing a video
         if: contains(github.event.head_commit.message, '[verify-briefing-writer]') || contains(github.event.head_commit.message, '[verify-health-draft]') || contains(github.event.head_commit.message, '[verify-draft-matrix]') || contains(github.event.head_commit.message, '[verify-30-minute-draft]')

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { researchedDraft } from "../src/lib/studio-research.ts";
+import { researchedDraft, briefingPubmedRecords, pubmedXmlRecords } from "../src/lib/studio-research.ts";
 
 test("30-minute briefing draft researches first, writes eight source-backed chapters and stays one production", async()=>{
   const original=globalThis.fetch, oldKey=process.env.GEMINI_API_KEY;
@@ -95,4 +95,26 @@ test("30-minute briefing draft researches first, writes eight source-backed chap
     globalThis.fetch=original;
     if(oldKey===undefined)delete process.env.GEMINI_API_KEY;else process.env.GEMINI_API_KEY=oldKey;
   }
+});
+
+test("exact PubMed lookup recovers from Europe PMC timeout without substituting sources", async () => {
+  const original=globalThis.fetch;
+  const abstract="A controlled research study reported the original outcome and comparator. ".repeat(5);
+  const article=(id:string,publication="Journal Article")=>`<PubmedArticle><MedlineCitation><PMID Version="1">${id}</PMID><Article><Journal><JournalIssue><PubDate><Year>2026</Year></PubDate></JournalIssue><Title>Independent Journal</Title></Journal><ArticleTitle>A verified <i>research</i> report</ArticleTitle><Abstract><AbstractText Label="RESULTS">${abstract}</AbstractText></Abstract><PublicationTypeList><PublicationType>${publication}</PublicationType></PublicationTypeList></Article></MedlineCitation></PubmedArticle>`;
+  let primary=0, fallback=0;
+  globalThis.fetch=async input=>{
+    const url=String(input);
+    if(url.includes("europepmc")) {primary++;throw new DOMException("request timed out", "TimeoutError");}
+    fallback++;
+    assert.equal(new URL(url).searchParams.get("id"),"1,2");
+    return new Response("<PubmedArticleSet>"+article("2")+article("1")+article("3")+"</PubmedArticleSet>");
+  };
+  try{
+    const found=await briefingPubmedRecords(["1","2"]);
+    assert.deepEqual(found.map(r=>r.pmid).sort(),["1","2"]);
+    assert.equal(primary,2);
+    assert.equal(fallback,1);
+    assert.deepEqual(pubmedXmlRecords(article("1","Retracted Publication"),["1"]),[]);
+    assert.deepEqual(pubmedXmlRecords(article("3"),["1"]),[]);
+  }finally{globalThis.fetch=original;}
 });
