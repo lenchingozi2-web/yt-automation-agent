@@ -11,6 +11,7 @@ export type ResearchIdea = BriefingEvidence & {
 };
 
 const columns = "id,briefing_date,title,hook_summary,references,status,topic_area,research_ready";
+const packetColumns = `${columns},research_packet` as const;
 function checkStorage(error: { code: string; message: string } | null) {
   if (!error) return;
   if (["PGRST205", "42P01", "42501"].includes(error.code)) {
@@ -33,7 +34,7 @@ export async function getBriefing(client: SupabaseClient): Promise<ResearchIdea[
 }
 
 export async function getResearchIdea(client: SupabaseClient, id: string): Promise<ResearchIdea> {
-  const { data, error } = await client.from("research_ideas").select(columns + ",research_packet").eq("id", id).maybeSingle();
+  const { data, error } = await client.from("research_ideas").select(packetColumns).eq("id", id).maybeSingle();
   checkStorage(error);
   if (!data) throw new StudioRequestError("This briefing story has rotated out. Refresh the briefing to see the current stories.", 404);
   const idea = data as ResearchIdea;
