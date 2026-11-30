@@ -1,4 +1,7 @@
 /** Single-production limits shared by the Studio composer, parser, and API. */
+// Shared by API admission, storage reporting and dashboard display. Keep in
+// sync with studio_master.py; 900 MiB is below even a decimal 1 GB quota.
+export const STUDIO_STORAGE_BUDGET_BYTES = 900 * 1024 * 1024;
 export const MIN_VIDEO_SECONDS = 60;
 export const MAX_VIDEO_SECONDS = 30 * 60;
 export const MAX_VIDEO_SCENES = 160;

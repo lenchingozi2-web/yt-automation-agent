@@ -3,9 +3,14 @@ import './studio-depth.test.ts';
 import './studio-depth-draft.test.ts';
 import assert from 'node:assert/strict';
 import { canRetryYouTubeThumbnail, durationFromBrief, normalizeVideo, normalizeDraft, youtubePublishAction, youtubeStudioUrl } from '../src/lib/studio.ts';
-import { VIDEO_DURATION_OPTIONS, validVideoDuration } from '../src/lib/studio-limits.ts';
+import { VIDEO_DURATION_OPTIONS, validVideoDuration, STUDIO_STORAGE_BUDGET_BYTES } from '../src/lib/studio-limits.ts';
 import { selectPackaging } from '../src/lib/studio-packaging.ts';
 import { freshBriefing, lagosDay, scheduledResearch } from '../src/lib/studio-schedule.ts';
+
+test('Studio storage budget leaves room below the free storage allowance', () => {
+  assert.equal(STUDIO_STORAGE_BUDGET_BYTES, 900 * 1024 * 1024);
+  assert.ok(STUDIO_STORAGE_BUDGET_BYTES < 1_000_000_000);
+});
 
 test('briefing durations include 20 and 30 minutes and require an explicit valid choice', () => {
   assert.ok(VIDEO_DURATION_OPTIONS.includes(1800));

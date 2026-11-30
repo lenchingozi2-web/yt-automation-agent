@@ -707,7 +707,7 @@ class LongVideoPreflightRegression(unittest.TestCase):
 
     def test_30_minute_video_fits_remaining_storage_without_reducing_audio(self):
         from studio_master import long_video_bitrate, OBJECT_LIMIT
-        available = 534 * 1024 * 1024
+        available = 634 * 1024 * 1024
         cap = long_video_bitrate(available, 1800)
         self.assertGreater(cap, 1700)
         self.assertLess(cap, 2700)
@@ -724,6 +724,7 @@ class DailyStorageBudgetRegression(unittest.TestCase):
     def test_scheduled_video_defers_when_private_masters_consume_headroom(self):
         from datetime import datetime, timezone
         from studio_automation import queue_daily
+        from studio_master import STORAGE_BUDGET
 
         client = Mock()
         client.table.return_value.select.return_value.order.return_value.limit.return_value.execute.return_value = SimpleNamespace(data=[])
@@ -732,7 +733,7 @@ class DailyStorageBudgetRegression(unittest.TestCase):
 
         def inventory(_client, bucket):
             if bucket == "studio-masters":
-                return [{"metadata": {"size": 550 * 1024 * 1024}}]
+                return [{"metadata": {"size": STORAGE_BUDGET - 150 * 1024 * 1024}}]
             return [{"metadata": {"size": 110 * 1024 * 1024}}]
 
         with (patch("studio_automation.media_objects", side_effect=inventory),

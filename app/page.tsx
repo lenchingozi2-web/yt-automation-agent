@@ -6,7 +6,7 @@ import Link from "next/link";
 import { Film, HardDrive, LoaderCircle, Newspaper, Plus, Workflow } from "lucide-react";
 import { getSupabaseClient } from "@/src/lib/supabase";
 import { normalizeDraft, normalizeVideo, toSafeMessage, type Draft, type StudioVideo } from "@/src/lib/studio";
-import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
+import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, STUDIO_STORAGE_BUDGET_BYTES } from "@/src/lib/studio-limits";
 import { Brand, Notice, PolicyLinks, SignIn, type Feedback } from "./components/studio-shell";
 import { Composer } from "./components/composer";
 import { ProductionQueue, type RevisionInput } from "./components/production-queue";
@@ -291,7 +291,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             <strong>{storageLabel}</strong>
             {storageIncomplete && <p role="status">Partial inventory; some stored media could not be measured.</p>}
             {storage && <details><summary>Storage breakdown</summary>{storage.buckets.map(bucket => <p key={bucket.name}>{bucket.name}: {bucket.available ? `${(bucket.bytes / 1048576).toFixed(1)} MiB · ${bucket.count} files${bucket.partial ? " (partial)" : ""}` : "Unavailable"}</p>)}</details>}
-            {storage && !storageIncomplete && <p>{Math.max(0, ((storage.budget_bytes ?? 800 * 1048576) - bytes) / 1048576).toFixed(1)} MiB available of the 800 MiB render budget.</p>}
+            {storage && !storageIncomplete && <p>{Math.max(0, ((storage.budget_bytes ?? STUDIO_STORAGE_BUDGET_BYTES) - bytes) / 1048576).toFixed(1)} MiB available of the {((storage.budget_bytes ?? STUDIO_STORAGE_BUDGET_BYTES) / 1048576).toFixed(0)} MiB render budget.</p>}
             {storage && <p>Studio deletes its local video and hidden master as soon as YouTube accepts the upload, and removes the thumbnail and queue entry once its thumbnail is confirmed. Unuploaded videos are kept. Midnight WAT cleanup retries unfinished removal.</p>}
             <button className="text-button" disabled={storageLoading} onClick={() => void refreshStorage()}>
               {storageLoading ? "Checking storage…" : "Refresh usage"}

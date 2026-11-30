@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { normalizeDraft, toSafeMessage, type Draft, type VideoRevision } from "@/src/lib/studio";
-import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS } from "@/src/lib/studio-limits";
+import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS, STUDIO_STORAGE_BUDGET_BYTES } from "@/src/lib/studio-limits";
 import { addViewerPrompt } from "./studio-growth";
 import { dispatchWorkflow } from "./studio-dispatch";
 
@@ -82,7 +82,7 @@ export async function checkPreviewCapacity(client: SupabaseClient) {
       if (!data || data.length < 200) break;
     }
   }
-  if (used >= 800 * 1024 * 1024) throw new StudioRequestError("Studio media storage is nearly full. Publish or remove unused Studio productions before queueing another.", 507);
+  if (used >= STUDIO_STORAGE_BUDGET_BYTES) throw new StudioRequestError("Studio media storage is nearly full. Publish or remove unused Studio productions before queueing another.", 507);
 }
 export async function safeInsertVideo(client: SupabaseClient, approved: unknown, userId?: string, jobId?: string, revision?: VideoRevision) {
   if (jobId && await archivedUpload(client, jobId)) throw new StudioRequestError("This production is already uploaded to YouTube and its Studio files were cleaned up.", 409);

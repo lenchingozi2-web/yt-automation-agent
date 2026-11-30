@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { STUDIO_STORAGE_BUDGET_BYTES } from "@/src/lib/studio-limits";
 import { dispatchStudioAction, errorResponse, statusFor, studioClient, studioDispatchAvailable, StudioRequestError } from "@/src/lib/studio-server";
 export const dynamic = "force-dynamic";
 type BucketInfo = { name: string; bytes: number; count: number; available: boolean; partial: boolean; error?: string };
@@ -34,7 +35,7 @@ export async function GET(request: Request) {
       buckets.push({ name, bytes, count, available: !unavailable || count > 0, partial,
         ...(unavailable ? { error: "Some storage objects could not be listed." } : {}) });
     }
-    return NextResponse.json({ ok: true, buckets, budget_bytes: 800 * 1024 * 1024, retention: {
+    return NextResponse.json({ ok: true, buckets, budget_bytes: STUDIO_STORAGE_BUDGET_BYTES, retention: {
       published_preview_hours: 0, published_thumbnail_days: 0, unpublished: "Retained until uploaded or manually removed.",
       metadata: "Only a small upload-history record is retained.", cleanup: "Immediately after a confirmed YouTube upload and thumbnail; nightly fallback at midnight WAT.",
     }, immediate_dispatch_available: studioDispatchAvailable() },

@@ -13,7 +13,8 @@ from studio_retry import retry_io
 MASTER_BUCKET = "studio-masters"
 OBJECT_LIMIT = 48_000_000
 PART_BYTES = 32_000_000
-STORAGE_BUDGET = 800 * 1024 * 1024
+# ~944 MB, safely below the 1 GB Free-plan allowance.
+STORAGE_BUDGET = 900 * 1024 * 1024
 
 
 def bucket_exists(client, name: str) -> bool:
