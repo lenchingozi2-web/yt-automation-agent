@@ -32,6 +32,7 @@ class CheckpointTest(unittest.TestCase):
                "scenes":[{"_studio":{"briefing_request":story, "duration_seconds":1200, "format":"16:9"}}]}
         client = Mock()
         client.table.return_value.select.return_value.neq.return_value.order.return_value.limit.return_value.execute.return_value.data = []
+        client.table.return_value.select.return_value.order.return_value.limit.return_value.execute.return_value.data = [{"title": "A previously published story"}]
         draft = {"title":"Reviewed story","duration_seconds":1200,"format":"16:9",
                  "scenes":[{"scene_number":1,"narration":"Verified narration."}]}
         with patch("worker.subprocess.run",return_value=Mock(returncode=0, stdout=json.dumps(draft))) as writer:
@@ -40,6 +41,7 @@ class CheckpointTest(unittest.TestCase):
             writer.assert_called_once()
             request = json.loads(writer.call_args.kwargs["input"])
             self.assertEqual((request["briefing"],request["seconds"],request["ratio"]),(story,1200,"16:9"))
+            self.assertIn("A previously published story", request["recent"])
             self.assertEqual(row["scenes"][0]["narration"],"Verified narration.")
             self.assertIsNone(row["scenes"][0]["_studio"]["briefing_request"])
             self.assertTrue(row["scenes"][0]["_studio"]["script_verified"])
