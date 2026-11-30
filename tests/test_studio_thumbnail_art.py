@@ -4,8 +4,8 @@ import unittest
 import subprocess
 import wave
 from array import array
-from PIL import Image
-from studio_brand import aligned_headline, branded_thumbnail, presenter_clip, presenter_poses, read_phonemes, _presenter_frame, _presenter_faces, _blink, _studio_face
+from PIL import Image, ImageDraw
+from studio_brand import aligned_headline, branded_thumbnail, presenter_clip, presenter_poses, read_phonemes, _presenter_frame, _presenter_faces, _blink, _studio_face, _eyes, _frame_studio, _eye_motion, presenter_motion
 from studio_thumbnail_art import make_prader_willi_thumbnail
 
 class ThumbnailArtworkTests(unittest.TestCase):
@@ -85,6 +85,44 @@ class ThumbnailArtworkTests(unittest.TestCase):
         a,b=(_presenter_frame(("open",10),i,False) for i in (3,59))
         self.assertNotEqual(a.crop((270,30,500,305)).tobytes(),b.crop((270,30,500,305)).tobytes())
         self.assertEqual(a.crop((0,0,40,50)).tobytes(),b.crop((0,0,40,50)).tobytes())
+
+    def test_landscape_camera_preserves_proportions_including_shoulders(self):
+        # Identical geometric markers near the head and outer shoulders must
+        # retain the same horizontal/vertical scale in the widescreen shot.
+        face = Image.new("RGBA", (800,800))
+        draw = ImageDraw.Draw(face)
+        for cx in (90,400,710):
+            draw.rectangle((cx-25,140,cx+25,190),fill=(255,0,255,255))
+        shot = _frame_studio(face, False)
+        for cx in (166,384,603):
+            marker = [(x,y) for x in range(cx-30,cx+31) for y in range(100,165)
+                      if shot.getpixel((x,y)) == (255,0,255)]
+            self.assertTrue(marker)
+            width = max(x for x,y in marker)-min(x for x,y in marker)
+            height = max(y for x,y in marker)-min(y for x,y in marker)
+            self.assertLessEqual(abs(width-height),2)
+
+    def test_phone_transitions_and_gaze_are_continuous(self):
+        with TemporaryDirectory() as directory:
+            pcm=Path(directory)/"voice.wav"
+            with wave.open(str(pcm),"wb") as audio:
+                audio.setparams((1,2,48000,0,"NONE",""))
+                audio.writeframes(array("h",[3000]*48000).tobytes())
+            marks=[(0,.25,"a"),(.25,.50,"u"),(.50,.70,"m"),(.70,1.,"i")]
+            poses=presenter_motion(pcm,0,30,marks)
+            self.assertTrue(all(p.opening==0 for p in poses[15:21]))
+            self.assertGreater(poses[3].opening,poses[10].opening)
+            self.assertGreater(poses[3].width,poses[10].width)
+            self.assertGreater(poses[25].width,poses[10].width)
+            self.assertNotEqual(poses[6].width,poses[3].width)
+            self.assertGreater(len({round(p.opening,3) for p in poses}),5)
+        face=_studio_face()
+        shifted=_eyes(face,0,1.9,.5)
+        self.assertNotEqual(shifted.crop((305,210,366,244)).tobytes(),face.crop((305,210,366,244)).tobytes())
+        self.assertEqual(shifted.crop((0,0,250,180)).tobytes(),face.crop((0,0,250,180)).tobytes())
+        self.assertGreater(_eye_motion(1.24)[0],.9)
+        self.assertEqual(_eye_motion(3)[0],0)
+        self.assertNotEqual(_eye_motion(3)[2],_eye_motion(6)[2])
 
     def test_prader_willi_thumbnail_is_supported_jpeg(self):
         with TemporaryDirectory() as directory:
