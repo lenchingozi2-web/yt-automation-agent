@@ -24,6 +24,36 @@ from studio_retry import retry_io
 
 
 class DailyAutomationSlotRegression(unittest.TestCase):
+    def test_background_requests_cannot_create_or_research_a_video(self):
+        from studio_automation import queue_daily, main
+        for event, confirmation, topic in [
+            ("schedule", "true", "Named topic"), ("repository_dispatch", "true", "Named topic"),
+            ("", "true", "Named topic"), ("workflow_dispatch", "false", "Named topic"),
+            ("workflow_dispatch", "true", "auto"), ("workflow_dispatch", "true", " "),
+        ]:
+            with self.subTest(event=event, confirmation=confirmation, topic=topic), patch.dict(os.environ, {
+                "GITHUB_EVENT_NAME": event, "STUDIO_EXPLICIT_PRODUCTION": confirmation, "VIDEO_TOPIC": topic,
+            }, clear=True):
+                client = Mock()
+                with patch("studio_automation.generate_researched_draft") as generate, patch("studio_automation.create_client") as connect:
+                    self.assertIsNone(queue_daily(client))
+                    main()
+                    client.table.assert_not_called()
+                    generate.assert_not_called()
+                    connect.assert_not_called()
+
+    def test_legacy_production_requires_explicit_selection(self):
+        from studio_automation import explicit_production_requested
+        with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch",
+                                     "STUDIO_EXPLICIT_PRODUCTION": "true", "VIDEO_TOPIC": "Learning methods"}, clear=True):
+            self.assertTrue(explicit_production_requested())
+
+    def test_workflows_keep_research_separate_from_production(self):
+        root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+        self.assertNotIn("schedule:", (root / "daily_video.yml").read_text())
+        self.assertNotIn("push:", (root / "studio_e2e.yml").read_text())
+        self.assertIn("schedule:", (root / "nightly_research.yml").read_text())
+
     def test_six_distinct_local_windows_and_stable_retries(self):
         from datetime import datetime
         from zoneinfo import ZoneInfo
@@ -721,7 +751,7 @@ class LongVideoPreflightRegression(unittest.TestCase):
 
 
 class DailyStorageBudgetRegression(unittest.TestCase):
-    def test_scheduled_video_defers_when_private_masters_consume_headroom(self):
+    def test_explicit_video_defers_when_private_masters_consume_headroom(self):
         from datetime import datetime, timezone
         from studio_automation import queue_daily
         from studio_master import STORAGE_BUDGET
@@ -736,7 +766,8 @@ class DailyStorageBudgetRegression(unittest.TestCase):
                 return [{"metadata": {"size": STORAGE_BUDGET - 150 * 1024 * 1024}}]
             return [{"metadata": {"size": 110 * 1024 * 1024}}]
 
-        with (patch("studio_automation.media_objects", side_effect=inventory),
+        with (patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch", "STUDIO_EXPLICIT_PRODUCTION": "true", "VIDEO_TOPIC": "Learning methods"}),
+              patch("studio_automation.media_objects", side_effect=inventory),
               patch("studio_automation.bucket_exists", return_value=True),
               patch("studio_automation.generate_researched_draft") as generate):
             result = queue_daily(client, now=datetime(2026, 11, 15, tzinfo=timezone.utc))

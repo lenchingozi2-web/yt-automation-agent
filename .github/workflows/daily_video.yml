@@ -1,22 +1,20 @@
-name: LenxiQ Automated YouTube Pipeline
+name: LenxiQ Manual Video Producer (legacy)
 on:
   workflow_dispatch:
     inputs:
       video_topic:
-        description: Leave AUTO for a fresh LenxiQ topic
+        description: Explicit video topic selected by the owner
         type: string
-        default: AUTO
-      channel_niche:
-        description: Brand pillars for automatic topics
-        type: string
-        default: 'LenxiQ: AI in healthcare, learning, building products and human intelligence'
+        required: true
+      confirm_production:
+        description: Confirm this is an intentionally requested video
+        type: boolean
+        required: true
+        default: false
       is_shorts:
         description: Portrait format
         type: boolean
         default: true
-  schedule:
-    # Six spaced production windows per Lagos day, starting shortly after midnight.
-    - cron: '17 23,3,7,11,15,19 * * *'
 permissions:
   contents: read
   actions: write
@@ -25,6 +23,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   generate-and-queue:
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_production == true && inputs.video_topic != '' && inputs.video_topic != 'AUTO'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -48,8 +47,8 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           STUDIO_PREFER_GROQ: "1"
           STUDIO_SCRIPT_TRACE: "1"
-          VIDEO_TOPIC: ${{ inputs.video_topic || 'AUTO' }}
-          CHANNEL_NICHE: "${{ inputs.channel_niche || 'LenxiQ: AI in healthcare, learning, building products and human intelligence' }}"
+          VIDEO_TOPIC: ${{ inputs.video_topic }}
+          STUDIO_EXPLICIT_PRODUCTION: ${{ inputs.confirm_production }}
           IS_SHORTS: ${{ github.event_name == 'workflow_dispatch' && inputs.is_shorts == false && 'false' || 'true' }}
           STUDIO_OWNER_USER_ID: ${{ vars.STUDIO_OWNER_USER_ID }}
           STUDIO_DAILY_LIMIT: '6'

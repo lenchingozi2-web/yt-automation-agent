@@ -1,6 +1,7 @@
 import asyncio
 from io import BytesIO
 import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,7 +11,8 @@ import httpx
 from PIL import Image
 from studio_media import footage_relevance, prepare_stock_image
 from studio_retry import TemporaryRenderError
-from worker import fetch_pixabay, validate_visual_coverage
+from worker import (fetch_pixabay, validate_visual_coverage, add_presenter_intro,
+                    ensure_presenter_presence, presenter_intro_frames, verify_render_geometry)
 from research_fetcher import Source, appropriate_beat
 
 
@@ -61,6 +63,60 @@ class VisualQualityTests(unittest.TestCase):
         for windows in [[(20, True), (30, False)], [(90, True), (11, False), (11, False)]]:
             with self.assertRaisesRegex(ValueError, "Visual quality check"):
                 validate_visual_coverage(windows)
+
+    def test_complete_stock_coverage_gets_one_short_inset(self):
+        clips = [Path("first.mp4"), Path("second.mp4")]
+        timeline = [{}, {}]
+        audio_plan = [(Path("first.wav"), None, 25), (Path("second.wav"), None, 35)]
+        with patch("worker.add_presenter_intro") as intro:
+            quality = ensure_presenter_presence(clips, timeline, [(25, True), (35, True)], audio_plan, [25, 35])
+        intro.assert_called_once_with(clips[0], Path("first.wav"), Path("first.wav"), 1.0, 120, None)
+        self.assertEqual(quality["stock_fraction"], 1)
+        self.assertEqual(quality["fallback_seconds"], 0)
+        self.assertEqual(quality["presenter_intro_seconds"], 4)
+        self.assertEqual(quality["presenter_seconds"], 4)
+        self.assertEqual(timeline, [{"presenter_intro_seconds": 4}, {}])
+        self.assertEqual(presenter_intro_frames(60, 1), 30)
+        self.assertEqual(presenter_intro_frames(30, 10), 72)
+
+    def test_real_fallback_needs_no_extra_presenter(self):
+        with patch("worker.add_presenter_intro") as intro:
+            quality = ensure_presenter_presence([Path("clip.mp4")], [{}], [(55, True), (5, False)], [], [60])
+        intro.assert_not_called()
+        self.assertEqual(quality["presenter_seconds"], 5)
+        self.assertEqual(quality["presenter_intro_seconds"], 0)
+
+    def test_inset_is_visible_only_during_intro_and_retains_audio(self):
+        def ffmpeg(*args):
+            return subprocess.check_output(["ffmpeg", "-v", "error", "-y", *args], stderr=subprocess.PIPE)
+        def image_at(path, time):
+            return Image.open(BytesIO(ffmpeg("-ss", str(time), "-i", str(path),
+                "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-threads", "1", "-")))
+        def audio_hash(path):
+            return ffmpeg("-i", str(path), "-map", "0:a:0", "-c:a", "copy", "-f", "hash", "-")
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            pcm = directory / "narration.wav"
+            ffmpeg("-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=4", "-ac", "1", str(pcm))
+            for width, height in [(640, 360), (360, 640)]:
+                with self.subTest(dimensions=(width, height)):
+                    clip = directory / f"stock-{width}.mp4"
+                    ffmpeg("-f", "lavfi", "-i", f"color=c=blue:s={width}x{height}:r=30:d=4",
+                           "-i", str(pcm), "-c:v", "libx264", "-threads", "1", "-bf", "0", "-pix_fmt", "yuv420p",
+                           "-c:a", "aac", "-b:a", "160k", "-t", "4", str(clip))
+                    before = audio_hash(clip)
+                    add_presenter_intro(clip, pcm, pcm, 1, 60)
+                    self.assertEqual(verify_render_geometry(clip, (width, height), 4)[1], 4)
+                    self.assertEqual(audio_hash(clip), before)
+                    # The face must be visible in the inset, not merely recorded in metadata.
+                    intro = image_at(clip, .7).convert("RGB")
+                    after = image_at(clip, 3).convert("RGB")
+                    side = round(min(width*.29, height*.42)/2)*2
+                    margin = max(8, round(min(width,height)*.025/2)*2)
+                    area = intro.crop((width-margin-side, margin, width-margin, margin+side))
+                    self.assertGreater(sum(1 for r,g,b in area.getdata() if r > 35 or g > 35), side*side*.25)
+                    self.assertGreater(intro.getpixel((10,height-10))[2], 200)
+                    self.assertGreater(after.getpixel((width-margin-side//2, margin+side//2))[2], 200)
 
     def test_rate_limit_is_retryable_instead_of_becoming_text_cards(self):
         async def perform():

@@ -1,9 +1,8 @@
 # Studio operations
 
-The dashboard and scheduled producer use one Supabase `videos` queue and one FFmpeg renderer.
+The dashboard uses one Supabase `videos` queue and one FFmpeg renderer. Research is independent of production.
 
-- Daily production: 08:17 UTC (09:17 Nigeria), with retries at 10:17 and 12:17 UTC. A deterministic daily job ID prevents repeated runs from generating duplicate videos. Default: one 60-second portrait video per day within the six-video daily allowance shared with manual production. GitHub schedules can start late.
-- The daily producer dispatches the render workflow with its short-lived repository token, so queue polling does not cancel scheduled production. Daily topics use the LenxiQ brand pillars and exclude recent video titles. Generation uses current Groq production chat models for speed, with available Gemini text models as fallback. There are no interactive approvals or repository history commits in CI.
+- Daily Briefing discovers and qualifies health, education and intelligence topics autonomously. It does not insert a video. New productions originate from an explicit Studio selection or an explicitly confirmed, named manual GitHub dispatch; the legacy recurring producer is disabled.
 - Manual Generate video saves the job on the server before responding. Review mode opens the scene editor. The worker checks the queue on its fallback schedule; an optional Vercel GH_PAT/GITHUB_TOKEN with Actions write access enables immediate dispatch.
 - Narration uses `en-US-AndrewMultilingualNeural` at `+3%` speed and `-3Hz` pitch by default. EDGE_TTS_VOICE, EDGE_TTS_RATE and EDGE_TTS_PITCH can override these settings. Fixed gain retains natural emphasis, with true-peak headroom. Recovery keeps the same voice and smooths joins in the gaps around speech. Captions use real word boundaries.
 - Visuals: exclusively Pixabay video, new shots about every five seconds, clip ID deduplication within a video, fresh relevant visuals prioritized across recent productions, subtle camera movement. Long pasted narration is split without deleting words. No blank canvas or unrelated generated image fallback. Footage tags and sampled frames reject unkeyed green-screen, countdown and subscription graphics; health videos use relevant clinical/technology footage. Captions use the actual output dimensions and portrait-safe margins.
@@ -28,6 +27,6 @@ GitHub: NEXT_PUBLIC_SUPABASE_URL or SUPABASE_URL; SUPABASE_SERVICE_ROLE_KEY or S
 
 ## Validation
 
-Run npm lint/build, Node tests in tests/studio.test.ts, Python unittest discovery for test_pipeline.py, and the thumbnail/retention checks. Media tests use stereo stock audio against mono narration and assert actual output frequencies and visual cuts. Run the real render smoke workflow for cloud credentials and providers.
+Run npm lint/build, Node tests in tests/studio.test.ts, Python unittest discovery for test_pipeline.py, and the thumbnail/retention checks. Media tests use stereo stock audio against mono narration and assert actual output frequencies and visual cuts. The real render smoke workflow is manual only because it creates disposable rows and storage objects in the production project. Routine checks use isolated local fixtures.
 
-The permanent branded thumbnail uses an enlarged non-overlapping topic area; any short or off-topic headline falls back to the complete video title. The presenter is only a stock-search fallback, with a 25% maximum share and no run over 20 seconds for new productions. Kokoro phoneme times and final PCM drive 30fps mouth poses; other speech engines use final-audio activity.
+The permanent branded thumbnail uses an enlarged non-overlapping topic area; any short or off-topic headline falls back to the complete video title. Full-screen presenter shots are only a stock-search fallback, with a 25% maximum share and no run over 20 seconds for new productions. When all footage matches, a single narration-synchronized inset lasts at most four seconds (and at most 8% of the duration), without replacing footage. Kokoro phoneme times and final PCM drive 30fps mouth poses; other speech engines use final-audio activity.

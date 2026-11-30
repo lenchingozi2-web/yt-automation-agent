@@ -501,6 +501,69 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     return output
 
 
+def presenter_intro_frames(total_seconds: float, scene_seconds: float) -> int:
+    # A brief branded inset is visible even when stock supplies every shot.
+    # No change to narration, matched footage, or the fallback-duration cap.
+    return max(1, round(min(4.0, total_seconds * .08, scene_seconds) * 30))
+
+
+def add_presenter_intro(clip: Path, pcm: Path, original_audio: Path, tempo: float,
+                        frames: int, bitrate=None) -> None:
+    """Overlay a sample-clock synchronized host on one existing scene only."""
+    track = picture_track(clip)
+    width, height = int(track["width"]), int(track["height"])
+    total_frames = int(track["nb_frames"])
+    frames = min(total_frames, frames)
+    if frames < 1:
+        raise ValueError("Presenter introduction has no frames.")
+    # Use the square crop of the landscape presenter: the entire face remains
+    # visible on portrait and landscape videos. Keep the inset above captions.
+    side = round(min(width * .29, height * .42) / 2) * 2
+    margin = max(8, round(min(width, height) * .025 / 2) * 2)
+    host = clip.with_name(clip.stem + "_host_intro.mp4")
+    output = clip.with_name(clip.stem + "_with_host.mp4")
+    try:
+        presenter_clip(host, pcm, 0, frames, False, phonemes=read_phonemes(original_audio, tempo))
+        graph = (f"[1:v]crop=ih:ih:(iw-ih)/2:0,scale={side}:{side}:flags=lanczos,setsar=1[host];"
+                 f"[0:v][host]overlay=x=W-w-{margin}:y={margin}:eof_action=pass:repeatlast=0:"
+                 f"enable='lt(t,{frames/30:.6f})',format=yuv420p[v]")
+        bitrate_args = ["-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate*2}k"] if bitrate else []
+        run(["ffmpeg", "-y", "-v", "error", "-xerror", "-i", str(clip), "-i", str(host),
+             "-filter_complex_threads", "1", "-filter_complex", graph,
+             "-map", "[v]", "-map", "0:a:0", "-frames:v", str(total_frames), "-r", "30",
+             "-fps_mode", "cfr", *video_encoder(), *bitrate_args, "-c:a", "copy", str(output)],
+            timeout=max(180, round(total_frames/30*15)))
+        verify_render_geometry(output, (width, height), total_frames/30)
+        validate_audio(output, expected=total_frames/30)
+        output.replace(clip)
+    finally:
+        host.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
+
+
+def ensure_presenter_presence(rendered, timeline, visual_windows, audio_plan, durations, bitrate=None):
+    """Reserve natural full-screen fallback for missing stock. With complete
+    coverage, use ONE short inset instead, without discarding matching footage.
+    """
+    quality = validate_visual_coverage(visual_windows)
+    quality["presenter_intro_seconds"] = 0.0
+    if quality["fallback_seconds"] == 0 and rendered:
+        total = sum(durations)
+        # Prefer the opening scene; if it is too short, use the earliest scene
+        # able to show the host clearly for the brief introduction.
+        index = next((i for i, seconds in enumerate(durations) if seconds >= min(3, total*.08)), 0)
+        frames = presenter_intro_frames(total, durations[index])
+        audio, _, natural = audio_plan[index]
+        clip = rendered[index]
+        add_presenter_intro(clip, clip.with_suffix(".wav"), audio, natural/durations[index], frames, bitrate)
+        seconds = round(frames/30, 3)
+        timeline[index]["presenter_intro_seconds"] = seconds
+        quality["presenter_intro_seconds"] = seconds
+        print(f"[presenter] Added one {seconds:.2f}s synchronized inset; all matched footage retained.", flush=True)
+    quality["presenter_seconds"] = round(quality["fallback_seconds"] + quality["presenter_intro_seconds"], 3)
+    return quality
+
+
 def keyframe_options(durations):
     offsets = [0.0]
     for duration in durations:
@@ -1379,7 +1442,8 @@ def process(video: dict[str, Any], supabase) -> None:
             collect_scene(result, metadata)
     print(f"[timing] footage and scene encoding: {time.monotonic()-phase_started:.1f}s", flush=True)
     if not parent:
-        save_fields(supabase, video, visual_quality=validate_visual_coverage(visual_windows))
+        quality = ensure_presenter_presence(rendered, replacement_timeline, visual_windows, audio_plan, durations, bitrate)
+        save_fields(supabase, video, visual_quality=quality)
     phase_started = time.monotonic()
     save_fields(supabase, video, progress_note="Joining scenes")
     if parent:

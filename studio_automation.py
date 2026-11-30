@@ -1,4 +1,4 @@
-"""Unattended daily producer using the same Supabase queue and renderer as Studio."""
+"""Legacy explicitly requested producer; daily research never creates a video."""
 from __future__ import annotations
 
 import json
@@ -51,7 +51,19 @@ def generate_researched_draft(brief: str, seconds: int, ratio: str, recent: list
     return json.loads(result.stdout)
 
 
+def explicit_production_requested() -> bool:
+    # Fail closed before touching credentials, the queue or any writing model.
+    # Scheduled runs, old dispatches, and the legacy CLI cannot invent a topic.
+    topic = os.getenv("VIDEO_TOPIC", "").strip()
+    return (os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.getenv("STUDIO_EXPLICIT_PRODUCTION", "").lower() == "true"
+            and bool(topic) and topic.upper() != "AUTO")
+
+
 def queue_daily(client, *, now: datetime | None = None) -> dict | None:
+    if not explicit_production_requested():
+        print("[automation] Unrequested production blocked. Daily Briefing discovers topics only.", flush=True)
+        return None
     now = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("Africa/Lagos"))
     start = now.replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
     recent = client.table("videos").select("title,user_id").order("created_at", desc=True).limit(100).execute().data or []
@@ -93,8 +105,7 @@ def queue_daily(client, *, now: datetime | None = None) -> dict | None:
         raise RuntimeError("Cannot identify one Studio owner; configure STUDIO_OWNER_USER_ID")
     seconds = max(60, min(720, int(os.getenv("AUTO_VIDEO_SECONDS", "60"))))
     ratio = "9:16" if os.getenv("IS_SHORTS", "true").lower() == "true" else "16:9"
-    topic = os.getenv("VIDEO_TOPIC", "AUTO").strip()
-    brief = "Choose a fresh topic under " + os.getenv("CHANNEL_NICHE", BRAND) if topic.upper() == "AUTO" or not topic else topic
+    brief = os.environ["VIDEO_TOPIC"].strip()
     archived_titles = client.table("studio_upload_history").select("title").order("created_at", desc=True).limit(40).execute().data or []
     history = list(dict.fromkeys(str(row.get("title") or "")[:150] for row in recent[:40] + archived_titles))
     try:
@@ -113,7 +124,7 @@ def queue_daily(client, *, now: datetime | None = None) -> dict | None:
         return None
     scenes = draft["scenes"]
     scenes[0]["_studio"] = {k: v for k, v in draft.items() if k != "scenes"}
-    scenes[0]["_studio"].update({"aspect_ratio": ratio, "automation": "daily", "automation_date": now.date().isoformat(), "automation_slot": now.hour // 4})
+    scenes[0]["_studio"].update({"aspect_ratio": ratio, "automation": "manual_dispatch", "automation_date": now.date().isoformat(), "automation_slot": now.hour // 4})
     payload = {"id": job_id, "title": draft["title"], "description": str(draft.get("description", "")),
                "status": "pending", "user_id": owner, "scenes": scenes}
     try:
@@ -130,6 +141,9 @@ def queue_daily(client, *, now: datetime | None = None) -> dict | None:
 
 
 def main() -> None:
+    if not explicit_production_requested():
+        print("[automation] No explicitly selected production; nothing queued.", flush=True)
+        return
     url = os.getenv("SUPABASE_URL") or os.environ["NEXT_PUBLIC_SUPABASE_URL"]
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.environ["SUPABASE_KEY"]
     queued = queue_daily(create_client(url, key))

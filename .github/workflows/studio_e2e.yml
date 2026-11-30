@@ -1,10 +1,6 @@
 name: Studio real render smoke test
 on:
-  push:
-    branches: [main]
-    paths:
-      - studio_smoke.py
-      - src/lib/studio-research.ts
+  # Real-media smoke uses disposable production storage. Never create test videos on a push.
   workflow_dispatch:
 permissions:
   contents: read

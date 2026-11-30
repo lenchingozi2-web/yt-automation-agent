@@ -21,7 +21,7 @@ type Props = {
   cleanup: () => void;
 };
 
-const WORKFLOW = "https://github.com/lenchingozi2-web/yt-automation-agent/actions/workflows/daily_video.yml";
+const WORKFLOW = "https://github.com/lenchingozi2-web/yt-automation-agent/actions/workflows/nightly_research.yml";
 const MIB = 1048576;
 const bucketLabel: Record<string, string> = {
   renders: "Review videos", thumbnails: "Thumbnails", "studio-masters": "Private masters",
@@ -42,8 +42,8 @@ export function StudioOverview({ quota, storage, storageLoading, error, busy, re
   return (
     <section className="metrics" aria-label="Studio overview">
       <article className="metric">
-        <div className="metric-label"><Workflow size={17} /> Daily automation</div>
-        <strong>Renders for review</strong>
+        <div className="metric-label"><Workflow size={17} /> Daily research</div>
+        <strong>Topics for selection</strong>
         <a href={WORKFLOW} target="_blank" rel="noreferrer">View runs on GitHub ↗</a>
       </article>
       <article className="metric">
