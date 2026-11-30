@@ -304,7 +304,7 @@ def read_phonemes(audio, tempo=1):
 
 def _phoneme_target(phoneme):
     p=phoneme.strip("ˈˌːˑ")
-    if not p or all(c in "mbp" for c in p):
+    if not p or all(c in "mbp" for c in p) or all(c in ".,!?;:—–…" for c in p):
         return REST
     def target(kind,opening,width,teeth,curve=.85,jaw=None):
         return MouthPose(kind,opening,width,teeth,curve,opening*.35 if jaw is None else jaw)
@@ -349,6 +349,29 @@ def phoneme_shape(phoneme):
     return p.kind,p.opening
 
 
+def _resolve_modifiers(marks):
+    """Kokoro times IPA stress and length symbols as individual tokens.
+    Carry the neighbouring articulatory target through their assigned time
+    rather than closing the mouth in the middle of a stressed vowel.
+    """
+    result=[]
+    for i,(start,end,p) in enumerate(marks):
+        if p and all(c in "ˈˌːˑ" for c in p):
+            direction=1 if p[0] in "ˈˌ" else -1
+            neighbour=i+direction
+            while 0<=neighbour<len(marks):
+                a,b,q=marks[neighbour]
+                gap=a-end if direction>0 else start-b
+                if gap>.12:
+                    break
+                if q.strip("ˈˌːˑ"):
+                    p=q
+                    break
+                neighbour+=direction
+        result.append((start,end,p))
+    return result
+
+
 def presenter_motion(pcm,start_frame,frames,phonemes=()):
     """Frame-centred IPA poses from final PCM and post-tempo timed phonemes.
     Use short coarticulation windows while preserving consonant closure and
@@ -367,7 +390,7 @@ def presenter_motion(pcm,start_frame,frames,phonemes=()):
             activity.append((rms,zcr))
     audible=[r for r,_ in activity if r>=120]
     reference=max(800,quantiles(audible,n=10)[8] if len(audible)>1 else audible[0] if audible else 800)
-    marks=[m for m in phonemes if m[1]>start_frame/30-.05 and m[0]<(start_frame+frames)/30+.05]
+    marks=[m for m in _resolve_modifiers(phonemes) if m[1]>start_frame/30-.05 and m[0]<(start_frame+frames)/30+.05]
     index=0
     poses=[]
     for i,(rms,zcr) in enumerate(activity):

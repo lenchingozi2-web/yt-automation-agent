@@ -116,6 +116,10 @@ class ThumbnailArtworkTests(unittest.TestCase):
             self.assertGreater(poses[25].width,poses[10].width)
             self.assertNotEqual(poses[6].width,poses[3].width)
             self.assertGreater(len({round(p.opening,3) for p in poses}),5)
+            marked=presenter_motion(pcm,0,30,[(0,.1,"ˈ"),(.1,.4,"a"),(.4,.6,"ː"),(.6,.8,"m"),(.8,1,".")])
+            self.assertTrue(all(p.opening>0 for p in marked[:18]))
+            self.assertTrue(all(p.opening==0 for p in marked[18:]))
+
         face=_studio_face()
         shifted=_eyes(face,0,1.9,.5)
         self.assertNotEqual(shifted.crop((305,210,366,244)).tobytes(),face.crop((305,210,366,244)).tobytes())
