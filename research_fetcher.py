@@ -380,7 +380,7 @@ def discover(client: httpx.Client, gemini: genai.Client, today: date, used: set[
             break
         plan = ask(gemini, """
 Select up to three distinct lead reports for each supplied beat: health, education and intelligence.
-Education must concern people learning, teaching or studying, not a diagnostic AI benchmark merely called education.
+Education must concern people learning, teaching or studying, not a diagnostic AI benchmark merely called education. Prefer a broadly useful learning or teaching insight over specialist clinical training when comparably strong evidence exists.
 Intelligence should explore reasoning, cognition, agents, creativity or human-AI decisions, with a distinct setting from the health story.
 Give preference to AI in health or education, strong human-intelligence research, practical learning,
 and everyday prevention tips supported by guidelines or reviews. Clinical cases are also eligible.
@@ -480,6 +480,36 @@ def resolve_story_sources(raw: list, pairs: dict[int, tuple[Source, Source]]) ->
     return stories
 
 
+
+# Detect narrow editorial clusters across beats (e.g. dental AI and dental
+# training). Distinct subjects should compete, not just different journals.
+SPECIALTY_TERMS = {
+    "dentistry": r"\b(?:dent(?:al|istry|ist\w*)|caries|oral health|tooth|teeth|periodont\w*)\b",
+    "oncology": r"\b(?:cancer|oncolog\w*|tumou?r|carcinoma|lymphoma)\b",
+    "cardiology": r"\b(?:cardiolog\w*|cardiovascular|heart failure|coronary|arrhythmia)\b",
+    "surgery": r"\b(?:surg(?:ery|ical|eon\w*)|operating room)\b",
+    "neurodegeneration": r"\b(?:dementia|alzheimer\w*|parkinson\w*|neurodegeneration)\b",
+}
+
+
+def specialty(title: str) -> str:
+    return next((name for name, pattern in SPECIALTY_TERMS.items() if re.search(pattern, title, re.I)), "")
+
+
+def distinct_editorial_pairs(numbers, pairs, approved):
+    occupied = {specialty(story["title"]) for story in approved.values()} - {""}
+    # Preserve coverage if all available verified candidates share a specialty.
+    alternatives = [number for number in numbers if specialty(pairs[number][0].title) not in occupied]
+    return alternatives or numbers
+
+
+def current_briefing_complete(rows: list[dict], today: date) -> bool:
+    current = [row for row in rows if row.get("briefing_date") == today.isoformat()]
+    return ({row.get("topic_area") for row in current} == set(BEATS)
+            and len(current) == len(BEATS)
+            and all(len(set(row.get("references") or [])) >= 2 for row in current))
+
+
 def write_briefing(gemini: genai.Client, evidence: dict[str, list[Source]], recent_titles: list[str]) -> list[dict]:
     if {sources[0].beat for sources in evidence.values()} != set(BEATS):
         raise BriefingDeferred("A channel topic had no fresh report with independent supporting sources.")
@@ -501,8 +531,8 @@ def write_briefing(gemini: genai.Client, evidence: dict[str, list[Source]], rece
     length_repairs: set[str] = set()
     for attempt in range(3):
         pending = [beat for beat in BEATS if beat not in approved]
-        allowed = {beat: [number for number in ordered_pairs[beat] if number not in rejected_pairs[beat]]
-                   or ordered_pairs[beat] for beat in pending}
+        allowed = {beat: distinct_editorial_pairs([number for number in ordered_pairs[beat] if number not in rejected_pairs[beat]]
+                   or ordered_pairs[beat], pairs, approved) for beat in pending}
         schema = {"type": "array", "minItems": len(pending), "maxItems": len(pending), "prefixItems": [
             {"type": "object", "properties": {**story_fields, "pair": {"type": "integer", "enum": allowed[beat]}},
              "required": ["title", "hook_summary", "pair"]} for beat in pending
@@ -512,7 +542,7 @@ def write_briefing(gemini: genai.Client, evidence: dict[str, list[Source]], rece
 Create one true, distinct YouTube story pitch per requested topic, in the exact requested order.
 Lead the title with a concrete subject, tension, surprising finding or practical question; aim for 45–75 characters, no generic "Exploring", "Understanding", "The future of" or academic paper-style phrasing. Do not exaggerate or hide critical limitations. The title must make sense without its summary.
 Use everyday spoken language and one compelling question or tension. Avoid paper-title constructions, colon-separated academic subtitles, jargon such as sociotechnical or connectome fingerprinting without explanation, and unsupported promises. Make the actual finding interesting without inflating it.
-Choose only a source pair listed for that topic. Use only the supplied records.
+Choose only a source pair listed for that topic. Use only the supplied records. Across the day, prefer distinct real-world settings and subject matter: for example, if health covers dentistry, prefer an education report about learning or schooling outside dentistry. Avoid choosing multiple pitches from a single specialty or industry when similarly strong alternatives exist.
 The integer pair belongs to its enclosing lead_report: the title and central finding must describe
 that exact lead_report, never a different report in the list. Keep the summary around 350–550 characters.
 Name the actual lead journal or institution in the summary alongside the finding. State the concrete observation, what was
@@ -523,7 +553,7 @@ Preserve the actual population, comparison, endpoints, inputs and limitations. D
 angles. On a retry fix the specific rejection reason or choose stronger evidence. Return a raw JSON
 array of objects with title (10–160 characters), hook_summary (80–700 characters) and integer pair.
 """, {"requested_topics": pending, "reports": [dict(r, supporting_reports=[s for s in r["supporting_reports"] if s["pair"] in allowed[r["beat"]]]) for r in reports if r["beat"] in pending],
-       "allowed_pairs": allowed, "previous_titles": titles, "previous_check": feedback},
+       "allowed_pairs": allowed, "previous_titles": titles, "previous_check": feedback, "approved_today": [{"topic": beat, "title": story["title"]} for beat, story in approved.items()]},
             schema=schema, prefer_groq=attempt == 1)
         candidates: dict[str, tuple[dict, int]] = {}
         duplicates: set[str] = set()
@@ -605,6 +635,16 @@ Return one JSON object per supplied story IN THE SAME ORDER, with passed (boolea
         for beat, verdict in zip(topics, audit):
             story, pair = candidates[beat]
             if isinstance(verdict, dict) and verdict.get("passed") is True:
+                cluster = specialty(pairs[pair][0].title) or specialty(story["title"])
+                occupied = {specialty(s["title"]) for s in approved.values()} - {""}
+                if cluster and cluster in occupied and any(
+                    specialty(pairs[number][0].title) not in occupied
+                    for number in ordered_pairs[beat] if number not in rejected_pairs[beat]
+                ):
+                    rejected_pairs[beat].add(pair)
+                    feedback[beat] = "Choose a different specialty from the stories already verified today."
+                    print(f"Briefing diversity ({beat}): choosing another subject.", flush=True)
+                    continue
                 try:
                     validate_batch([story], evidence, recent_titles + [s["title"] for s in approved.values()],
                                    expected_beats=(beat,))
@@ -639,9 +679,9 @@ def main() -> None:
     if not service_role.startswith("sb_secret_"):
         headers["Authorization"] = "Bearer " + service_role
     with httpx.Client(base_url=url + "/rest/v1/", headers=headers, timeout=20) as db:
-        existing = db.get("research_ideas", params={"select": "title,briefing_date,topic_area", "order": "briefing_date.desc", "limit": "3"})
+        existing = db.get("research_ideas", params={"select": "title,briefing_date,topic_area,references", "order": "briefing_date.desc", "limit": "3"})
         existing.raise_for_status()
-        if not preview_only and {row["topic_area"] for row in existing.json() if row["briefing_date"] == today.isoformat()} == set(BEATS):
+        if not preview_only and current_briefing_complete(existing.json(), today):
             print(f"Briefing for {today} is already ready.")
             for row in existing.json():
                 if row["briefing_date"] == today.isoformat():

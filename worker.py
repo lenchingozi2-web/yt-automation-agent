@@ -1094,7 +1094,7 @@ def prepare_briefing_script(video, client):
     if result.returncode:
         lines = result.stderr.strip().splitlines()
         reason = lines[-1][:300] if lines else "Research writer unavailable"
-        if any(term in reason.lower() for term in ("timeout", "timed out", "unavailable", "fetch failed", "try again shortly")):
+        if any(term in reason.lower() for term in ("timeout", "timed out", "unavailable", "fetch failed", "try again shortly", "could not be verified", "could not complete the source check")):
             raise TemporaryRenderError("Research provider temporarily unavailable: " + reason, retry_after=15)
         raise ValueError("Briefing research: " + reason)
     draft = json.loads(result.stdout)
@@ -1642,6 +1642,7 @@ def main(argv: list[str] | None = None) -> None:
         publish_due(supabase, max(1, min(12, args.max_uploads)))
         return
     processed, failures = 0, 0
+    drain_started = time.monotonic()
     while True:
         result = supabase.table("videos").select("*").eq("status", "pending").order("created_at").limit(10).execute()
         candidates = result.data or []
@@ -1682,7 +1683,8 @@ def main(argv: list[str] | None = None) -> None:
             break
         else:
             time.sleep(POLL_SECONDS)
-        if args.once or (args.drain and processed >= args.max_jobs):
+        # Leave time for a second long render; never start another near the runner deadline.
+        if args.once or (args.drain and (processed >= args.max_jobs or time.monotonic() - drain_started >= 65 * 60)):
             break
     if failures:
         raise SystemExit(1)  # CI must not report a failed render as green.

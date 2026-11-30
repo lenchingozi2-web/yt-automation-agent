@@ -5,7 +5,7 @@ import { researchedDraft } from "../src/lib/studio-research.ts";
 test("30-minute briefing draft researches first, writes eight source-backed chapters and stays one production", async()=>{
   const original=globalThis.fetch, oldKey=process.env.GEMINI_API_KEY;
   process.env.GEMINI_API_KEY="fixture-only";
-  let searches=0, chapters=0, audits=0, failAudits=false, persistentInteriorClaim=false;
+  let searches=0, chapters=0, audits=0, failAudits=false, repairProbe=false, repairs=0, persistentInteriorClaim=false;
   const writtenChapters=new Set<string>();
   const record=(n:number)=>({pmid:String(n),title:`Verified learning evidence ${n}`,journalTitle:`Journal ${n}`,
     pubYear:"2026",abstractText:`This source ${n} reports learning methods, the observed finding, a distinct comparison and its limitations. `.repeat(15)});
@@ -31,11 +31,21 @@ test("30-minute briefing draft researches first, writes eight source-backed chap
     else if(prompt.includes("Fact-check this long-video outline"))response={issues:[]};
     else if(prompt.includes("You are an independent fact checker")){
       audits++;
-      const packet=JSON.parse(prompt.split("\n").find(line=>line.startsWith("{")&&line.includes('"scenes"'))!);
-      const disputed=packet.scenes.find((scene:{narration:string})=>scene.narration.includes("Unsupported fixture claim"));
-      response={issues:failAudits?["Scene 1 claims an unsupported benefit"]:disputed?[`Scene ${disputed.scene_number}: Unsupported fixture claim.`]:[]};
+      const payload=JSON.parse(prompt.split("\n").find(line=>line.startsWith("{")&&line.includes('"scenes"'))!);
+      const needsRepair=repairProbe && payload.scenes.some((scene:{scene_number:number;narration:string})=>scene.scene_number===1&&!scene.narration.includes("Imagine"));
+      const disputed=payload.scenes.find((scene:{narration:string})=>scene.narration.includes("Unsupported fixture claim"));
+      response={issues:failAudits?["Scene 1 claims an unsupported benefit"]:needsRepair?["Scene 1 claims an unsupported benefit; see scene 2 for context"]:disputed?[`Scene ${disputed.scene_number}: Unsupported fixture claim.`]:[]};
     }
-    else if(prompt.includes("Fix every audit finding"))response={scenes:[]};
+    else if(prompt.includes("Fix every audit finding")){
+      if(repairProbe&&!failAudits){
+        repairs++;
+        const payload=JSON.parse(prompt.split("\n").find(line=>line.startsWith("{")&&line.includes('"issues"'))!);
+        assert.deepEqual(payload.scenes.map((scene:{scene_number:number})=>scene.scene_number),[1]);
+        response={title:"Unrequested title change", scenes:[
+          {scene_number:1,narration:"Journal 1 is the source of this discussion. Imagine a learner comparing two fictional study approaches, writing down both options, and asking which question would help them understand that contrast.",search_queries:["student notebook"],source_ids:[1]},
+          {scene_number:2,narration:"UNREQUESTED CHANGE",source_ids:[],search_queries:["wrong"]}]};
+      }else response={scenes:[]};
+    }
     else if(prompt.includes("You are a YouTube editorial packaging specialist"))response={candidates:[]};
     else{
       const packetLine=prompt.split("\n").find(line=>line.startsWith("{")&&line.includes('"chapter_plan"'));
@@ -66,11 +76,18 @@ test("30-minute briefing draft researches first, writes eight source-backed chap
     assert.ok(draft.scenes.length<=160);
     assert.ok(draft.scenes.reduce((sum,s)=>sum+s.narration.split(/\s+/).length,0)>=3645);
     assert.ok(draft.description.includes("https://pubmed.ncbi.nlm.nih.gov/1/"));
-    persistentInteriorClaim=true;
+    repairProbe=true;
     const repaired=await researchedDraft("Explain this story",1800,"16:9",[],{title:"Feedback and learning",hook_summary:"A source-checked learning finding.",references:["https://pubmed.ncbi.nlm.nih.gov/1/","https://pubmed.ncbi.nlm.nih.gov/2/"]});
-    assert.ok(!repaired.scenes.some(scene=>scene.narration.includes("Unsupported fixture claim")));
-    assert.equal(repaired.scenes.filter(scene=>scene.chapter_title).length,8);
-    assert.ok(repaired.scenes.reduce((sum,s)=>sum+s.narration.split(/\s+/).length,0)>=3645);
+    assert.equal(repairs,1);
+    assert.ok(repaired.scenes[0].narration.includes("Imagine"));
+    assert.ok(!repaired.scenes.some(s=>s.narration.includes("UNREQUESTED CHANGE")));
+    assert.notEqual(repaired.title,"Unrequested title change");
+    repairProbe=false;
+    persistentInteriorClaim=true;
+    const salvaged=await researchedDraft("Explain this story",1800,"16:9",[],{title:"Feedback and learning",hook_summary:"A source-checked learning finding.",references:["https://pubmed.ncbi.nlm.nih.gov/1/","https://pubmed.ncbi.nlm.nih.gov/2/"]});
+    assert.ok(!salvaged.scenes.some(scene=>scene.narration.includes("Unsupported fixture claim")));
+    assert.equal(salvaged.scenes.filter(scene=>scene.chapter_title).length,8);
+    assert.ok(salvaged.scenes.reduce((sum,s)=>sum+s.narration.split(/\s+/).length,0)>=3645);
     persistentInteriorClaim=false;
     failAudits=true;
     await assert.rejects(researchedDraft("Explain this story",1800,"16:9",[],{title:"Feedback and learning",hook_summary:"A source-checked learning finding.",references:["https://pubmed.ncbi.nlm.nih.gov/1/","https://pubmed.ncbi.nlm.nih.gov/2/"]}),/claims its sources did not support/);

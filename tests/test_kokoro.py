@@ -98,6 +98,22 @@ class LocalKokoroTests(unittest.TestCase):
             self.assertIn("Each numbered example", captions.read_text())
             self.assertGreater(validate_audio(audio, words=len(passage.split())), 20)
 
+    def test_pcm_has_smooth_boundaries_and_no_clipping(self):
+        import wave
+        import numpy as np
+        from studio_kokoro import generate
+        model = FakeKokoro()
+        passage = " ".join("Each numbered example builds on the last." for _ in range(24))
+        with tempfile.TemporaryDirectory() as tmp, patch("studio_kokoro._model", return_value=model):
+            path = Path(tmp) / "voice.wav"
+            marks, seconds = generate(passage, path)
+            with wave.open(str(path), "rb") as audio:
+                samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
+            self.assertEqual((samples[0], samples[-1]), (0, 0))
+            self.assertLessEqual(np.max(np.abs(samples.astype(np.int32))), round(.92 * 32767))
+            self.assertEqual(" ".join(mark[2] for mark in marks), passage)
+            self.assertAlmostEqual(len(samples) / 24000, seconds, places=4)
+
     def test_british_voice_keeps_its_native_pronunciation(self):
         from studio_kokoro import generate
         model = FakeKokoro()

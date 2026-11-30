@@ -114,7 +114,7 @@ jobs:
           elif [ -n "$THUMBNAIL_VIDEO_ID" ]; then
             python worker.py --thumbnail-only "$THUMBNAIL_VIDEO_ID"
           else
-            python worker.py --drain --max-jobs 1
+            python worker.py --drain --max-jobs 2
           fi
       - name: Replace original Prader-Willi custom thumbnail without reuploading the video
         if: needs.probe.outputs.render == 'true' && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[refresh-pws-thumbnail]')) || inputs.redesign_pws_video_id != '')
@@ -146,7 +146,7 @@ jobs:
       group: studio-publish-worker
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

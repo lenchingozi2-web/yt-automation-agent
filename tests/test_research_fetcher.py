@@ -29,6 +29,23 @@ class ResearchBriefingTest(unittest.TestCase):
         self.numbered = [dict(title=story["title"], hook_summary=story["hook_summary"], pair=index)
                          for index, story in enumerate(self.stories, 1)]
 
+    def test_discovery_prefers_distinct_specialties_across_beats(self):
+        from research_fetcher import distinct_editorial_pairs
+        support = Source("99", "Supporting study", "Journal B", "2026", "Evidence")
+        pairs = {1: (Source("1", "Dental skills training", "Journal A", "2026", "Evidence"), support),
+                 2: (Source("2", "Spacing and school memory", "Journal A", "2026", "Evidence"), support)}
+        approved = {"health": {"title": "Can AI predict tooth decay?"}}
+        self.assertEqual(distinct_editorial_pairs([1, 2], pairs, approved), [2])
+        self.assertEqual(distinct_editorial_pairs([1], pairs, approved), [1])
+
+    def test_current_briefing_needs_distinct_sources_for_all_three_beats(self):
+        from research_fetcher import current_briefing_complete
+        today = date(2026, 11, 30)
+        rows = [dict(story, briefing_date=today.isoformat()) for story in self.stories]
+        self.assertTrue(current_briefing_complete(rows, today))
+        rows[1]["references"] = ["same", "same"]
+        self.assertFalse(current_briefing_complete(rows, today))
+
     def test_validated_story_preserves_exact_urls_and_order(self):
         self.assertEqual(validate_batch(self.stories, self.groups), self.stories)
 

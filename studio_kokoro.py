@@ -28,7 +28,7 @@ DEFAULT_SPEED = 1.0
 SENTENCE_PAUSE = 0.23
 CLAUSE_PAUSE = 0.085
 FRAGMENT_PAUSE = 0.07
-VOICE_PROFILE = "studio-natural-v4"
+VOICE_PROFILE = "studio-natural-v5"
 VOICE_ALLOWLIST = {
     "af_heart", "af_bella", "af_sarah", "af_nicole", "af_aoede", "af_kore",
     "am_michael", "am_fenrir", "am_puck", "bf_emma", "bf_isabella", "bm_george",
@@ -226,6 +226,14 @@ def generate(text: str, wav: Path, voice: str = DEFAULT_VOICE,
         spoken.append(audio)
         elapsed += fragment_seconds
     joined = np.concatenate(spoken)
+    # Remove a small DC offset before PCM conversion; use symmetric endpoint
+    # ramps to avoid clicks from abrupt changes at the scene boundaries.
+    joined -= np.mean(joined, dtype=np.float64)
+    ramp = min(int(sample_rate * .012), len(joined) // 2)
+    if ramp:
+        fade = np.linspace(0, 1, ramp, dtype=np.float32)
+        joined[:ramp] *= fade
+        joined[-ramp:] *= fade[::-1]
     # Scale over-range speech as a unit before PCM conversion to preserve peaks.
     peak = float(np.max(np.abs(joined)))
     if peak > .92:

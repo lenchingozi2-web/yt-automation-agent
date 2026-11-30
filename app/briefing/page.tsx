@@ -78,7 +78,20 @@ function Briefing() {
       setData((current) => current && { ...current, ideas: current.ideas.map((row) => row.id === idea.id ? { ...row, status: "queued" } : row) });
       setFeedback({ kind: "success", message: "Research and rendering queued. You can close this page and follow progress in the production queue.", detail: result.note });
     } catch (error) {
-      setFeedback({ kind: "error", message: toSafeMessage(error, "Could not queue this video.") });
+      // The durable insert may have succeeded even if dispatch or the network timed out.
+      // Reconcile against the saved job before offering a retry; story IDs are idempotent.
+      try {
+        const next = await studioRequest<BriefingData>("/api/briefing");
+        setData(next);
+        if (next.ideas.some(row => row.id === idea.id && row.status === "queued")) {
+          setFeedback({ kind: "success", message: "Research is safely queued. Follow progress in the production queue." });
+          return;
+        }
+      } catch { /* keep the original failure */ }
+      const message = toSafeMessage(error, "Could not queue this video.");
+      setFeedback({ kind: "error", message: /timeout|timed out|aborted|fetch failed|network/i.test(message)
+        ? "The connection timed out before Studio could confirm the queue. Retry this story safely; Studio will not create a duplicate."
+        : message });
     } finally {
       draftLock.current = false;
       setDrafting(null);
