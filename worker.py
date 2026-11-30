@@ -29,8 +29,8 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 from supabase import create_client
-from studio_media import contextual_searches, create_thumbnail, footage_intent, footage_relevance, narration_motion, prepare_stock_image, verify_thumbnail, visual_words
-from studio_thumbnail_art import make_prader_willi_thumbnail
+from studio_media import contextual_searches, footage_intent, footage_relevance, prepare_stock_image, verify_thumbnail, visual_words
+from studio_brand import branded_thumbnail, presenter_clip
 from studio_audio import (BACKUP_VOICE, MIN_NARRATION_WPM, PITCH, RATE, VOICE, NarrationUnavailable,
                           make_audio, narration_gain, probe, retime_srt, scale_captions, spoken_shots, validate_audio)
 from studio_maintenance import metadata as stored_metadata, preview_filename
@@ -297,7 +297,7 @@ async def fetch_pixabay(scene: dict[str, Any], target: Path, used: set[str], rec
             return None
 
         # Never silently reuse stock from a recent production. A timed local
-        # narration graphic is preferable to recycled or irrelevant footage.
+        # presenter is preferable to recycled or irrelevant footage.
         if scene.get("thumbnail_search"):
             # The cover is its own visual asset, not a random opening frame.
             return await photo(queries, subjects, local, False) or await video(queries, subjects, local, False)
@@ -366,7 +366,7 @@ def validate_visual_coverage(windows):
             longest = max(longest, run)
     fraction = fallback / total if total else 1.0
     if fraction > .25 or longest > 20:
-        raise ValueError(f"Visual quality check: {fraction:.0%} fallback text, longest run {longest:.0f}s. "
+        raise ValueError(f"Visual quality check: {fraction:.0%} presenter fallback, longest run {longest:.0f}s. "
                          "Not saved as a finished video. Retry with more concrete scene searches.")
     return {"stock_fraction": round(1 - fraction, 4), "fallback_seconds": round(fallback, 2),
             "longest_fallback_seconds": round(longest, 2)}
@@ -463,13 +463,17 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     command = ["ffmpeg", "-y", "-v", "error"]
     filters = []
     frames = round(duration * 30)
+    elapsed_frames = 0
     for i, source in enumerate(sources):
+        length = shot_frames[i] if shot_frames is not None else round((i + 1) * frames / len(sources)) - round(i * frames / len(sources))
+        presenter = source.name.startswith("presenter_")
+        if presenter:
+            presenter_clip(source, pcm, elapsed_frames, length, height > width)
+        elapsed_frames += length
         still = source.suffix.lower() == ".png"
-        motion_card = source.name.startswith("spoken_")
         input_options = ["-loop", "1", "-framerate", "30"] if still else ["-stream_loop", "-1"]
         command += [*input_options, "-i", str(source)]
-        length = shot_frames[i] if shot_frames is not None else round((i + 1) * frames / len(sources)) - round(i * frames / len(sources))
-        zoom = 1 if still or motion_card else 1.03
+        zoom = 1 if still or presenter else 1.03
         scaled_w, scaled_h = int(width * zoom) // 2 * 2, int(height * zoom) // 2 * 2
         motion = (f"zoompan=z='1+0.06*on/{max(1, length - 1)}':x='iw/2-iw/(2*zoom)':"
                   f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30," if still else "")
@@ -690,8 +694,15 @@ def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
             directory = ROOT / str(video["id"])
             directory.mkdir(parents=True, exist_ok=True)
             thumbnail = directory / "thumbnail.jpg"
-            thumbnail.write_bytes(client.storage.from_(
-                os.getenv("SUPABASE_THUMBNAIL_BUCKET", "thumbnails")).download(str(video["id"]) + ".jpg"))
+            if details.get("thumbnail_brand") == "lenxiq-presenter-v1":
+                thumbnail.write_bytes(client.storage.from_(
+                    os.getenv("SUPABASE_THUMBNAIL_BUCKET", "thumbnails")).download(str(video["id"]) + ".jpg"))
+            else:
+                headline = details.get("thumbnail_title") or video.get("title") or details.get("title") or "LenxiQ"
+                ratio = details.get("actual_format") or details.get("format") or details.get("aspect_ratio") or "16:9"
+                branded_thumbnail(headline, thumbnail, ratio)
+                url = upload_thumbnail(client, thumbnail, str(video["id"]))
+                save_fields(client, video, thumbnail_url=url, thumbnail_brand="lenxiq-presenter-v1")
         verify_thumbnail(thumbnail, details.get("actual_format"))
         set_youtube_thumbnail(youtube_id, thumbnail)
     except Exception as error:
@@ -749,10 +760,10 @@ def redesign_uploaded_thumbnail(video_id: str, client) -> None:
         saved_video.write_bytes(client.storage.from_(
             os.getenv("SUPABASE_VIDEO_BUCKET", "renders")).download(preview_filename(video)))
         ratio, _ = verify_render_geometry(saved_video)
-    path = make_prader_willi_thumbnail(directory / "thumbnail.jpg", ratio=ratio)
+    path = branded_thumbnail(details.get("thumbnail_title") or video["title"], directory / "thumbnail.jpg", ratio)
     # Keep Studio's saved thumbnail in sync so later retries restore the NEW image.
     new_url = upload_thumbnail(client, path, video_id)
-    save_fields(client, video, thumbnail_url=new_url,
+    save_fields(client, video, thumbnail_url=new_url, thumbnail_brand="lenxiq-presenter-v1",
                 thumbnail_publish_status="pending", thumbnail_publish_attempts=0, thumbnail_retry_at=None,
                 progress_note="Replacing custom YouTube thumbnail")
     if not apply_uploaded_thumbnail(video, client, youtube_id, path):
@@ -1029,18 +1040,14 @@ def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
     timeline = checkpoint["timeline"]
     seconds = checkpoint["seconds"]
     ratio = checkpoint["ratio"]
-    if not thumbnail_path.is_file():
-        if "prader" in checkpoint["headline"].lower() and "willi" in checkpoint["headline"].lower():
-            make_prader_willi_thumbnail(thumbnail_path, ratio=ratio)
-        else:
-            create_thumbnail([final], checkpoint["headline"], thumbnail_path, ratio=ratio, timestamps=(0,))
+    branded_thumbnail(checkpoint["headline"], thumbnail_path, ratio)
     verify_thumbnail(thumbnail_path, ratio)
     thumbnail_url = upload_thumbnail(client, thumbnail_path, video_id)
     save_fields(client, video, progress_note="Saving MP4 preview from completed render")
     storage_url, upload_master, preview_resolution = upload_mp4(
         client, final, video_id, timeline, checkpoint_master=checkpoint["master"])
     save_fields(client, video, status="completed", video_url=storage_url, storage_url=storage_url,
-                thumbnail_url=thumbnail_url, upload_master=upload_master, preview_resolution=preview_resolution,
+                thumbnail_url=thumbnail_url, thumbnail_brand="lenxiq-presenter-v1", upload_master=upload_master, preview_resolution=preview_resolution,
                 actual_duration_seconds=seconds, actual_format=ratio,
                 completed_at=datetime.now(timezone.utc).isoformat(), render_version="studio-v9", scene_timeline=timeline,
                 youtube_chapters=checkpoint["chapters"], narration_voice=checkpoint["voice"],
@@ -1065,16 +1072,6 @@ def resume_checkpoint(client, video, directory, fingerprint, checkpoint):
         raise ValueError("Saved render checkpoint aspect ratio does not match.")
     validate_audio(final, expected=checkpoint["seconds"])
     thumbnail_path = directory / "thumbnail.jpg"
-    # Preserve the existing uploaded thumbnail if the earlier saving attempt reached it.
-    if not thumbnail_path.is_file():
-        try:
-            thumbnail_path.write_bytes(client.storage.from_(
-                os.getenv("SUPABASE_THUMBNAIL_BUCKET", "thumbnails")).download(str(video["id"]) + ".jpg"))
-            verify_thumbnail(thumbnail_path, actual_ratio)
-        except Exception as error:
-            thumbnail_path.unlink(missing_ok=True)
-            if transient(error):
-                raise
     finish_checkpoint(client, video, final, checkpoint, thumbnail_path)
 
 
@@ -1108,7 +1105,6 @@ def process(video: dict[str, Any], supabase) -> None:
         )
     phase_started = time.monotonic()
     audio_plan = []
-    thumbnail_candidates = []
     if parent:
         if not originals or not selected or mode not in ("audio", "visual", "rewrite"):
             raise ValueError("The selected scene has no saved edit points.")
@@ -1187,9 +1183,7 @@ def process(video: dict[str, Any], supabase) -> None:
     def collect_scene(clip, metadata):
         # Only the coordinator updates the ordered timeline and removes input files.
         for footage in metadata["raw"]:
-            if footage.name.startswith("raw_") and len(thumbnail_candidates) < 3:
-                thumbnail_candidates.append(footage)
-            elif not parent:
+            if not parent:
                 footage.unlink(missing_ok=True)
                 footage.with_suffix(".pixabay").unlink(missing_ok=True)
         rendered.append(clip)
@@ -1198,7 +1192,7 @@ def process(video: dict[str, Any], supabase) -> None:
             "scene_number": metadata["logical"],
             "duration": round(round(metadata["seconds"] * 30) / 30, 6),
             "captions": metadata["srt"].read_text(encoding="utf-8"),
-            "footage": metadata["clip_ids"], "narration_cards": metadata["cards"],
+            "footage": metadata["clip_ids"], "presenter_shots": metadata["presenter_shots"],
             "fallback_seconds": metadata["fallback_seconds"],
             "longest_fallback_seconds": metadata["longest_fallback_seconds"],
         })
@@ -1245,15 +1239,14 @@ def process(video: dict[str, Any], supabase) -> None:
                     match = fetch_broll({**scene, "spoken": spoken, "picture_size": size or video_size(scene), "video_title": details.get("title", "")}, directory, used_footage, recent_footage, catalog, shot, session=stock)
                 except TemporaryRenderError:
                     # The runner's bounded retry resumes cached audio/media.
-                    # A provider outage must not become a text-only production.
+                    # Retry an outage instead of filling the timeline with the presenter.
                     raise
                 if match:
                     source, clip_id = match
                     clip_ids.append(clip_id)
                     fallback_run = 0.0
                 else:
-                    source = narration_motion(spoken, directory / f"spoken_{number:02d}_{shot:02d}.mp4",
-                                              size or video_size(scene), frames)
+                    source = directory / f"presenter_{number:02d}_{shot:02d}.mp4"
                     fallback_seconds += frames / 30
                     fallback_run += frames / 30
                     longest_fallback = max(longest_fallback, fallback_run)
@@ -1263,7 +1256,7 @@ def process(video: dict[str, Any], supabase) -> None:
             if keep_audio and scene.get("footage_override") and not clip_ids:
                 raise ValueError(f"No stock media matched your requested footage for scene {logical}. Try a different search term.")
             metadata = {"raw": raw, "logical": logical, "seconds": seconds, "srt": srt,
-                        "clip_ids": clip_ids, "cards": len(windows) - len(clip_ids),
+                        "clip_ids": clip_ids, "presenter_shots": len(windows) - len(clip_ids),
                         "fallback_seconds": fallback_seconds, "longest_fallback_seconds": longest_fallback,
                         "visual_windows": scene_windows}
             pipeline.submit(render_scene, metadata, scene, raw, audio, srt, directory, duration=seconds,
@@ -1323,50 +1316,6 @@ def process(video: dict[str, Any], supabase) -> None:
         save_footage_ledger(supabase, ledger, recent_footage,
                             {str(clip) for entry in timeline for clip in entry.get("footage", [])})
     thumbnail_path = directory / "thumbnail.jpg"
-    if parent and (target_scene != 1 or mode == "audio"):
-        try:
-            thumbnail_path.write_bytes(supabase.storage.from_(
-                os.getenv("SUPABASE_THUMBNAIL_BUCKET", "thumbnails")).download(revision["parent_id"] + ".jpg"))
-            verify_thumbnail(thumbnail_path, actual_ratio)
-        except (OSError, ValueError):
-            thumbnail_path.unlink(missing_ok=True)
-        except Exception as error:
-            if transient(error):
-                raise
-            thumbnail_path.unlink(missing_ok=True)
-    else:
-        thumbnail_path.unlink(missing_ok=True)
-    if not thumbnail_path.is_file():
-        if "prader" in headline.lower() and "willi" in headline.lower():
-            make_prader_willi_thumbnail(thumbnail_path, ratio=actual_ratio)
-        else:
-            # Find a dedicated subject image using the script scene most closely
-            # related to the title. No new credentials or paid generator needed.
-            title_words = set(visual_words(str(details.get("title", "")) + " " + headline))
-            cover_scene = max(scenes, key=lambda scene: len(title_words & set(visual_words(scene["narration"]))))
-            cover_queries = sorted(cover_scene["search_queries"],
-                                   key=lambda query: len(title_words & set(visual_words(query))), reverse=True)[:3]
-            cover = directory / "thumbnail_stock.mp4"
-            cover_id = None
-            if cover_queries:
-                try:
-                    cover_id = asyncio.run(fetch_pixabay({**cover_scene, "search_queries": cover_queries,
-                        "footage_override": True, "thumbnail_search": True,
-                        "picture_size": (1080, 1920) if actual_ratio == "9:16" else (1280, 720)},
-                        cover, used_footage, recent_footage, catalog))
-                except TemporaryRenderError:
-                    pass
-            cover_source = cover.with_suffix(".png") if cover_id and cover_id.startswith("photo-") else cover
-            candidates = [cover_source] if cover_id else thumbnail_candidates or [final]
-            try:
-                create_thumbnail(candidates, headline, thumbnail_path, ratio=actual_ratio,
-                                 timestamps=(.2, 1.4) if cover_id or thumbnail_candidates else (0,))
-            except (ValueError, OSError):
-                create_thumbnail(final, headline, thumbnail_path, ratio=actual_ratio, timestamps=(0,))
-            if cover_id and ledger is not None:
-                save_footage_ledger(supabase, ledger, recent_footage,
-                                    used_footage | {cover_id})
-                print("[thumbnail] dedicated stock subject selected", flush=True)
     finish_checkpoint(supabase, video, final, checkpoint, thumbnail_path)
     print(f"[timing] checkpoint and saving: {time.monotonic()-phase_started:.1f}s", flush=True)
 
