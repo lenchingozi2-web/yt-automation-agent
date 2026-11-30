@@ -32,6 +32,10 @@ assert attention_action({**published, "publish_status": "failed"}) is None
 assert attention_action({**published, "thumbnail_publish_status": "failed"}) == "dismiss_thumbnail"
 ready = {**published, "publish_status": "uploaded", "thumbnail_publish_status": "uploaded"}
 assert ready_for_upload_cleanup(ready, set())
+for state in ("awaiting_decision", "in_progress"):
+    assert not ready_for_upload_cleanup({**ready, "promotion_status": state}, set())
+for state in ("skipped", "completed"):
+    assert ready_for_upload_cleanup({**ready, "promotion_status": state}, set())
 assert not ready_for_upload_cleanup(ready, {ready["id"]})
 assert not ready_for_upload_cleanup({**ready, "youtube_url": ""}, set())
 assert not ready_for_upload_cleanup({**ready, "status": "pending"}, set())
@@ -131,3 +135,19 @@ projected[0]["probe_marker"] = None
 assert completed_probe_rows(probe_read) == full
 assert calls[-1] == "*"
 print("Compact probe preserves publication and thumbnail eligibility.")
+
+
+# Promote or skip after upload without keeping any media, then archive only
+# once the explicit choice has been resolved.
+from studio_maintenance import release_confirmed_video_payloads
+recent_upload = {**ready, "id": existing_id,
+                 "promotion_status": "awaiting_decision", "published_at": now.isoformat()}
+with patch("studio_maintenance.clean_row") as clean:
+    clean.return_value = {"id": existing_id, "video": True, "thumbnail": True}
+    release_confirmed_video_payloads(fake_client, [recent_upload], set(), False, has_master_bucket=True)
+    clean.assert_called_once()
+    assert clean.call_args.kwargs["release_confirmed_video"] is True
+    clean.reset_mock()
+    release_confirmed_video_payloads(fake_client, [{**recent_upload, "promotion_status": "skipped"}], set(), False, has_master_bucket=True)
+    clean.assert_not_called()
+print("Promotion keeps metadata only until explicitly resolved.")

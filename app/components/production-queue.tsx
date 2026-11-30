@@ -1,7 +1,7 @@
 import { useDeferredValue, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { ArrowUpRight, Clapperboard, Download, Film, LoaderCircle, Megaphone, Play, RefreshCw, Search, Trash2, X } from "lucide-react";
-import { canRetryYouTubeThumbnail, groupProductions, youtubePublishAction, youtubeStudioUrl, type Draft, type RevisionMode, type StudioVideo } from "@/src/lib/studio";
+import { canRetryYouTubeThumbnail, groupProductions, promotionAvailable, promotionPending, youtubePublishAction, youtubeStudioUrl, type Draft, type RevisionMode, type StudioVideo } from "@/src/lib/studio";
 import { communityPostFor, formatLagosPublishInput, formatYouTubeTime, parseLagosPublishTime, teaserDraft } from "@/src/lib/studio-growth";
 import { Modal, Notice, type Feedback } from "./studio-shell";
 
@@ -28,7 +28,11 @@ function videoState(video: StudioVideo) {
   if (video.youtube_url && video.thumbnail_publish_status === "failed") {
     return { label: "Thumbnail needs attention", tone: "error", filter: "Needs attention" };
   }
-  if (video.youtube_url) return { label: "Uploaded to YouTube", tone: "success", filter: "Ready" };
+  if (video.youtube_url) {
+    if (["completed", "skipped"].includes(video.promotion_status ?? "")) return { label: "Cleaning up Studio copy", tone: "active", filter: "In progress" };
+    if (promotionAvailable(video)) return { label: video.promotion_status === "in_progress" ? "Promotion in progress" : "Uploaded · Promotion optional", tone: "success", filter: "Ready" };
+    return { label: "Uploaded to YouTube", tone: "success", filter: "Ready" };
+  }
 
   if (video.publish_status === "uploading") return { label: "Uploading to YouTube", tone: "active", filter: "In progress" };
   if (video.publish_status === "pending") return { label: "Upload queued", tone: "active", filter: "In progress" };
@@ -231,7 +235,7 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
         {video.publish_error}{video.publish_status === "retry" && clock(video.publish_retry_at) && " Next attempt after " + clock(video.publish_retry_at) + "."}
       </p>}
       <div className="preview-actions">
-        {video.youtube_url && <button type="button" className="button button-secondary" onClick={promote}>
+        {promotionAvailable(video) && <button type="button" className="button button-secondary" onClick={promote}>
           <Megaphone size={16} /> Promote this video
         </button>}
         {video.video_url && <a className="button button-secondary" href={downloadUrl(video)} download><Download size={17} /> Download review MP4</a>}
@@ -255,8 +259,8 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
   </Modal>;
 }
 
-function PromotionDialog({ video, close, createShort, busy }: {
-  video: StudioVideo; close: () => void; createShort: (draft: Draft) => void; busy: boolean;
+function PromotionDialog({ video, close, createShort, resolvePromotion, busy }: {
+  video: StudioVideo; close: () => void; createShort: (draft: Draft) => void; resolvePromotion: (action: "finish" | "skip") => Promise<boolean>; busy: boolean;
 }) {
   const fullVideo = video.duration_seconds >= 300 || (video.actual_duration_seconds ?? 0) >= 300;
   const teaserOptions = fullVideo ? video.scenes.flatMap((scene) => {
@@ -274,6 +278,7 @@ function PromotionDialog({ video, close, createShort, busy }: {
       <button type="button" className="icon-button" aria-label="Close promotion tools" onClick={close}><X size={20} /></button>
     </header>
     <div className="preview-body promotion-body">
+      <p className="review-note">Your uploaded video stays on YouTube. Studio releases the large media files immediately and keeps these promotion tools until you finish or skip.</p>
       <label>YouTube post draft<textarea readOnly rows={4} value={post} /></label>
       <button type="button" className="button button-secondary" onClick={async () => {
         try { await navigator.clipboard.writeText(post); setCopyState("Post copied."); }
@@ -297,11 +302,13 @@ function PromotionDialog({ video, close, createShort, busy }: {
     <footer className="dialog-footer">
       <a className="button button-secondary" href={video.youtube_url} target="_blank" rel="noreferrer">Open on YouTube <ArrowUpRight size={16} /></a>
       {youtubeEdit && <a className="button button-secondary" href={youtubeEdit} target="_blank" rel="noreferrer">YouTube Studio <ArrowUpRight size={16} /></a>}
+      <button className="button button-primary" disabled={busy} onClick={async () => { if (await resolvePromotion("finish")) close(); }}>Done promoting</button>
+      <button className="button button-quiet" disabled={busy} onClick={async () => { if (await resolvePromotion("skip")) close(); }}>Skip promotion</button>
     </footer>
   </Modal>;
 }
 
-export function ProductionQueue({ videos, loading, error, refreshing, refresh, busy, retry, revise, retryThumbnail, deleteVideo, feedback, reuse, createShort }: {
+export function ProductionQueue({ videos, loading, error, refreshing, refresh, busy, retry, revise, retryThumbnail, deleteVideo, feedback, reuse, createShort, changePromotion }: {
   videos: StudioVideo[]; loading: boolean; error: string; refreshing: boolean; refresh: () => void;
   busy: string | null; retry: (video: StudioVideo, publish?: boolean, publishAt?: string) => Promise<boolean>; feedback: Feedback | null;
   retryThumbnail: (video: StudioVideo) => Promise<boolean>;
@@ -309,6 +316,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
   revise: (video: StudioVideo, input: RevisionInput) => Promise<boolean>;
   reuse: (video: StudioVideo) => void;
   createShort: (draft: Draft) => void;
+  changePromotion: (video: StudioVideo, action: "start" | "finish" | "skip") => Promise<boolean>;
 }) {
   const [filter, setFilter] = useState<Filter>("All");
   const [search, setSearch] = useState("");
@@ -321,7 +329,13 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
   const filtered = records.filter(({ latest, state }) => (filter === "All" || state.filter === filter) && (!query || latest.title.toLowerCase().includes(query)));
   const previewGroup = records.find(({ versions }) => versions.some((version) => version.id === previewId));
   const preview = previewGroup?.versions.find((version) => version.id === previewId && version.status === "completed" && (version.video_url || version.youtube_url));
-  const promotion = videos.find((video) => video.id === promotionId && video.status === "completed" && video.youtube_url);
+  const promotion = videos.find((video) => video.id === promotionId && promotionPending(video));
+  async function openPromotion(video: StudioVideo) {
+    if (video.promotion_status === "in_progress" || await changePromotion(video, "start")) {
+      setPreviewId(null);
+      setPromotionId(video.id);
+    }
+  }
   const deleting = videos.find(video => video.id === deletingId && ["completed", "failed"].includes(video.status));
   const dateOf = (date?: string) => date && Number.isFinite(Date.parse(date)) ? dateFormat.format(new Date(date)) : "";
 
@@ -358,7 +372,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
         const problem = latest.status === "failed" ? latest.error_message : latest.publish_approved_at ? latest.publish_error : "";
         const progress = (latest.status === "rendering" || latest.status === "pending") || latest.thumbnail_publish_status === "failed" ? latest.progress_note : "";
         const waiting = latest.status === "pending" ? clock(latest.created_at) : "";
-        const uploaded = versions.find((version) => version.status === "completed" && version.youtube_url);
+        const uploaded = versions.find(promotionAvailable);
         const renderedIn = latest.revision && latest.status === "completed" ? renderTime(latest) : "";
         return <li className="queue-row" key={id}>
           <Thumbnail video={playable || latest} />
@@ -369,7 +383,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
             {problem ? <p className="video-problem">{problem}</p> : progress ? <p role="status">{progress}</p>
               : latest.status === "pending" ? <p role="status">Waiting for the render worker{waiting && " since " + waiting}.</p>
               : latest.description ? <p className="video-description">{latest.description}</p> : null}
-            {latest.preview_expired_at && !playable && <p>MP4 preview expired. The YouTube copy is available.</p>}
+            {latest.preview_expired_at && !playable && <p>{promotionPending(latest) ? "Large Studio files released. Choose whether to promote this video." : "Studio copy released. The YouTube video is unchanged."}</p>}
           </div>
           <div className="video-actions">
             {playable && <button className="button button-secondary" onClick={() => setPreviewId(playable.id)}>
@@ -379,9 +393,12 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
             {latest.youtube_url && !playable && <button className="button button-secondary" onClick={() => setPreviewId(latest.id)}>
               YouTube details
             </button>}
-            {uploaded && <button type="button" className="button button-secondary" onClick={() => setPromotionId(uploaded.id)}>
-              <Megaphone size={15} /> Promote this video
-            </button>}
+            {uploaded && <>
+              <button type="button" className="button button-secondary" disabled={!!busy} onClick={() => void openPromotion(uploaded)}>
+                <Megaphone size={15} /> {uploaded.promotion_status === "in_progress" ? "Continue promotion" : "Promote this video"}
+              </button>
+              <button type="button" className="text-button" disabled={!!busy} onClick={() => void changePromotion(uploaded, "skip")}>Skip promotion</button>
+            </>}
             {latest.status === "failed" && <button className="button button-secondary" disabled={!!busy} onClick={() => void retry(latest)}>
               {busy === latest.id && <LoaderCircle className="spinner" size={16} />} Retry {latest.revision ? "revision" : "render"}
             </button>}
@@ -389,8 +406,8 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
               <button className="button button-secondary" disabled={!!busy} onClick={() => void retry(latest, true)}>
                 {busy === latest.id && <LoaderCircle className="spinner" size={16} />} Retry upload startup
               </button>}
-            {latest.status === "completed" && <button className="text-button" onClick={() => reuse(latest)}>Reuse script</button>}
-            {["completed", "failed"].includes(latest.status) && <button type="button" className="button button-secondary delete-production"
+            {latest.status === "completed" && !latest.youtube_url && <button className="text-button" onClick={() => reuse(latest)}>Reuse script</button>}
+            {["completed", "failed"].includes(latest.status) && !promotionPending(latest) && !["completed", "skipped"].includes(latest.promotion_status ?? "") && <button type="button" className="button button-secondary delete-production"
               disabled={!!busy} aria-label={"Delete Studio video " + latest.title} onClick={() => setDeletingId(latest.id)}>
               <Trash2 size={15} /> Delete
             </button>}
@@ -404,7 +421,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
               {version.status === "completed" && (version.video_url || version.youtube_url) && <button type="button" className="text-button" onClick={() => setPreviewId(version.id)}>
                 {version.video_url ? "Preview" : "YouTube details"}
               </button>}
-              {version.id !== latest.id && ["completed", "failed"].includes(version.status) && <button type="button" className="text-button"
+              {version.id !== latest.id && ["completed", "failed"].includes(version.status) && !promotionPending(version) && !["completed", "skipped"].includes(version.promotion_status ?? "") && <button type="button" className="text-button"
                 disabled={!!busy} aria-label={"Delete version " + version.title} onClick={() => setDeletingId(version.id)}>
                 <Trash2 size={14} /> Delete version
               </button>}
@@ -416,10 +433,10 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
     {preview && previewGroup && <Preview key={preview.id} video={preview} close={() => setPreviewId(null)}
       latest={preview.id === previewGroup.latest.id}
       editable={preview.id === previewGroup.latest.id || (previewGroup.latest.status === "failed" && preview.id === previewGroup.playable?.id)}
-      approve={(publishAt) => retry(preview, true, publishAt)} promote={() => { setPreviewId(null); setPromotionId(preview.id); }}
+      approve={(publishAt) => retry(preview, true, publishAt)} promote={() => void openPromotion(preview)}
       revise={(input) => revise(preview, input)}
       retryThumbnail={() => retryThumbnail(preview)} busy={busy !== null} feedback={feedback} />}
-    {promotion && <PromotionDialog key={promotion.id} video={promotion} close={() => setPromotionId(null)} createShort={createShort} busy={busy !== null} />}
+    {promotion && <PromotionDialog key={promotion.id} video={promotion} close={() => setPromotionId(null)} createShort={createShort} resolvePromotion={(action) => changePromotion(promotion, action)} busy={busy !== null} />}
     {deleting && <Modal titleId="delete-video-title" close={() => { if (!busy) setDeletingId(null); }} className="preview-dialog">
       <header className="dialog-header">
         <div><p>Permanent Studio deletion</p><h2 id="delete-video-title">Delete this video?</h2></div>

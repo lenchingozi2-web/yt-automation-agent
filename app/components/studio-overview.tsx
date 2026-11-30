@@ -71,7 +71,7 @@ export function StudioOverview({ quota, storage, storageLoading, error, busy, re
           {storage.buckets.map(bucket => <div key={bucket.name}><dt>{bucketLabel[bucket.name] || bucket.name}</dt><dd>{bucket.available ? `${(bucket.bytes / MIB).toFixed(1)} MiB · ${bucket.count} files${bucket.partial ? " (partial)" : ""}` : "Unavailable"}</dd></div>)}
         </dl>}
         {incomplete && <p role="status">Some stored media could not be measured. Refresh to try again.</p>}
-        <p>Uploaded videos are cleaned up automatically. Unuploaded videos and files needed for thumbnail retries are kept. Midnight WAT cleanup retries unfinished removal.</p>
+        <p>Uploaded MP4s and hidden masters are removed automatically. Only the script remains for optional promotion until you finish or skip. Unuploaded videos and thumbnails needing a retry are kept.</p>
         <div className="storage-actions">
           <button type="button" className="button button-secondary" disabled={storageLoading} onClick={refreshStorage}>
             {storageLoading ? "Checking storage…" : "Refresh usage"}

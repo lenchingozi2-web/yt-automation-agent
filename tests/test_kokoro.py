@@ -74,6 +74,26 @@ class LocalKokoroTests(unittest.TestCase):
             self.assertEqual(model.calls[0][1], "am_michael")
             self.assertEqual(model.calls[0][2], "en-us")
 
+    def test_timed_phonemes_follow_cached_audio_and_fragment_offsets(self):
+        from types import SimpleNamespace
+        from studio_brand import read_phonemes
+        class TimedModel(FakeKokoro):
+            def create_timed(self, *args, **kwargs):
+                data, rate, _ = super().create_timed(*args, **kwargs)
+                return data, rate, [SimpleNamespace(start=0.1, end=0.2, phoneme="m"),
+                                    SimpleNamespace(start=0.2, end=0.4, phoneme="ɑ")]
+        model = TimedModel()
+        passage = "Narration describes this scene in a clear voice. " * 14
+        scene = {"scene_number": 5, "narration": passage, "format": "16:9"}
+        with tempfile.TemporaryDirectory() as tmp, patch("studio_kokoro._model", return_value=model):
+            path, _ = make_audio(scene, Path(tmp), "am_michael", engine="kokoro")
+            marks = read_phonemes(path)
+            self.assertEqual(len(marks), len(model.calls) * 2)
+            self.assertEqual(marks[0], (0.1, 0.2, "m"))
+            self.assertGreater(marks[2][0], 10)
+            second, _ = make_audio(scene, Path(tmp), "am_michael", engine="kokoro")
+            self.assertEqual(read_phonemes(second), marks)
+
     def test_faster_voice_settings_invalidate_previous_audio_cache(self):
         self.assertAlmostEqual(speech_speed(), 1.0, places=2)
         self.assertIn("speed=1.000", voice_profile())

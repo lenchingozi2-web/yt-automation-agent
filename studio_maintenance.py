@@ -91,8 +91,14 @@ def clean_row(client: Any, row: dict[str, Any], now: datetime, dry_run: bool = F
     archive_video, archive_thumbnail = expiration_flags(row, now)
     if release_confirmed_video:
         data = metadata(row)
-        archive_video = (row.get("status") == "completed" and data.get("publish_status") == "uploaded"
-                         and confirmed_upload(data) and not data.get("preview_expired_at"))
+        confirmed = (row.get("status") == "completed" and data.get("publish_status") == "uploaded"
+                     and confirmed_upload(data))
+        archive_video = confirmed and not data.get("preview_expired_at")
+        # A promotion needs only the script and YouTube ID, never an MP4 or
+        # the already-confirmed thumbnail. Release both regardless of age.
+        archive_thumbnail = bool(confirmed and data.get("thumbnail_url")
+                                 and not data.get("thumbnail_expired_at")
+                                 and data.get("thumbnail_publish_status") in {"uploaded", "dismissed"})
     video_id = str(row["id"])
     outcome = {"id": video_id, "video": archive_video, "thumbnail": archive_thumbnail}
     data = metadata(row)
@@ -227,6 +233,7 @@ def ready_for_upload_cleanup(row: dict, pinned: set[str]) -> bool:
     data = metadata(row)
     return (row.get("status") == "completed" and data.get("publish_status") == "uploaded"
             and confirmed_upload(data) and str(row["id"]) not in pinned
+            and data.get("promotion_status") not in {"awaiting_decision", "in_progress"}
             and (data.get("thumbnail_publish_status") in {"uploaded", "dismissed"}
                  or (not data.get("thumbnail_publish_status") and not data.get("thumbnail_url"))))
 
@@ -277,7 +284,7 @@ def delete_confirmed_uploads(client: Any, rows: list[dict], pinned: set[str], dr
 
 
 def release_confirmed_video_payloads(client: Any, rows: list[dict], pinned: set[str], dry_run: bool, *, has_master_bucket: bool) -> None:
-    """If a thumbnail still needs attention, preserve only the thumbnail and row."""
+    """Release large media immediately; keep text for promotion and pending thumbnails only."""
     for row in rows:
         data = metadata(row)
         if (row.get("status") == "completed" and data.get("publish_status") == "uploaded"
@@ -286,7 +293,9 @@ def release_confirmed_video_payloads(client: Any, rows: list[dict], pinned: set[
             result = clean_row(client, row, datetime.now(timezone.utc), dry_run, has_master_bucket=has_master_bucket,
                                release_confirmed_video=True)
             if result["video"]:
-                print("[retention] confirmed upload video payload released; thumbnail retained:", row["id"], flush=True)
+                print("[retention] confirmed upload video payload released:", row["id"], flush=True)
+            if result["thumbnail"]:
+                print("[retention] confirmed thumbnail released; promotion metadata retained:", row["id"], flush=True)
 
 
 def cleanup_uploaded_productions(client: Any) -> int:

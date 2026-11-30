@@ -134,7 +134,7 @@ function readContent(content:string): {draft:Draft; seconds:number; notes:string
   const themes = topicTerms(full, 5);
   if(!title){title = themes.length ? themes.slice(0,4).map(w=>w[0].toUpperCase()+w.slice(1)).join(" ") : "An In-Depth Exploration";notes.push("Title inferred from narration.");}
   if(!description){description = "Explore " + title + ". " + (full.match(/^.{1,320}?(?:[.!?](?=\s|$)|$)/)?.[0] || full.slice(0,320).trim()); notes.push("Description inferred from narration.");}
-  if(!thumbnail){thumbnail=title.split(/\s+/).slice(0,5).join(" ").toUpperCase();notes.push("Thumbnail headline inferred from narration.");}
+  if(!thumbnail){thumbnail=title;notes.push("Thumbnail headline inferred from narration.");}
   if(!tags.length){tags=themes;notes.push("Tags inferred from narration.");}
   return {draft:{title,description,thumbnail_title:thumbnail||title,tags,format,duration_seconds:180,scenes},
     seconds:seconds||timeline,notes,formatFound};

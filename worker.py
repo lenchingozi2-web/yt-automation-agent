@@ -30,7 +30,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 from supabase import create_client
 from studio_media import contextual_searches, footage_intent, footage_relevance, prepare_stock_image, verify_thumbnail, visual_words
-from studio_brand import branded_thumbnail, presenter_clip
+from studio_brand import BRAND_VERSION, branded_thumbnail, presenter_clip, read_phonemes
 from studio_audio import (BACKUP_VOICE, MIN_NARRATION_WPM, PITCH, RATE, VOICE, NarrationUnavailable,
                           make_audio, narration_gain, probe, retime_srt, scale_captions, spoken_shots, validate_audio)
 from studio_maintenance import metadata as stored_metadata, preview_filename
@@ -467,11 +467,12 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     filters = []
     frames = round(duration * 30)
     elapsed_frames = 0
+    phonemes = read_phonemes(audio, tempo) if any(source.name.startswith("presenter_") for source in sources) else []
     for i, source in enumerate(sources):
         length = shot_frames[i] if shot_frames is not None else round((i + 1) * frames / len(sources)) - round(i * frames / len(sources))
         presenter = source.name.startswith("presenter_")
         if presenter:
-            presenter_clip(source, pcm, elapsed_frames, length, height > width)
+            presenter_clip(source, pcm, elapsed_frames, length, height > width, phonemes=phonemes)
         elapsed_frames += length
         still = source.suffix.lower() == ".png"
         input_options = ["-loop", "1", "-framerate", "30"] if still else ["-stream_loop", "-1"]
@@ -705,15 +706,15 @@ def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
             directory = ROOT / str(video["id"])
             directory.mkdir(parents=True, exist_ok=True)
             thumbnail = directory / "thumbnail.jpg"
-            if details.get("thumbnail_brand") == "lenxiq-presenter-v1":
+            if details.get("thumbnail_brand") == BRAND_VERSION:
                 thumbnail.write_bytes(client.storage.from_(
                     os.getenv("SUPABASE_THUMBNAIL_BUCKET", "thumbnails")).download(str(video["id"]) + ".jpg"))
             else:
                 headline = details.get("thumbnail_title") or video.get("title") or details.get("title") or "LenxiQ"
                 ratio = details.get("actual_format") or details.get("format") or details.get("aspect_ratio") or "16:9"
-                branded_thumbnail(headline, thumbnail, ratio)
+                branded_thumbnail(headline, thumbnail, ratio, title=video.get("title") or details.get("title"))
                 url = upload_thumbnail(client, thumbnail, str(video["id"]))
-                save_fields(client, video, thumbnail_url=url, thumbnail_brand="lenxiq-presenter-v1")
+                save_fields(client, video, thumbnail_url=url, thumbnail_brand=BRAND_VERSION)
         verify_thumbnail(thumbnail, details.get("actual_format"))
         set_youtube_thumbnail(youtube_id, thumbnail)
     except Exception as error:
@@ -741,9 +742,8 @@ def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
     save_fields(client, video, thumbnail_publish_status="uploaded", thumbnail_publish_attempts=attempts,
                 thumbnail_retry_at=None, progress_note="YouTube accepted the custom thumbnail.")
     print("[youtube] Custom thumbnail confirmed:", video["id"], flush=True)
-    # The upload and custom thumbnail are now confirmed. Archive the local
-    # production and remove every Studio media object; maintenance retries if
-    # storage is temporarily unavailable. Never delete from YouTube.
+    # Release every confirmed media object. Keep the text-only promotion
+    # record until the owner finishes or skips. Never delete from YouTube.
     cleanup_after_upload(client)
     return True
 
@@ -776,10 +776,10 @@ def redesign_uploaded_thumbnail(video_id: str, client) -> None:
         saved_video.write_bytes(client.storage.from_(
             os.getenv("SUPABASE_VIDEO_BUCKET", "renders")).download(preview_filename(video)))
         ratio, _ = verify_render_geometry(saved_video)
-    path = branded_thumbnail(details.get("thumbnail_title") or video["title"], directory / "thumbnail.jpg", ratio)
+    path = branded_thumbnail(details.get("thumbnail_title") or video["title"], directory / "thumbnail.jpg", ratio, title=video["title"])
     # Keep Studio's saved thumbnail in sync so later retries restore the NEW image.
     new_url = upload_thumbnail(client, path, video_id)
-    save_fields(client, video, thumbnail_url=new_url, thumbnail_brand="lenxiq-presenter-v1",
+    save_fields(client, video, thumbnail_url=new_url, thumbnail_brand=BRAND_VERSION,
                 thumbnail_publish_status="pending", thumbnail_publish_attempts=0, thumbnail_retry_at=None,
                 progress_note="Replacing custom YouTube thumbnail")
     if not apply_uploaded_thumbnail(video, client, youtube_id, path):
@@ -857,7 +857,7 @@ def guard_video_snapshot(query, row: dict[str, Any]):
     # Guard operational fields without placing a full production script in the REST URL.
     fields = ("publish_status", "publish_approved_at", "published_at", "publish_heartbeat_at",
               "worker_heartbeat_at", "thumbnail_publish_status", "thumbnail_publish_attempts",
-              "render_version", "video_url", "storage_url", "thumbnail_url", "youtube_url", "discard_requested_at")
+              "render_version", "video_url", "storage_url", "thumbnail_url", "youtube_url", "discard_requested_at", "promotion_status")
     for container in ("scenes", "metadata", "script"):
         value = row.get(container)
         prefix = container
@@ -1056,14 +1056,14 @@ def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
     timeline = checkpoint["timeline"]
     seconds = checkpoint["seconds"]
     ratio = checkpoint["ratio"]
-    branded_thumbnail(checkpoint["headline"], thumbnail_path, ratio)
+    branded_thumbnail(checkpoint["headline"], thumbnail_path, ratio, title=video.get("title") or stored_metadata(video).get("title"))
     verify_thumbnail(thumbnail_path, ratio)
     thumbnail_url = upload_thumbnail(client, thumbnail_path, video_id)
     save_fields(client, video, progress_note="Saving MP4 preview from completed render")
     storage_url, upload_master, preview_resolution = upload_mp4(
         client, final, video_id, timeline, checkpoint_master=checkpoint["master"])
     save_fields(client, video, status="completed", video_url=storage_url, storage_url=storage_url,
-                thumbnail_url=thumbnail_url, thumbnail_brand="lenxiq-presenter-v1", upload_master=upload_master, preview_resolution=preview_resolution,
+                thumbnail_url=thumbnail_url, thumbnail_brand=BRAND_VERSION, upload_master=upload_master, preview_resolution=preview_resolution,
                 actual_duration_seconds=seconds, actual_format=ratio,
                 completed_at=datetime.now(timezone.utc).isoformat(), render_version="studio-v9", scene_timeline=timeline,
                 youtube_chapters=checkpoint["chapters"], narration_voice=checkpoint["voice"],
@@ -1593,6 +1593,7 @@ def publish_saved(video: dict[str, Any], supabase, master: Path | None = None, t
     save_fields(supabase, video, youtube_id=youtube_id,
                 youtube_url="https://www.youtube.com/watch?v=" + youtube_id,
                 publish_status="uploaded", published_at=datetime.now(timezone.utc).isoformat(),
+                promotion_status="awaiting_decision",
                 thumbnail_publish_status="pending", thumbnail_publish_attempts=0, thumbnail_retry_at=None,
                 publish_error=None, youtube_visibility_at_upload=actual_visibility,
                 progress_note="MP4 ready. Scheduled on YouTube." if details.get("publish_at") else "MP4 ready. Uploaded to YouTube.")

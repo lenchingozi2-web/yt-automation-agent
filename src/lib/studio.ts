@@ -10,7 +10,7 @@ export function isBriefingSource(url: string) {
 }
 export type RevisionMode = "audio" | "visual" | "rewrite";
 export type VideoRevision = { parent_id: string; root_id?: string; scene_number: number; mode: RevisionMode; original_media: boolean };
-export type StudioVideo = Draft & { id: string; status: string; video_url?: string; youtube_url?: string; youtube_id?: string; thumbnail_url?: string; preview_expired_at?: string; preview_resolution?: number; has_full_quality_master?: boolean; error_message?: string; progress_note?: string; publish_status?: string; publish_error?: string; publish_approved_at?: string; publish_retry_at?: string; publish_at?: string; youtube_chapters?: { start: number; title: string }[]; youtube_visibility_at_upload?: string; thumbnail_publish_status?: string; actual_duration_seconds?: number; render_version?: string; automation?: string; created_at?: string; render_started_at?: string; completed_at?: string; revision?: VideoRevision; scene_times?: { scene_number: number; start: number }[]; };
+export type StudioVideo = Draft & { id: string; status: string; video_url?: string; youtube_url?: string; youtube_id?: string; thumbnail_url?: string; preview_expired_at?: string; preview_resolution?: number; has_full_quality_master?: boolean; error_message?: string; progress_note?: string; publish_status?: string; promotion_status?: string; publish_error?: string; publish_approved_at?: string; publish_retry_at?: string; publish_at?: string; youtube_chapters?: { start: number; title: string }[]; youtube_visibility_at_upload?: string; thumbnail_publish_status?: string; actual_duration_seconds?: number; render_version?: string; automation?: string; created_at?: string; render_started_at?: string; completed_at?: string; revision?: VideoRevision; scene_times?: { scene_number: number; start: number }[]; };
 export function youtubeStudioUrl(video: StudioVideo) {
   return /^[A-Za-z0-9_-]{11}$/.test(video.youtube_id ?? "") ? `https://studio.youtube.com/video/${video.youtube_id}/edit` : "";
 }
@@ -27,6 +27,15 @@ export function youtubePublishAction(video: StudioVideo): "approve" | "retry" | 
 export function canRetryYouTubeThumbnail(video: StudioVideo) {
   return video.status === "completed" && video.publish_status === "uploaded" && !!video.publish_approved_at &&
     video.thumbnail_publish_status === "failed" && !!video.thumbnail_url && !!youtubeStudioUrl(video);
+}
+
+export function promotionPending(video: StudioVideo) {
+  return video.status === "completed" && video.publish_status === "uploaded" && !!video.youtube_id &&
+    ["awaiting_decision", "in_progress"].includes(video.promotion_status ?? "");
+}
+
+export function promotionAvailable(video: StudioVideo) {
+  return promotionPending(video) && !["pending", "retry"].includes(video.thumbnail_publish_status ?? "");
 }
 
 export function toSafeMessage(input: unknown, fallback = "Action completed."): string {
@@ -166,7 +175,7 @@ export function normalizeVideo(raw: unknown): StudioVideo {
     thumbnail_url: meta.thumbnail_expired_at ? "" : stringOf(meta.thumbnail_url), preview_expired_at: stringOf(meta.preview_expired_at),
     error_message: stringOf(meta.error_message || meta.error),
     progress_note: stringOf(meta.progress_note || meta.progress || meta.note),
-    publish_status: stringOf(meta.publish_status), publish_error: stringOf(meta.publish_error),
+    publish_status: stringOf(meta.publish_status), promotion_status: stringOf(meta.promotion_status), publish_error: stringOf(meta.publish_error),
     publish_approved_at: stringOf(meta.publish_approved_at), publish_retry_at: stringOf(meta.publish_retry_at),
     publish_at: stringOf(meta.publish_at),
     youtube_chapters: Array.isArray(meta.youtube_chapters) ? meta.youtube_chapters.flatMap((entry) => {

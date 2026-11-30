@@ -33,7 +33,8 @@ function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit)
     setData((current) => current && { ...current, videos: current.videos.map((item) => item.id === video.id ? normalizeVideo(video) : item) });
   }, []);
   const active = data?.videos.some((video) => video.status === "pending" || video.status === "rendering" ||
-    video.publish_status === "pending" || video.publish_status === "uploading");
+    video.publish_status === "pending" || video.publish_status === "uploading" ||
+    ["pending", "retry"].includes(video.thumbnail_publish_status ?? "") || ["completed", "skipped"].includes(video.promotion_status ?? ""));
 
   const refresh = useCallback(async (manual = false) => {
     if (pending.current && !manual) return;
@@ -232,6 +233,16 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     });
   }
 
+  async function changePromotion(video: StudioVideo, decision: "start" | "finish" | "skip") {
+    return action(video.id, async () => {
+      const result = await post<RenderResult>("/api/promotion", { id: video.id, action: decision });
+      if (result.video) updateVideo(result.video);
+      setFeedback({ kind: "success", message: result.message, detail: result.note });
+      void refresh(true);
+      if (decision !== "start") void refreshStorage();
+    });
+  }
+
   async function deleteVideo(video: StudioVideo) {
     return action(video.id, async () => {
       const result = await request<{ message: string; deletedId: string; objectsDeleted: number; bytesReclaimed: number }>(
@@ -276,7 +287,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         <ProductionQueue
           videos={data?.videos ?? []} loading={!data && !error}
           error={error} refreshing={refreshing} refresh={() => void refresh(true)}
-          busy={busy} retry={retry} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); edit(next); }} reuse={(video) => { setTopic(""); edit(normalizeDraft(video)); }}
+          busy={busy} retry={retry} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} changePromotion={changePromotion} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); edit(next); }} reuse={(video) => { setTopic(""); edit(normalizeDraft(video)); }}
         />
       </main>
       <footer className="studio-footer"><span>LenxiQ Studio</span><PolicyLinks /></footer>

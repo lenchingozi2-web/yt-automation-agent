@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import './studio-depth.test.ts';
 import './studio-depth-draft.test.ts';
 import assert from 'node:assert/strict';
-import { canRetryYouTubeThumbnail, durationFromBrief, normalizeVideo, normalizeDraft, youtubePublishAction, youtubeStudioUrl } from '../src/lib/studio.ts';
+import { promotionAvailable, promotionPending, canRetryYouTubeThumbnail, durationFromBrief, normalizeVideo, normalizeDraft, youtubePublishAction, youtubeStudioUrl } from '../src/lib/studio.ts';
 import { VIDEO_DURATION_OPTIONS, validVideoDuration, STUDIO_STORAGE_BUDGET_BYTES } from '../src/lib/studio-limits.ts';
-import { selectPackaging } from '../src/lib/studio-packaging.ts';
+import { alignedThumbnail, selectPackaging } from '../src/lib/studio-packaging.ts';
 import { freshBriefing, lagosDay, scheduledResearch } from '../src/lib/studio-schedule.ts';
 
 test('Studio storage budget leaves room below the free storage allowance', () => {
@@ -20,14 +20,20 @@ test('briefing durations include 20 and 30 minutes and require an explicit valid
   assert.equal(normalizeDraft({ duration_seconds: 1800, scenes: [{ narration: "Full length video." }] }).duration_seconds, 1800);
 });
 
-test('packaging rejects hype, duplicate headlines and recent angles', () => {
+test('packaging rewards complete topic-aligned thumbnail messages and rejects recent angles', () => {
   const candidates = [
     {title: "Exploring the future of AI learning", thumbnail_title: "AI Learning"},
-    {title: "Why AI Tutors Can Change How Students Learn at Home", thumbnail_title: "AI Tutors"},
+    {title: "Why AI Tutors Can Change How Students Learn at Home", thumbnail_title: "AI Tutors Change How Students Learn"},
     {title: "Why AI Tutors Can Miss What Students Actually Learn", thumbnail_title: "The Feedback Gap"},
   ];
-  assert.equal(selectPackaging(candidates, "AI tutors and students learning", [])?.thumbnail_title, "The Feedback Gap");
+  assert.equal(selectPackaging(candidates, "AI tutors and students learning", [])?.thumbnail_title, "AI Tutors Change How Students Learn");
   assert.equal(selectPackaging([candidates[2]], "AI tutors", [candidates[2].title]), undefined);
+  const dental = "How AI-Assisted Radiographs Are Improving Dental Caries Detection Accuracy";
+  const brain = "How Your Unique Brain Map Predicts Abstract Reasoning";
+  assert.equal(alignedThumbnail(dental, "Automated Tooth Scan"), dental);
+  assert.equal(alignedThumbnail(brain, "Your Neural Fingerprint"), brain);
+  assert.equal(alignedThumbnail(brain, "How Brain Maps Predict Abstract Reasoning"), "How Brain Maps Predict Abstract Reasoning");
+  assert.equal(alignedThumbnail(dental, "The New AI Revolution Today"), dental);
 });
 
 test('daily research uses Lagos date, verifies every topic, and skips fresh briefings', async () => {
@@ -569,4 +575,20 @@ test("queue fingerprints detect changes, deletions and daily quota rollover with
   assert.notEqual(await queueFingerprint(rows, 2, "2026-11-27"), original);
   assert.equal(await queueFingerprint(rows, 3, day), null);
   assert.equal(await queueFingerprint([{ id: "legacy", updated_at: null }], 1, day), null);
+});
+
+test('promotion survives media release and normalized queue refresh, but requires a confirmed upload', () => {
+  const row = normalizeVideo({ id: "fixture", status: "completed", title: "Topic", scenes: [
+    { narration: "Script stays available.", _studio: { publish_status: "uploaded", youtube_id: "abcdefghijk",
+      promotion_status: "awaiting_decision", thumbnail_publish_status: "uploaded", preview_expired_at: "2026-11-30T12:00:00Z",
+      video_url: "", thumbnail_url: "" } },
+  ] });
+  assert.equal(promotionAvailable(row), true);
+  assert.equal(promotionAvailable(normalizeVideo(row)), true);
+  assert.equal(promotionAvailable({ ...row, thumbnail_publish_status: "retry" }), false);
+  assert.equal(promotionPending({ ...row, thumbnail_publish_status: "retry" }), true);
+  assert.equal(promotionPending({ ...row, promotion_status: "in_progress" }), true);
+  assert.equal(promotionPending({ ...row, promotion_status: "completed" }), false);
+  assert.equal(promotionPending({ ...row, promotion_status: "skipped" }), false);
+  assert.equal(promotionPending({ ...row, publish_status: "uploading" }), false);
 });

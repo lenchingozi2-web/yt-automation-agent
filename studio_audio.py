@@ -20,7 +20,7 @@ VOICE = os.getenv("EDGE_TTS_VOICE", "en-US-AndrewMultilingualNeural")
 BACKUP_VOICE = os.getenv("EDGE_TTS_BACKUP_VOICE", "en-US-AndrewNeural")
 RATE = os.getenv("EDGE_TTS_RATE", "+0%")
 PITCH = os.getenv("EDGE_TTS_PITCH", "+0Hz")
-AUDIO_VERSION = "natural-phrases-v7"
+AUDIO_VERSION = "natural-phrases-v8-visemes"
 MIN_NARRATION_WPM = 140
 
 
@@ -292,6 +292,9 @@ def make_audio(scene: dict, directory: Path, voice: str = VOICE, *, rate: str = 
                     print(f"[narration] scene {number} recovered with the same voice in short phrases.", flush=True)
             write_srt(phrase_cues(boundaries, seconds, scene.get("format") == "9:16"), srt)
             decoded.replace(audio)
+            phonemes = decoded.with_suffix(".visemes.json")
+            if phonemes.exists():
+                phonemes.replace(audio.with_suffix(".visemes.json"))
             temporary.unlink(missing_ok=True)
             manifest.write_text(json.dumps({"fingerprint": fingerprint, "engine": engine, "voice": voice,
                                              "rate": rate, "pitch": pitch, "seconds": seconds}))
@@ -299,6 +302,7 @@ def make_audio(scene: dict, directory: Path, voice: str = VOICE, *, rate: str = 
         except Exception as error:
             temporary.unlink(missing_ok=True)
             decoded.unlink(missing_ok=True)
+            decoded.with_suffix(".visemes.json").unlink(missing_ok=True)
             reason = str(error) if isinstance(error, (ValueError, SpeechProviderError)) else type(error).__name__
             print(f"[narration] scene {number}, attempt {attempt + 1}/{attempts}: {reason}", flush=True)
             if engine == "edge" and type(error).__name__ == "NoAudioReceived" and attempt >= 1:

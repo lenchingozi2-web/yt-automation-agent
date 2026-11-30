@@ -37,7 +37,7 @@ export async function GET(request: Request) {
     }
     return NextResponse.json({ ok: true, buckets, budget_bytes: STUDIO_STORAGE_BUDGET_BYTES, retention: {
       published_preview_hours: 0, published_thumbnail_days: 0, unpublished: "Retained until uploaded or manually removed.",
-      metadata: "Only a small upload-history record is retained.", cleanup: "Immediately after a confirmed YouTube upload and thumbnail; nightly fallback at midnight WAT.",
+      metadata: "Only text needed for optional promotion is kept until you finish or skip; then only upload history remains.", cleanup: "MP4 and master are removed after the upload; the thumbnail after confirmation. Promotion records are removed once resolved; nightly fallback at midnight WAT.",
     }, immediate_dispatch_available: studioDispatchAvailable() },
       { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

@@ -7,6 +7,7 @@ the cached assets; the normal synthesis path makes no model API requests.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
@@ -190,6 +191,7 @@ def generate(text: str, wav: Path, voice: str = DEFAULT_VOICE,
     model = _model(str(directory))
     spoken = []
     all_timings = []
+    phonemes = []
     sample_rate = 0
     elapsed = 0.0
     for index, fragment in enumerate(_fragments(text)):
@@ -212,6 +214,15 @@ def generate(text: str, wav: Path, voice: str = DEFAULT_VOICE,
             spoken.append(silence)
             elapsed += len(silence) / sample_rate
         fragment_seconds = len(audio) / sample_rate
+        timings = list(timings or [])
+        # Capture the model's actual phoneme clock before the fragment offset is lost.
+        for mark in timings or []:
+            try:
+                a, b, p = float(mark.start), float(mark.end), str(mark.phoneme)
+                if p.strip() and 0 <= a < b <= fragment_seconds + .1:
+                    phonemes.append((elapsed + a, elapsed + min(b, fragment_seconds), p))
+            except (AttributeError, TypeError, ValueError):
+                continue
         # Per-fragment timing avoids mapping multi-fragment phonemes to a
         # single gigantic word span.
         for a, b, word in _boundaries(fragment.split(), fragment_seconds, timings):
@@ -249,6 +260,7 @@ def generate(text: str, wav: Path, voice: str = DEFAULT_VOICE,
             output.setframerate(sample_rate)
             output.writeframes((joined * 32767).astype("<i2").tobytes())
         temporary.replace(wav)
+        wav.with_suffix(".visemes.json").write_text(json.dumps(phonemes, ensure_ascii=False))
     finally:
         temporary.unlink(missing_ok=True)
     return all_timings, len(joined) / sample_rate
@@ -266,6 +278,18 @@ def smoke() -> None:
         assert " ".join(word for _, _, word in marks) == phrase
         assert seconds > 3
         print(f"[kokoro] PASS: {seconds:.1f}s of non-silent narration in {time.monotonic()-start:.1f}s", flush=True)
+        from studio_brand import presenter_clip, presenter_poses, read_phonemes
+        phonemes = read_phonemes(path)
+        assert len(phonemes) > 8, "Real Kokoro phoneme timing data was not preserved"
+        frame_count = min(90, int(seconds * 30))
+        poses = presenter_poses(path, 0, frame_count, phonemes)
+        assert len(poses) == frame_count and len(set(poses)) > 3
+        clip = Path(directory) / "presenter.mp4"
+        presenter_clip(clip, path, 0, frame_count, False, phonemes=phonemes)
+        from studio_audio import probe
+        track = next(s for s in probe(clip)["streams"] if s["codec_type"] == "video")
+        assert int(track["nb_frames"]) == frame_count
+        print(f"[presenter] PASS: generated {frame_count} exact 30fps frames using {len(phonemes)} real timed phonemes", flush=True)
         # A real multi-fragment scene, using exactly the same voice across
         # fragments; source words must survive unchanged.
         longer = ("We build a video studio by separating the research from the script, "
