@@ -5,7 +5,7 @@ import subprocess
 import wave
 from array import array
 from PIL import Image
-from studio_brand import aligned_headline, branded_thumbnail, presenter_clip, presenter_poses, read_phonemes
+from studio_brand import aligned_headline, branded_thumbnail, presenter_clip, presenter_poses, read_phonemes, _presenter_frame, _presenter_faces, _blink, _studio_face
 from studio_thumbnail_art import make_prader_willi_thumbnail
 
 class ThumbnailArtworkTests(unittest.TestCase):
@@ -63,14 +63,28 @@ class ThumbnailArtworkTests(unittest.TestCase):
             presenter_clip(clip, pcm, start_frame=30, frames=30, portrait=False)
             # Compare centre-mouth pixels early and late in this one-second cut.
             decoded = subprocess.check_output([
-                "ffmpeg", "-v", "error", "-i", str(clip), "-vf", "crop=32:16:372:188",
+                "ffmpeg", "-v", "error", "-i", str(clip), "-vf", "crop=54:30:356:210",
                 "-pix_fmt", "gray", "-threads", "1", "-f", "rawvideo", "-",
             ])
-            stride = 32 * 16
+            stride = 54 * 30
             self.assertEqual(len(decoded), 30 * stride)
             speaking = decoded[5 * stride:6 * stride]
             silent = decoded[25 * stride:26 * stride]
             self.assertGreater(sum(abs(a - b) for a, b in zip(speaking, silent)), 1000)
+
+    def test_photographic_mouth_teeth_blinks_and_local_head_motion(self):
+        face=_studio_face()
+        closed=_presenter_faces()[("open",0)]
+        opened=_presenter_faces()[("open",24)]
+        def tooth_count(im):
+            return sum(1 for r,g,b in im.crop((361,325,441,350)).getdata()
+                       if r>160 and g>130 and b>105 and r-b<95)
+        self.assertGreater(tooth_count(opened),tooth_count(closed)+40)
+        blink=_blink(face,1)
+        self.assertNotEqual(blink.crop((305,210,366,244)).tobytes(),face.crop((305,210,366,244)).tobytes())
+        a,b=(_presenter_frame(("open",10),i,False) for i in (3,59))
+        self.assertNotEqual(a.crop((270,30,500,305)).tobytes(),b.crop((270,30,500,305)).tobytes())
+        self.assertEqual(a.crop((0,0,40,50)).tobytes(),b.crop((0,0,40,50)).tobytes())
 
     def test_prader_willi_thumbnail_is_supported_jpeg(self):
         with TemporaryDirectory() as directory:

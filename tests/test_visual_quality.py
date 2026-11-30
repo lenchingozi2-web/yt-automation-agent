@@ -11,8 +11,9 @@ import httpx
 from PIL import Image
 from studio_media import footage_relevance, prepare_stock_image
 from studio_retry import TemporaryRenderError
-from worker import (fetch_pixabay, validate_visual_coverage, add_presenter_intro,
-                    ensure_presenter_presence, presenter_intro_frames, verify_render_geometry)
+from worker import (fetch_pixabay, validate_visual_coverage, presenter_visual_quality, render_scene, verify_render_geometry)
+from studio_subscription import presenter_shot_plan
+from studio_audio import write_srt
 from research_fetcher import Source, appropriate_beat
 
 
@@ -64,59 +65,65 @@ class VisualQualityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Visual quality check"):
                 validate_visual_coverage(windows)
 
-    def test_complete_stock_coverage_gets_one_short_inset(self):
-        clips = [Path("first.mp4"), Path("second.mp4")]
-        timeline = [{}, {}]
-        audio_plan = [(Path("first.wav"), None, 25), (Path("second.wav"), None, 35)]
-        with patch("worker.add_presenter_intro") as intro:
-            quality = ensure_presenter_presence(clips, timeline, [(25, True), (35, True)], audio_plan, [25, 35])
-        intro.assert_called_once_with(clips[0], Path("first.wav"), Path("first.wav"), 1.0, 120, None)
-        self.assertEqual(quality["stock_fraction"], 1)
-        self.assertEqual(quality["fallback_seconds"], 0)
-        self.assertEqual(quality["presenter_intro_seconds"], 4)
-        self.assertEqual(quality["presenter_seconds"], 4)
-        self.assertEqual(timeline, [{"presenter_intro_seconds": 4}, {}])
-        self.assertEqual(presenter_intro_frames(60, 1), 30)
-        self.assertEqual(presenter_intro_frames(30, 10), 72)
+    def test_presenter_only_at_real_cta_even_with_complete_stock(self):
+        narration = "Here is the evidence. If this helped, like this video and subscribe to LenxiQ. Now the conclusion."
+        cues=[(0,2,"Here is the evidence."),(2,4,"If this helped, like this video"),(4,6,"and subscribe to LenxiQ."),(6,8,"Now the conclusion.")]
+        windows = presenter_shot_plan(cues,8,5,narration)
+        self.assertEqual([(frames,presenter) for frames,_,presenter in windows],[(60,False),(120,True),(60,False)])
+        self.assertEqual(sum(frames for frames,_,_ in windows),240)
+        quality=presenter_visual_quality([(25,True),(4,False),(31,True)],4)
+        self.assertEqual(quality["stock_fraction"],round(56/60,4))
+        self.assertEqual(quality["fallback_seconds"],0)
+        self.assertEqual(quality["subscription_presenter_seconds"],4)
+        self.assertEqual(quality["presenter_seconds"],4)
+        self.assertNotIn("presenter_intro_seconds",quality)
 
-    def test_real_fallback_needs_no_extra_presenter(self):
-        with patch("worker.add_presenter_intro") as intro:
-            quality = ensure_presenter_presence([Path("clip.mp4")], [{}], [(55, True), (5, False)], [], [60])
-        intro.assert_not_called()
-        self.assertEqual(quality["presenter_seconds"], 5)
-        self.assertEqual(quality["presenter_intro_seconds"], 0)
+    def test_cta_counts_against_total_presenter_time_cap(self):
+        quality=presenter_visual_quality([(40,True),(5,False),(10,True),(5,False)],5)
+        self.assertEqual(quality["fallback_seconds"],5)
+        self.assertEqual(quality["presenter_seconds"],10)
+        with self.assertRaisesRegex(ValueError,"required spoken subscription"):
+            presenter_visual_quality([(60,True)],0)
+        with self.assertRaisesRegex(ValueError,"Visual quality check"):
+            presenter_visual_quality([(40,True),(15,False),(5,False)],5)
 
-    def test_inset_is_visible_only_during_intro_and_retains_audio(self):
+    def test_actual_full_screen_cut_and_stock_before_and_after(self):
         def ffmpeg(*args):
-            return subprocess.check_output(["ffmpeg", "-v", "error", "-y", *args], stderr=subprocess.PIPE)
-        def image_at(path, time):
-            return Image.open(BytesIO(ffmpeg("-ss", str(time), "-i", str(path),
-                "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-threads", "1", "-")))
-        def audio_hash(path):
-            return ffmpeg("-i", str(path), "-map", "0:a:0", "-c:a", "copy", "-f", "hash", "-")
+            return subprocess.check_output(["ffmpeg","-v","error","-y",*args],stderr=subprocess.PIPE)
+        def image_at(path,time):
+            return Image.open(BytesIO(ffmpeg("-ss",str(time),"-i",str(path),"-frames:v","1",
+                "-f","image2pipe","-vcodec","png","-threads","1","-"))).convert("RGB")
         with TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            pcm = directory / "narration.wav"
-            ffmpeg("-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=4", "-ac", "1", str(pcm))
-            for width, height in [(640, 360), (360, 640)]:
-                with self.subTest(dimensions=(width, height)):
-                    clip = directory / f"stock-{width}.mp4"
-                    ffmpeg("-f", "lavfi", "-i", f"color=c=blue:s={width}x{height}:r=30:d=4",
-                           "-i", str(pcm), "-c:v", "libx264", "-threads", "1", "-bf", "0", "-pix_fmt", "yuv420p",
-                           "-c:a", "aac", "-b:a", "160k", "-t", "4", str(clip))
-                    before = audio_hash(clip)
-                    add_presenter_intro(clip, pcm, pcm, 1, 60)
-                    self.assertEqual(verify_render_geometry(clip, (width, height), 4)[1], 4)
-                    self.assertEqual(audio_hash(clip), before)
-                    # The face must be visible in the inset, not merely recorded in metadata.
-                    intro = image_at(clip, .7).convert("RGB")
-                    after = image_at(clip, 3).convert("RGB")
-                    side = round(min(width*.29, height*.42)/2)*2
-                    margin = max(8, round(min(width,height)*.025/2)*2)
-                    area = intro.crop((width-margin-side, margin, width-margin, margin+side))
-                    self.assertGreater(sum(1 for r,g,b in area.getdata() if r > 35 or g > 35), side*side*.25)
-                    self.assertGreater(intro.getpixel((10,height-10))[2], 200)
-                    self.assertGreater(after.getpixel((width-margin-side//2, margin+side//2))[2], 200)
+            directory=Path(tmp)
+            pcm=directory/"narration.wav"
+            ffmpeg("-f","lavfi","-i","sine=frequency=220:sample_rate=48000:duration=4","-ac","1",str(pcm))
+            text="Before. Like this video and subscribe to LenxiQ. After."
+            cues=[(0,1,"Before."),(1,3,"Like this video and subscribe to LenxiQ."),(3,4,"After.")]
+            srt=directory/"caption.srt"; write_srt(cues,srt)
+            for number,(width,height) in enumerate([(640,360),(360,640)],1):
+                with self.subTest(dimensions=(width,height)):
+                    before=directory/f"stock-before-{width}.mp4"
+                    after=directory/f"stock-after-{width}.mp4"
+                    for path,color in [(before,"blue"),(after,"red")]:
+                        ffmpeg("-f","lavfi","-i",f"color=c={color}:s={width}x{height}:r=30:d=1",
+                               "-c:v","libx264","-threads","1","-bf","0","-pix_fmt","yuv420p",str(path))
+                    avatar=directory/f"presenter_{number}.mp4"
+                    plan=presenter_shot_plan(cues,4,5,text)
+                    self.assertEqual([(frames,host) for frames,_,host in plan],[(30,False),(60,True),(30,False)])
+                    clip=render_scene({"scene_number":number,"format":"9:16" if height>width else "16:9"},
+                        [before,avatar,after],pcm,srt,directory,duration=4,size=(width,height),
+                        shot_frames=[frames for frames,_,_ in plan])
+                    self.assertEqual(verify_render_geometry(clip,(width,height),4)[1],4)
+                    first,host,last=(image_at(clip,t) for t in (.35,1.6,3.6))
+                    self.assertGreater(first.getpixel((10,10))[2],200)
+                    self.assertGreater(last.getpixel((10,10))[0],200)
+                    # Both left and right sides change: not a picture-in-picture.
+                    for x,y in [(10,10),(width-11,10),(10,height//2),(width-11,height//2)]:
+                        r,g,b=host.getpixel((x,y))
+                        self.assertFalse(b>200 and r<25 and g<25)
+                        self.assertFalse(r>200 and g<25 and b<25)
+                    self.assertGreater(host.getpixel((width//2,height//3))[0],host.getpixel((width//2,height//3))[2])
+                    self.assertTrue(clip.with_suffix(".wav").exists())
 
     def test_rate_limit_is_retryable_instead_of_becoming_text_cards(self):
         async def perform():

@@ -102,8 +102,8 @@ def retime_srt(source: Path, target: Path, tempo: float, duration: float) -> Pat
     return target
 
 
-def spoken_shots(source: Path, seconds: float, maximum: float, narration: str) -> list[tuple[int, str]]:
-    """Divide the final timeline into frame-exact windows and read their timed captions."""
+def timed_caption_cues(source: Path) -> list[tuple[float, float, str]]:
+    """Read the final narration’s retimed caption boundaries."""
     def timestamp(value: str) -> float:
         hours, minutes, seconds, millis = map(int, re.split(r"[:,]", value))
         return hours * 3600 + minutes * 60 + seconds + millis / 1000
@@ -115,6 +115,12 @@ def spoken_shots(source: Path, seconds: float, maximum: float, narration: str) -
             continue
         start, end = map(timestamp, lines[1].split(" --> "))
         cues.append((start, end, " ".join(lines[2:])))
+    return cues
+
+
+def spoken_shots(source: Path, seconds: float, maximum: float, narration: str) -> list[tuple[int, str]]:
+    """Divide the final timeline into frame-exact stock windows."""
+    cues = timed_caption_cues(source)
     frames = max(1, round(seconds * 30))
     count = max(1, (frames + round(maximum * 30) - 1) // round(maximum * 30))
     windows = []

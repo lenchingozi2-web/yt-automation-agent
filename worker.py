@@ -30,13 +30,13 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 from supabase import create_client
 from studio_media import contextual_searches, footage_intent, footage_relevance, prepare_stock_image, verify_thumbnail, visual_words
-from studio_brand import BRAND_VERSION, branded_thumbnail, presenter_clip, read_phonemes
+from studio_brand import BRAND_VERSION, PRESENTER_VERSION, branded_thumbnail, presenter_clip, read_phonemes
 from studio_audio import (BACKUP_VOICE, MIN_NARRATION_WPM, PITCH, RATE, VOICE, NarrationUnavailable,
-                          make_audio, narration_gain, probe, retime_srt, scale_captions, spoken_shots, validate_audio)
+                          make_audio, narration_gain, probe, retime_srt, scale_captions, timed_caption_cues, validate_audio)
 from studio_maintenance import metadata as stored_metadata, preview_filename
 from studio_master import OBJECT_LIMIT, bucket_exists, check_media_budget, download_upload_master, preflight_long_video_storage, remove_upload_master, save_upload_master
 from studio_publish import credential_version, has_approval, parse_timestamp, publication_due, thumbnail_due
-from studio_subscription import subscription_scenes
+from studio_subscription import subscription_scenes, presenter_shot_plan
 from studio_revision import prepare_revision, extract_audio, footage_history, read_footage_ledger, save_footage_ledger, picture_track, stitch_revision
 from studio_pipeline import scene_pipeline, render_parallelism
 from studio_render_recovery import preserve_recovery, recovery_exists, restore_recovery, remove_recovery, recovery_dir
@@ -501,66 +501,16 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     return output
 
 
-def presenter_intro_frames(total_seconds: float, scene_seconds: float) -> int:
-    # A brief branded inset is visible even when stock supplies every shot.
-    # No change to narration, matched footage, or the fallback-duration cap.
-    return max(1, round(min(4.0, total_seconds * .08, scene_seconds) * 30))
-
-
-def add_presenter_intro(clip: Path, pcm: Path, original_audio: Path, tempo: float,
-                        frames: int, bitrate=None) -> None:
-    """Overlay a sample-clock synchronized host on one existing scene only."""
-    track = picture_track(clip)
-    width, height = int(track["width"]), int(track["height"])
-    total_frames = int(track["nb_frames"])
-    frames = min(total_frames, frames)
-    if frames < 1:
-        raise ValueError("Presenter introduction has no frames.")
-    # Use the square crop of the landscape presenter: the entire face remains
-    # visible on portrait and landscape videos. Keep the inset above captions.
-    side = round(min(width * .29, height * .42) / 2) * 2
-    margin = max(8, round(min(width, height) * .025 / 2) * 2)
-    host = clip.with_name(clip.stem + "_host_intro.mp4")
-    output = clip.with_name(clip.stem + "_with_host.mp4")
-    try:
-        presenter_clip(host, pcm, 0, frames, False, phonemes=read_phonemes(original_audio, tempo))
-        graph = (f"[1:v]crop=ih:ih:(iw-ih)/2:0,scale={side}:{side}:flags=lanczos,setsar=1[host];"
-                 f"[0:v][host]overlay=x=W-w-{margin}:y={margin}:eof_action=pass:repeatlast=0:"
-                 f"enable='lt(t,{frames/30:.6f})',format=yuv420p[v]")
-        bitrate_args = ["-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate*2}k"] if bitrate else []
-        run(["ffmpeg", "-y", "-v", "error", "-xerror", "-i", str(clip), "-i", str(host),
-             "-filter_complex_threads", "1", "-filter_complex", graph,
-             "-map", "[v]", "-map", "0:a:0", "-frames:v", str(total_frames), "-r", "30",
-             "-fps_mode", "cfr", *video_encoder(), *bitrate_args, "-c:a", "copy", str(output)],
-            timeout=max(180, round(total_frames/30*15)))
-        verify_render_geometry(output, (width, height), total_frames/30)
-        validate_audio(output, expected=total_frames/30)
-        output.replace(clip)
-    finally:
-        host.unlink(missing_ok=True)
-        output.unlink(missing_ok=True)
-
-
-def ensure_presenter_presence(rendered, timeline, visual_windows, audio_plan, durations, bitrate=None):
-    """Reserve natural full-screen fallback for missing stock. With complete
-    coverage, use ONE short inset instead, without discarding matching footage.
-    """
-    quality = validate_visual_coverage(visual_windows)
-    quality["presenter_intro_seconds"] = 0.0
-    if quality["fallback_seconds"] == 0 and rendered:
-        total = sum(durations)
-        # Prefer the opening scene; if it is too short, use the earliest scene
-        # able to show the host clearly for the brief introduction.
-        index = next((i for i, seconds in enumerate(durations) if seconds >= min(3, total*.08)), 0)
-        frames = presenter_intro_frames(total, durations[index])
-        audio, _, natural = audio_plan[index]
-        clip = rendered[index]
-        add_presenter_intro(clip, clip.with_suffix(".wav"), audio, natural/durations[index], frames, bitrate)
-        seconds = round(frames/30, 3)
-        timeline[index]["presenter_intro_seconds"] = seconds
-        quality["presenter_intro_seconds"] = seconds
-        print(f"[presenter] Added one {seconds:.2f}s synchronized inset; all matched footage retained.", flush=True)
-    quality["presenter_seconds"] = round(quality["fallback_seconds"] + quality["presenter_intro_seconds"], 3)
+def presenter_visual_quality(windows, cta_seconds):
+    """Only full-frame cuts: count CTA and fallback against one presenter cap."""
+    quality = validate_visual_coverage(windows)
+    presenter_seconds = quality["fallback_seconds"]
+    if cta_seconds <= 0 or presenter_seconds <= 0:
+        raise ValueError("The required spoken subscription presenter shot was not rendered.")
+    quality["presenter_seconds"] = round(presenter_seconds, 3)
+    quality["presenter_version"] = PRESENTER_VERSION
+    quality["subscription_presenter_seconds"] = round(cta_seconds, 3)
+    quality["fallback_seconds"] = round(max(0.0, presenter_seconds-cta_seconds), 2)
     return quality
 
 
@@ -1249,7 +1199,7 @@ def process(video: dict[str, Any], supabase) -> None:
     directory = ROOT / video_id
     directory.mkdir(parents=True, exist_ok=True)
     prepare_briefing_script(video, supabase)
-    with_subscription = subscription_scenes(video)
+    with_subscription = None if recovery_exists(video_id) else subscription_scenes(video)
     if with_subscription is not None:
         save_fields(supabase, video, guard_snapshot=True, scenes=with_subscription)
     scenes, ratio, details = video_details(video)
@@ -1357,6 +1307,7 @@ def process(video: dict[str, Any], supabase) -> None:
     voices = []
     replacement_timeline = []
     visual_windows = []
+    cta_seen = False
     def collect_scene(clip, metadata):
         # Only the coordinator updates the ordered timeline and removes input files.
         for footage in metadata["raw"]:
@@ -1372,6 +1323,7 @@ def process(video: dict[str, Any], supabase) -> None:
             "footage": metadata["clip_ids"], "presenter_shots": metadata["presenter_shots"],
             "fallback_seconds": metadata["fallback_seconds"],
             "longest_fallback_seconds": metadata["longest_fallback_seconds"],
+            "subscription_presenter_seconds": metadata["subscription_presenter_seconds"],
         })
         visual_windows.extend(metadata["visual_windows"])
 
@@ -1407,11 +1359,23 @@ def process(video: dict[str, Any], supabase) -> None:
             tempo = natural / seconds if not keep_audio else 1
             if not keep_audio and abs(natural - seconds) > 1 / 30:
                 srt = retime_srt(srt, srt.with_suffix(".timed.srt"), tempo, seconds)
-            windows = spoken_shots(srt, seconds, SHOT_SECONDS, scene["narration"])
+            # The subscription invitation is a dedicated cut, never an inset.
+            # Targeted explicit footage edits still respect the owner’s request.
+            windows = presenter_shot_plan(timed_caption_cues(srt), seconds, SHOT_SECONDS, scene["narration"],
+                                         allow_cta=not cta_seen and not (parent and scene.get("footage_override")))
+            cta_seen = cta_seen or any(presenter for _, _, presenter in windows)
             raw, clip_ids, lengths = [], [], []
-            fallback_seconds = fallback_run = longest_fallback = 0.0
+            fallback_seconds = fallback_run = longest_fallback = cta_seconds = 0.0
             scene_windows = []
-            for shot, (frames, spoken) in enumerate(windows):
+            for shot, (frames, spoken, is_cta) in enumerate(windows):
+                if is_cta:
+                    source = directory / f"presenter_{number:02d}_{shot:02d}.mp4"
+                    raw.append(source)
+                    lengths.append(frames)
+                    cta_seconds += frames / 30
+                    fallback_run = 0.0
+                    scene_windows.append((frames / 30, False))
+                    continue
                 try:
                     match = fetch_broll({**scene, "spoken": spoken, "picture_size": size or video_size(scene), "video_title": details.get("title", "")}, directory, used_footage, recent_footage, catalog, shot, session=stock)
                 except TemporaryRenderError:
@@ -1435,6 +1399,7 @@ def process(video: dict[str, Any], supabase) -> None:
             metadata = {"raw": raw, "logical": logical, "seconds": seconds, "srt": srt,
                         "clip_ids": clip_ids, "presenter_shots": len(windows) - len(clip_ids),
                         "fallback_seconds": fallback_seconds, "longest_fallback_seconds": longest_fallback,
+                        "subscription_presenter_seconds": cta_seconds,
                         "visual_windows": scene_windows}
             pipeline.submit(render_scene, metadata, scene, raw, audio, srt, directory, duration=seconds,
                             normalized_audio=keep_audio, size=size, bitrate=bitrate, tempo=tempo, shot_frames=lengths)
@@ -1442,7 +1407,7 @@ def process(video: dict[str, Any], supabase) -> None:
             collect_scene(result, metadata)
     print(f"[timing] footage and scene encoding: {time.monotonic()-phase_started:.1f}s", flush=True)
     if not parent:
-        quality = ensure_presenter_presence(rendered, replacement_timeline, visual_windows, audio_plan, durations, bitrate)
+        quality = presenter_visual_quality(visual_windows, sum(entry["subscription_presenter_seconds"] for entry in replacement_timeline))
         save_fields(supabase, video, visual_quality=quality)
     phase_started = time.monotonic()
     save_fields(supabase, video, progress_note="Joining scenes")

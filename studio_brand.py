@@ -75,47 +75,141 @@ def branded_thumbnail(headline, output, ratio, *, title=None):
     return output
 
 
+# The new 800px photographic studio asset is separate from the thumbnail art.
+# Measured anatomical landmarks of this particular avatar. Never stretch a
+# stock photograph into a passport inset or add an independent audio track.
+PRESENTER_VERSION = "studio-host-v3"
+
+
+@lru_cache(maxsize=1)
+def _studio_face():
+    with Image.open(ASSETS / "presenter_studio.webp") as source:
+        return source.convert("RGB").resize((800, 800), Image.Resampling.LANCZOS)
+
+
+def _scale_strip(image, x, start, end, destination, height, result, target_x=None):
+    """Resample a photographic feature (lip/eyelid), preserving its texture."""
+    if height <= 0 or end <= start:
+        return
+    crop = image.crop((x, start, x+1, end)).resize((1, height), Image.Resampling.BICUBIC)
+    result.paste(crop, (x if target_x is None else target_x, destination))
+
+
 def _speaking_face(face, opening, shape="open"):
-    # Coordinates trace the closed lip seam in the bundled 700px portrait.
+    # The source genuinely shows teeth. Preserve the photographed tooth row,
+    # rather than drawing a white rectangle or a dark line over a closed mouth.
     result = face.copy()
-    for x in range(301, 403):
-        t = (x - 301) / 101
-        seam = round(315 - 3*t - 2*math.sin(3*math.pi*t))
-        # Distinct rounded, spread and teeth-contact shapes, not merely volume.
-        curvature = {"round": 2.1, "wide": .48, "teeth": .7}.get(shape, .85)
-        gap = round(opening * math.sin(math.pi*t)**curvature)
-        if gap < 1:
+    center, half = 400, 58
+    spread = {"round": .78, "wide": 1.06, "teeth": 1.0, "open": .96}.get(shape, 1)
+    if opening == 0:
+        spread = 1
+    for x in range(320, 480):
+        delta = x-center
+        influence = max(0, 1-abs(delta)/80)
+        sx = round(x + (delta/spread-delta)*min(1, influence*3))
+        if abs(sx-center) >= half:
             continue
-        upper = seam - gap // 3
-        lower = upper + gap
-        for start, end, dest, stop in [(seam-19, seam, seam-19, upper), (seam, seam+30, lower, seam+30)]:
-            strip = face.crop((x, start, x+1, end)).resize((1, stop-dest), Image.Resampling.BICUBIC)
-            result.paste(strip, (x, dest))
-        draw = ImageDraw.Draw(result)
-        draw.line((x, upper, x, lower-1), fill=(53, 23, 25))
-        if shape == "teeth" and gap >= 3:
-            draw.line((x, upper, x, upper + min(2, gap-1)), fill=(207, 187, 173))
+        t = (sx-center+half)/(2*half)
+        profile = math.sin(math.pi*t)
+        # Lip aperture traces the ascending photographic seam in the original.
+        top = round(331-4*t+2.2*profile)
+        source_gap = max(1, round(12.0*profile**.72))
+        bottom = top+source_gap
+        curvature = {"round": 1.55, "wide": .48, "teeth": .65}.get(shape, .85)
+        wanted = round(opening * profile**curvature)
+        upper = top-round(max(0,wanted-source_gap)*.18)
+        lower = upper+wanted
+        y0, y1 = 301, 410
+        _scale_strip(face, sx, y0, top, y0, upper-y0, result, x)
+        if wanted:
+            # Actual visible teeth retain their individual texture and shape.
+            exposed = min(wanted, max(1, round(source_gap*(.72 if shape=="round" else .94))))
+            _scale_strip(face, sx, top, bottom, upper, exposed, result, x)
+            if wanted > exposed:
+                # Natural shaded oral cavity below the photographed upper teeth.
+                for y in range(upper+exposed, lower):
+                    q = (y-upper-exposed)/max(1,wanted-exposed)
+                    result.putpixel((x,y), (round(49+22*q), round(19+9*q), round(18+10*q)))
+        _scale_strip(face, sx, bottom, y1, lower, y1-lower, result, x)
     return result
 
 
-@lru_cache(maxsize=2)
-def _presenter_frames(portrait):
-    size = (432, 768) if portrait else (768, 432)
-    with Image.open(ASSETS / "presenter.webp") as source:
-        face = source.convert("RGB")
-    backdrop = ImageOps.fit(face, size).filter(ImageFilter.GaussianBlur(35))
-    backdrop = Image.blend(backdrop, Image.new("RGB", size, NAVY), .77)
-    side = min(size)
-    y = (size[1] - side)//3
-    frames = {}
-    for shape, opening in [(shape, level) for shape in ("open", "round", "wide", "teeth") for level in (0, 3, 6, 10, 14, 19, 24)]:
-        canvas = backdrop.copy()
-        canvas.paste(_speaking_face(face, opening, shape).resize((side, side), Image.Resampling.LANCZOS),
-                     ((size[0]-side)//2, y))
-        buffer = io.BytesIO()
-        canvas.save(buffer, "JPEG", quality=92)
-        frames[(shape, opening)] = buffer.getvalue()
-    return frames
+@lru_cache(maxsize=1)
+def _presenter_faces():
+    face = _studio_face()
+    return {(shape, level): _speaking_face(face, level, shape) for shape in ("open","round","wide","teeth")
+            for level in (0,3,6,10,14,19,24)}
+
+
+def _blink(face, amount):
+    if amount < .04:
+        return face
+    result = face.copy()
+    # Close the actual upper and lower eyelids, not a drawn black stripe.
+    for cx, cy, half in [(335,227,31), (459,222,30)]:
+        for x in range(cx-half,cx+half+1):
+            curve = max(0,1-((x-cx)/half)**2)**.58
+            upper = round(cy-10*curve)
+            lower = round(cy+9*curve)
+            close = max(0, lower-upper-1)
+            if not close:
+                continue
+            new_top = min(lower-1, upper+round(close*amount*.82))
+            new_bottom = max(new_top+1, lower-round(close*amount*.18))
+            y0, y1 = cy-24, cy+24
+            _scale_strip(face,x,y0,upper,y0,new_top-y0,result)
+            _scale_strip(face,x,upper,lower,new_top,new_bottom-new_top,result)
+            _scale_strip(face,x,lower,y1,new_bottom,y1-new_bottom,result)
+    return result
+
+
+def _head_motion(face, seconds, speaking):
+    # A local continuous head/neck deformation: the studio set stays fixed.
+    # Slow head turns, gentle nods and expression-led motion, not camera shake.
+    drift = 6.0*math.sin(seconds*1.65) + 2.0*math.sin(seconds*.71)
+    nod = 4.5*math.sin(seconds*2.21+.25) + (2.0*math.sin(seconds*3.0) if speaking else 0)
+    tilt = .019*math.sin(seconds*1.22+.2)
+    def mapped(x,y):
+        wx = max(0,1-((x-400)/300)**4)
+        wy = max(0,1-((y-265)/315)**4)
+        w = wx*wy
+        return (max(0,min(800,x-w*(drift+tilt*(y-265)))),
+                max(0,min(800,y-w*(nod-tilt*(x-400)))))
+    mesh=[]
+    for y in range(0,800,40):
+        for x in range(0,800,40):
+            box=(x,y,x+40,y+40)
+            mesh.append((box, (*mapped(x,y),*mapped(x,y+40),*mapped(x+40,y+40),*mapped(x+40,y))))
+    return face.transform((800,800), Image.Transform.MESH, mesh, Image.Resampling.BICUBIC)
+
+
+def _frame_studio(face, portrait):
+    # Full-bleed, unboxed camera shot in each aspect ratio. In landscape,
+    # expand only the peripheral studio set; preserve face/body proportions.
+    if portrait:
+        return face.crop((175,0,625,800)).resize((432,768),Image.Resampling.LANCZOS)
+    height=650
+    # The central 460px of the photo spans 306px at the output's camera scale.
+    # Peripheral edges extend seamlessly to fill the entire 768px canvas.
+    center_width=round(460*432/height)
+    left=(768-center_width)//2
+    return face.transform((768,432), Image.Transform.MESH, [
+        ((0,0,left,432),(0,0,0,height,170,height,170,0)),
+        ((left,0,left+center_width,432),(170,0,170,height,630,height,630,0)),
+        ((left+center_width,0,768,432),(630,0,630,height,800,height,800,0)),
+    ],Image.Resampling.BICUBIC)
+
+
+def _presenter_frame(pose, frame, portrait):
+    seconds=(frame+.5)/30
+    # Natural 150–200ms blinks, varying the interval a little.
+    phase=(seconds+.9)%3.83
+    blink=max(0,1-abs(phase-2.1)/.105)
+    blink=math.sin(blink*math.pi/2)**.8
+    face=_presenter_faces()[pose]
+    face=_blink(face,blink)
+    face=_head_motion(face,seconds,pose[1]>0)
+    return _frame_studio(face,portrait)
 
 
 def read_phonemes(audio, tempo=1):
@@ -195,10 +289,30 @@ def presenter_poses(pcm, start_frame, frames, phonemes=()):
 
 
 def presenter_clip(path, pcm, start_frame, frames, portrait, *, phonemes=()):
-    poses = _presenter_frames(portrait)
-    indexes = presenter_poses(pcm, start_frame, frames, phonemes)
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "image2pipe", "-framerate", "30",
-                    "-c:v", "mjpeg", "-i", "pipe:0", "-frames:v", str(frames),
-                    "-an", "-threads", "1", "-c:v", "libx264", "-preset", "veryfast",
-                    "-pix_fmt", "yuv420p", str(path)], check=True, timeout=120,
-                   input=b"".join(poses[i] for i in indexes))
+    poses = presenter_poses(pcm, start_frame, frames, phonemes)
+    # Generate exact 30fps frames from final audio, including actual phoneme
+    # boundaries, quiet-mouth closures, visible teeth and subtle facial motion.
+    # Keep the only video stream full-frame and silent; render_scene joins the
+    # original prepared PCM once. No audio/video crossfade or inset.
+    command = ["ffmpeg", "-y", "-v", "error", "-f", "image2pipe", "-framerate", "30",
+               "-c:v", "mjpeg", "-i", "pipe:0", "-frames:v", str(frames),
+               "-an", "-threads", "1", "-c:v", "libx264", "-preset", "veryfast",
+               "-pix_fmt", "yuv420p", str(path)]
+    # Stream images to bound peak memory even for a long fallback or CTA.
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE) as process:
+        try:
+            for index, pose in enumerate(poses):
+                frame = _presenter_frame(pose, start_frame+index, portrait)
+                buffer = io.BytesIO()
+                frame.save(buffer, "JPEG", quality=94)
+                process.stdin.write(buffer.getvalue())
+            process.stdin.close()
+            process.stdin = None
+            _, error = process.communicate(timeout=180)
+            if process.returncode:
+                raise RuntimeError("Presenter encoding failed: " + error.decode(errors="replace")[-500:])
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise

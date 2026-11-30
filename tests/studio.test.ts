@@ -262,7 +262,8 @@ test("a briefing draft reuses its saved reports and keeps all exact links in the
   });
   assert.equal(lookups, 0);
   assert.match(draft.scenes[0].narration, /Example Journal/);
-  assert.equal(draft.scenes.length, narration.length);
+  assert.equal(draft.scenes.length, narration.length + 1);
+  assert.equal(draft.scenes.filter(scene => /subscribe to LenxiQ/i.test(scene.narration)).length, 1);
   assert.deepEqual(draft.scenes[0].source_ids, [1]);
   assert.ok(draft.scenes[0].search_queries.length);
   assert.deepEqual(draft.sources?.map((source) => source.url), references);
@@ -306,7 +307,20 @@ test("a long draft gets one spoken CTA at a chapter transition without changing 
   assert.deepEqual(result.scenes[10].source_ids, []);
   assert.equal(result.scenes[11].chapter_title, undefined);
   assert.equal(addViewerPrompt(result).scenes.length, 13);
-  assert.equal(addViewerPrompt({ ...draft, duration_seconds: 90 }).scenes.length, 12);
+  const short = addViewerPrompt({ ...draft, duration_seconds: 90 });
+  assert.equal(short.scenes.length, 13);
+  assert.equal(short.scenes.filter(s => /subscribe to LenxiQ/i.test(s.narration)).length, 1);
+});
+
+test("every duration gets a single invitation, not an incidental subscription reference", async () => {
+  const { addViewerPrompt }=await import("../src/lib/studio-growth.ts");
+  for (const duration_seconds of [60,180,300,600,720,1200,1800]) {
+    const draft=normalizeDraft({duration_seconds,scenes:[{narration:"Researchers subscribe to journals.",search_queries:["research"]}]});
+    const result=addViewerPrompt(draft);
+    assert.equal(result.scenes.length,2);
+    assert.match(result.scenes[1].narration,/subscribe to LenxiQ/i);
+    assert.equal(addViewerPrompt(result).scenes.length,2);
+  }
 });
 
 test("a like-only line does not suppress the subscription request in an imported long draft", async () => {

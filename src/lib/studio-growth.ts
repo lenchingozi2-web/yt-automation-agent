@@ -1,7 +1,9 @@
 import type { Draft, StudioVideo } from "./studio.ts";
 
 const existingPrompt = /\b(?:like (?:this|the) video|hit (?:the )?like|(?:like and |and )subscribe|subscribe (?:to (?:this|the|our|my) channel|to LenxiQ|for more)|give (?:this|it) a like)\b/i;
+const subscriptionPrompt = /\b(?:subscribe\s+(?:to\s+(?:lenxiq|(?:(?:this|the|our|my)\s+)?channel)|for\s+more|and\s+(?:like|follow|stay|turn))|(?:like|enjoyed|helped|please|remember|don't forget|consider|make sure|hit|tap|click)\b[^.!?]*?\bsubscribe\b|subscribe\b[^.!?]*?\b(?:button|notification|channel))\b/i;
 function fallbackPrompt(draft: Draft) {
+  if (draft.duration_seconds < 180) return "Like this video and subscribe to LenxiQ for more.";
   const niche = (draft.tags || []).find((tag) => /^[a-z0-9][a-z0-9 -]{3,30}$/i.test(tag.trim()))?.trim().toLowerCase();
   return niche
     ? `If you'd enjoy more useful ${niche} breakdowns, give this video a like and subscribe to LenxiQ.`
@@ -14,9 +16,9 @@ export function withoutViewerPrompt(narration: string) {
 }
 
 export function addViewerPrompt(draft: Draft, suggestion?: unknown): Draft {
-  if (draft.duration_seconds < 300 || draft.scenes.length < 3 || draft.scenes.some(({ narration }) => existingPrompt.test(narration) && /\bsubscribe\b/i.test(narration))) return draft;
+  if (!draft.scenes.length || draft.scenes.some(({ narration }) => subscriptionPrompt.test(narration))) return draft;
   const proposed = typeof suggestion === "string" ? suggestion.replace(/\s+/g, " ").trim() : "";
-  const narration = proposed && proposed.split(" ").length <= 25 && /\b(?:hit|give|leave|tap|drop|video a)\b[^.!?]*\blike\b|\blike (?:this|the) video\b/i.test(proposed)
+  const narration = proposed && proposed.split(" ").length <= (draft.duration_seconds < 180 ? 12 : 25) && /\b(?:hit|give|leave|tap|drop|video a)\b[^.!?]*\blike\b|\blike (?:this|the) video\b/i.test(proposed)
     && /\bsubscribe\b/i.test(proposed) && !/[<>]|https?:|\d/.test(proposed) ? proposed : fallbackPrompt(draft);
   // Deliver the promised content first, then ask once without interrupting the hook or final takeaway.
   const boundary = draft.scenes.findIndex((scene, index) => index >= draft.scenes.length * .72 &&

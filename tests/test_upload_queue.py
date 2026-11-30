@@ -2,7 +2,7 @@ import json
 import unittest
 from datetime import datetime, timezone
 
-from studio_subscription import subscription_scenes
+from studio_subscription import subscription_scenes, is_subscription_prompt, presenter_range
 from studio_upload_probe import uploads_pending, queue_work
 
 
@@ -47,6 +47,21 @@ class UploadQueueTests(unittest.TestCase):
             row={"status":"rendering","scenes":[{"narration":"Original narration.","_studio":{"duration_seconds":600,**overrides}} for _ in range(4)]}
             self.assertIsNone(subscription_scenes(row))
         self.assertIsNone(subscription_scenes(self.row()))
+
+    def test_single_scene_short_also_gets_one_spoken_invitation(self):
+        row={"status":"pending","scenes":[{"narration":"Researchers subscribe to journals.","_studio":{"duration_seconds":60}}]}
+        updated=subscription_scenes(row)
+        self.assertEqual(len(updated),1)
+        self.assertTrue(updated[0]["narration"].endswith("subscribe to LenxiQ for more."))
+        self.assertIsNone(subscription_scenes({**row,"scenes":updated}))
+        self.assertFalse(is_subscription_prompt("Researchers subscribe to journals."))
+        self.assertTrue(is_subscription_prompt("Please subscribe to our channel."))
+
+    def test_existing_invitation_aligns_to_actual_saved_caption_cues(self):
+        narration="If you’re fascinated by how AI is reshaping human biology, take a second to like this video and subscribe to LenxiQ."
+        cues=[(0,2.470,"If you’re fascinated by how AI is"),(2.470,4.057,"reshaping human biology,"),
+              (4.057,6.538,"take a second to like this video"),(6.538,8.333,"and subscribe to LenxiQ.")]
+        self.assertEqual(presenter_range(cues,8.333333,narration),(0,250))
 
     def test_legacy_string_scenes_preserve_their_storage_type(self):
         row={"status":"pending","scenes":json.dumps([{"text":"Original narration.","_studio":{"duration_seconds":600}} for _ in range(4)])}
