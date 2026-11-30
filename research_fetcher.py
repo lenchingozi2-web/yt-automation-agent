@@ -326,14 +326,14 @@ def appropriate_beat(source: Source, beat: str) -> bool:
                           r"study skills|examinations?|pedagog\w*)\b", source.title + " " + source.abstract, re.I))
 
 
-def discover(client: httpx.Client, gemini: genai.Client, today: date, used: set[str]) -> dict[str, list[Source]]:
+def discover(client: httpx.Client, gemini: genai.Client, today: date, used: set[str], expected_beats: Sequence[str] = BEATS) -> dict[str, list[Source]]:
     window = f"FIRST_PDATE:[{today - timedelta(days=180)} TO {today}]"
     with ThreadPoolExecutor(max_workers=4) as pool:
         searches = [(beat, pool.submit(search_safely, client, f"{window} AND ({query})", 32, True))
-                    for beat, queries in MEDICAL_SEARCHES.items() for query in queries]
+                    for beat, queries in MEDICAL_SEARCHES.items() if beat in expected_beats for query in queries]
         searches += [(beat, pool.submit(eric_search, client, f"({query}) AND publicationdateyear:[{today.year - 1} TO {today.year}]", 45))
-                     for beat, queries in ERIC_SEARCHES.items() for query in queries]
-        groups = {beat: [] for beat in BEATS}
+                     for beat, queries in ERIC_SEARCHES.items() if beat in expected_beats for query in queries]
+        groups = {beat: [] for beat in expected_beats}
         for beat, result in searches:
             groups[beat].append([source for source in result.result() if source.url not in used])
     pools = {
@@ -341,7 +341,7 @@ def discover(client: httpx.Client, gemini: genai.Client, today: date, used: set[
                for rank in zip_longest(*lists) for source in rank if source}
         for beat, lists in groups.items()
     }
-    print("New lead pool: " + ", ".join(f"{beat}={len(pools[beat])}" for beat in BEATS), flush=True)
+    print("New lead pool: " + ", ".join(f"{beat}={len(pools[beat])}" for beat in expected_beats), flush=True)
     # If a narrow source search runs dry, widen it without reusing historical leads.
     for beat, group in pools.items():
         if len(group) >= 8:
@@ -357,17 +357,17 @@ def discover(client: httpx.Client, gemini: genai.Client, today: date, used: set[
     related = {}
     seen = set()
     for _ in range(2):
-        counts = {beat: sum(sources[0].beat == beat for sources in related.values()) for beat in BEATS}
+        counts = {beat: sum(sources[0].beat == beat for sources in related.values()) for beat in expected_beats}
         candidates = {
             (beat, source.record_id): source
-            for beat in BEATS if counts[beat] < 3
+            for beat in expected_beats if counts[beat] < 3
             for source in pools[beat].values()
             if source.url not in seen
         }
         # Rotate the starting point daily so one prolific AI search does not
         # dominate the shortlist; source retrieval remains the same size.
         shortlist = {}
-        for beat in BEATS:
+        for beat in expected_beats:
             options = [source for (area, _), source in candidates.items()
                        if area == beat and appropriate_beat(source, beat)]
             offset = today.toordinal() % len(options) if options else 0
@@ -381,7 +381,7 @@ def discover(client: httpx.Client, gemini: genai.Client, today: date, used: set[
         if not selected:
             break
         plan = ask(gemini, """
-Select up to three distinct lead reports for each supplied beat: health, education and intelligence.
+Select up to three distinct lead reports for each supplied beat (only beats represented in the supplied records).
 Education must concern people learning, teaching or studying, not a diagnostic AI benchmark merely called education. Prefer a broadly useful learning or teaching insight over specialist clinical training when comparably strong evidence exists.
 Intelligence should explore reasoning, cognition, agents, creativity or human-AI decisions, with a distinct setting from the health story.
 Give preference to AI in health or education, strong human-intelligence research, practical learning,
@@ -412,7 +412,7 @@ Return a JSON array of objects with record_id, beat, and terms (array of strings
                     primary = candidates[key]
                     related[primary.url] = [primary, *context]
         print(f"Matched supporting literature for {len(related)} of {len(seen)} lead reports.", flush=True)
-        if all(sum(sources[0].beat == beat for sources in related.values()) >= 2 for beat in BEATS):
+        if all(sum(sources[0].beat == beat for sources in related.values()) >= 2 for beat in expected_beats):
             break
     return related
 
@@ -512,8 +512,10 @@ def current_briefing_complete(rows: list[dict], today: date) -> bool:
             and all(len(set(row.get("references") or [])) >= 2 for row in current))
 
 
-def write_briefing(gemini: genai.Client, evidence: dict[str, list[Source]], recent_titles: list[str]) -> list[dict]:
-    if {sources[0].beat for sources in evidence.values()} != set(BEATS):
+def write_briefing(gemini: genai.Client, evidence: dict[str, list[Source]], recent_titles: list[str], *, expected_beats: Sequence[str] = BEATS, retained: dict[str, dict] | None = None) -> list[dict]:
+    retained = retained or {}
+    evidence = {url: sources for url, sources in evidence.items() if sources[0].beat in expected_beats}
+    if {sources[0].beat for sources in evidence.values()} != set(expected_beats):
         raise BriefingDeferred("A channel topic had no fresh report with independent supporting sources.")
     pairs = {}
     reports = []
@@ -524,17 +526,17 @@ def write_briefing(gemini: genai.Client, evidence: dict[str, list[Source]], rece
             pairs[pair] = (lead, source)
             options.append({"pair": pair, **source.evidence()})
         reports.append({"beat": lead.beat, "lead_report": lead.evidence(), "supporting_reports": options})
-    ordered_pairs = {beat: [number for number, (lead, _) in pairs.items() if lead.beat == beat] for beat in BEATS}
+    ordered_pairs = {beat: [number for number, (lead, _) in pairs.items() if lead.beat == beat] for beat in expected_beats}
     story_fields = {"title": {"type": "string", "minLength": 10, "maxLength": 160},
                     "hook_summary": {"type": "string", "minLength": 80, "maxLength": 700}}
     approved: dict[str, dict] = {}
     feedback: dict[str, str] = {}
-    rejected_pairs: dict[str, set[int]] = {beat: set() for beat in BEATS}
+    rejected_pairs: dict[str, set[int]] = {beat: set() for beat in expected_beats}
     length_repairs: set[str] = set()
     for attempt in range(3):
-        pending = [beat for beat in BEATS if beat not in approved]
+        pending = [beat for beat in expected_beats if beat not in approved]
         allowed = {beat: distinct_editorial_pairs([number for number in ordered_pairs[beat] if number not in rejected_pairs[beat]]
-                   or ordered_pairs[beat], pairs, approved) for beat in pending}
+                   or ordered_pairs[beat], pairs, {**retained, **approved}) for beat in pending}
         schema = {"type": "array", "minItems": len(pending), "maxItems": len(pending), "prefixItems": [
             {"type": "object", "properties": {**story_fields, "pair": {"type": "integer", "enum": allowed[beat]}},
              "required": ["title", "hook_summary", "pair"]} for beat in pending
@@ -555,7 +557,7 @@ Preserve the actual population, comparison, endpoints, inputs and limitations. D
 angles. On a retry fix the specific rejection reason or choose stronger evidence. Return a raw JSON
 array of objects with title (10–160 characters), hook_summary (80–700 characters) and integer pair.
 """, {"requested_topics": pending, "reports": [dict(r, supporting_reports=[s for s in r["supporting_reports"] if s["pair"] in allowed[r["beat"]]]) for r in reports if r["beat"] in pending],
-       "allowed_pairs": allowed, "previous_titles": titles, "previous_check": feedback, "approved_today": [{"topic": beat, "title": story["title"]} for beat, story in approved.items()]},
+       "allowed_pairs": allowed, "previous_titles": titles, "previous_check": feedback, "approved_today": [{"topic": beat, "title": story["title"]} for beat, story in {**retained, **approved}.items()]},
             schema=schema, prefer_groq=attempt == 1)
         candidates: dict[str, tuple[dict, int]] = {}
         duplicates: set[str] = set()
@@ -638,7 +640,7 @@ Return one JSON object per supplied story IN THE SAME ORDER, with passed (boolea
             story, pair = candidates[beat]
             if isinstance(verdict, dict) and verdict.get("passed") is True:
                 cluster = specialty(pairs[pair][0].title) or specialty(story["title"])
-                occupied = {specialty(s["title"]) for s in approved.values()} - {""}
+                occupied = {specialty(s["title"]) for s in [*retained.values(), *approved.values()]} - {""}
                 if cluster and cluster in occupied and any(
                     specialty(pairs[number][0].title) not in occupied
                     for number in ordered_pairs[beat] if number not in rejected_pairs[beat]
@@ -663,9 +665,9 @@ Return one JSON object per supplied story IN THE SAME ORDER, with passed (boolea
                 feedback[beat] = detail
                 rejected_pairs[beat].add(pair)
                 print(f"Source audit rejected {beat}: {detail}", flush=True)
-        if len(approved) == len(BEATS):
-            return validate_batch([approved[beat] for beat in BEATS], evidence, recent_titles)
-    raise BriefingDeferred("Three distinct stories did not pass verification. The previous briefing is still available.")
+        if len(approved) == len(expected_beats):
+            return validate_batch([approved[beat] for beat in expected_beats], evidence, recent_titles, expected_beats=expected_beats)
+    raise BriefingDeferred("The requested stories did not pass verification. The previous qualified briefing is still available.")
 
 
 
@@ -686,6 +688,22 @@ def prepare_story_packet(story: dict) -> dict:
     return packet
 
 
+
+def qualified_replacement(gemini, today: date, beat: str, used: set[str], titles: list[str],
+                          retained: dict[str, dict], rejected: list[str], pool=None) -> dict:
+    """Select and independently audit another lead; never return an unqualified candidate."""
+    excluded = set(used) | set(rejected)
+    options = {url: rows for url, rows in (pool or {}).items()
+               if url not in excluded and rows[0].beat == beat}
+    if not options:
+        with httpx.Client(timeout=15, headers={"User-Agent": "LenxiQStudio/1.0 (daily research)"}) as sources:
+            options = discover(sources, gemini, today, excluded, expected_beats=(beat,))
+    candidate = write_briefing(gemini, options, titles, expected_beats=(beat,), retained=retained)[0]
+    rejected.append(candidate["references"][0])
+    candidate["research_packet"] = prepare_story_packet(candidate)
+    print(f"Qualified replacement found: {beat} — {candidate['title']}", flush=True)
+    return candidate
+
 def main() -> None:
     today = datetime.now(ZoneInfo("Africa/Lagos")).date()
     url = (os.getenv("NEXT_PUBLIC_SUPABASE_URL") or os.getenv("SUPABASE_URL") or "").strip().rstrip("/")
@@ -698,8 +716,19 @@ def main() -> None:
     if not service_role.startswith("sb_secret_"):
         headers["Authorization"] = "Bearer " + service_role
     with httpx.Client(base_url=url + "/rest/v1/", headers=headers, timeout=20) as db:
-        existing = db.get("research_ideas", params={"select": "id,title,hook_summary,references,briefing_date,topic_area,research_ready", "order": "briefing_date.desc", "limit": "3"})
+        existing = db.get("research_ideas", params={"select": "id,title,hook_summary,references,briefing_date,topic_area,research_ready,status", "order": "briefing_date.desc", "limit": "3"})
         existing.raise_for_status()
+        if not preview_only and current_briefing_complete(existing.json(), today) and all(row.get("research_ready") for row in existing.json()):
+            print(f"Briefing for {today} is already fully qualified.", flush=True)
+            return
+        history = db.get("research_story_history", params={"select": "lead_url,title", "briefing_date": f"gte.{today - timedelta(days=90)}", "order": "briefing_date.desc"})
+        history.raise_for_status()
+        videos = db.get("videos", params={"select": "title", "order": "created_at.desc", "limit": "25"})
+        videos.raise_for_status()
+        titles = list(dict.fromkeys(row["title"] for row in existing.json() + history.json() + videos.json() if isinstance(row.get("title"), str)))
+        gemini = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=30000)) if gemini_key else None
+        used = {row["lead_url"] for row in history.json()}
+        used.update(row["references"][0] for row in existing.json() if row.get("references"))
         if not preview_only and current_briefing_complete(existing.json(), today):
             # Upgrade today's existing ideas without changing their IDs or queued jobs.
             failures = []
@@ -709,8 +738,28 @@ def main() -> None:
                 try:
                     packet = prepare_story_packet(row)
                 except BriefingDeferred as error:
-                    failures.append(str(error))
                     warn_deferred(str(error))
+                    # A queued user's chosen video is never silently swapped.
+                    # An unavailable, unqueued research suggestion can be replaced.
+                    jobs = db.get("videos", params={"select": "id", "id": f"eq.{row['id']}", "limit": "1"})
+                    jobs.raise_for_status()
+                    if row["status"] != "pending" or jobs.json():
+                        failures.append(str(error))
+                        continue
+                    rejected = [row["references"][0]]
+                    try:
+                        substitute = qualified_replacement(gemini, today, row["topic_area"], used, titles,
+                            {r["topic_area"]: r for r in existing.json() if r["id"] != row["id"]}, rejected)
+                    except BriefingDeferred as replacement_error:
+                        failures.append(str(replacement_error))
+                        warn_deferred(str(replacement_error))
+                        continue
+                    saved = db.post("rpc/replace_unready_research_story", json={"p_story_id": row["id"], "p_idea": substitute})
+                    saved.raise_for_status()
+                    if not saved.json():
+                        failures.append("The unavailable suggestion changed before it could be replaced.")
+                    used.add(substitute["references"][0])
+                    titles.append(substitute["title"])
                     continue
                 saved = db.patch("research_ideas", params={"id": f"eq.{row['id']}", "research_ready": "eq.false"},
                                  json={"research_packet": packet})
@@ -719,12 +768,6 @@ def main() -> None:
                 raise BriefingDeferred("; ".join(failures))
             print(f"Briefing for {today} is ready for all durations.", flush=True)
             return
-        history = db.get("research_story_history", params={"select": "lead_url,title", "briefing_date": f"gte.{today - timedelta(days=90)}", "order": "briefing_date.desc"})
-        history.raise_for_status()
-        videos = db.get("videos", params={"select": "title", "order": "created_at.desc", "limit": "25"})
-        videos.raise_for_status()
-        titles = list(dict.fromkeys(row["title"] for row in existing.json() + history.json() + videos.json() if isinstance(row.get("title"), str)))
-        gemini = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=30000)) if gemini_key else None
         try:
             # Keep a single day's staging checkpoint so recovery does not repeat
             # finished research or publish a partially prepared briefing.
@@ -735,23 +778,13 @@ def main() -> None:
                 result = db.get("research_briefing_stage", params={"select": "ideas", "briefing_date": f"eq.{today.isoformat()}"})
                 result.raise_for_status()
                 staged = result.json()
+            evidence = {}
             if staged:
                 stories = staged[0]["ideas"]
                 print("Resuming today's research checkpoint.", flush=True)
-                rejected = [story for story in stories if not story.get("research_packet") and story.get("research_failures", 0) >= 2]
-                if rejected:
-                    # Do not keep trying a thin story indefinitely. Preserve all
-                    # completed packets; choose a new lead for the failed beat.
-                    used = {row["lead_url"] for row in history.json()} | {story["references"][0] for story in stories}
-                    retained = [story["title"] for story in stories]
-                    with httpx.Client(timeout=15, headers={"User-Agent": "LenxiQStudio/1.0 (daily research)"}) as sources:
-                        alternatives = write_briefing(gemini, discover(sources, gemini, today, used), titles + retained)
-                    replacements = {story["topic_area"]: story for story in alternatives}
-                    rejected_beats = {story["topic_area"] for story in rejected}
-                    stories = [replacements[story["topic_area"]] if story["topic_area"] in rejected_beats else story for story in stories]
             else:
                 with httpx.Client(timeout=15, headers={"User-Agent": "LenxiQStudio/1.0 (daily research)"}) as sources:
-                    evidence = discover(sources, gemini, today, {row["lead_url"] for row in history.json()})
+                    evidence = discover(sources, gemini, today, used)
                     print(f"Found {len(evidence)} recent reports with supporting literature.", flush=True)
                     stories = write_briefing(gemini, evidence, titles)
             def checkpoint():
@@ -762,17 +795,39 @@ def main() -> None:
                     saved.raise_for_status()
             checkpoint()
             failures = []
-            for story in stories:
-                if not story.get("research_packet"):
+            started = time.monotonic()
+            for index, story in enumerate(stories):
+                if story.get("research_packet"):
+                    continue
+                # Any previous rejection is private staging data, not a ready
+                # topic. Select a different candidate on this or the next run.
+                rejected = story.setdefault("rejected_leads", [])
+                if not rejected:
                     try:
                         story["research_packet"] = prepare_story_packet(story)
+                        checkpoint()
+                        continue
                     except BriefingDeferred as error:
-                        failures.append(str(error))
                         warn_deferred(str(error))
-                        story["research_failures"] = story.get("research_failures", 0) + 1
-                    checkpoint()
+                        rejected.append(story["references"][0])
+                        checkpoint()
+                if time.monotonic() - started > 1000:
+                    failures.append(f"{story['topic_area']} awaits a qualified replacement.")
+                    continue
+                other_stories = [item for i, item in enumerate(stories) if i != index]
+                try:
+                    replacement = qualified_replacement(gemini, today, story["topic_area"],
+                        used | {item["references"][0] for item in other_stories},
+                        titles + [item["title"] for item in stories],
+                        {item["topic_area"]: item for item in other_stories}, rejected, evidence)
+                    stories[index] = replacement
+                except BriefingDeferred as error:
+                    failures.append(str(error))
+                    warn_deferred(str(error))
+                checkpoint()
             if failures:
                 raise BriefingDeferred("; ".join(failures))
+
         except BriefingDeferred as error:
             if (all(row.get("research_ready") for row in existing.json())
                     and may_keep_previous(existing.json(), today, preview_only, os.getenv("GITHUB_EVENT_NAME", ""))

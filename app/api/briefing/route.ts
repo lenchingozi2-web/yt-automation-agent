@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   try {
     const ideas = await getBriefing(await studioClient(request));
     const today = todayInLagos();
-    return NextResponse.json({ ok: true, ideas, today }, { headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ ok: true, ideas: ideas.filter(idea => idea.research_ready), today, preparing: 3 - ideas.filter(idea => idea.briefing_date === today && idea.research_ready).length }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return NextResponse.json(errorResponse(error), { status: statusFor(error) });
   }

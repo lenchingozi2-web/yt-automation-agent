@@ -20,6 +20,12 @@ def fixture():
     return row, cp
 
 class CheckpointTest(unittest.TestCase):
+    def test_unverified_briefing_cannot_enter_render_stage(self):
+        row = {"id":"fixture", "title":"Unverified", "status":"rendering",
+               "scenes":[{"narration":"Unverified claim.", "_studio":{"briefing_production":True,"script_verified":False}}]}
+        with self.assertRaisesRegex(ValueError, "claim check before rendering"):
+            worker.prepare_briefing_script(row,Mock())
+
     def test_briefing_drafts_selected_duration_once_before_render(self):
         story = {"title":"A selected story","hook_summary":"Verified evidence","references":["lead","context"], "research_packet":{"version":1}}
         row = {"id":"fixture", "title":story["title"], "status":"rendering",
@@ -36,6 +42,7 @@ class CheckpointTest(unittest.TestCase):
             self.assertEqual((request["briefing"],request["seconds"],request["ratio"]),(story,1200,"16:9"))
             self.assertEqual(row["scenes"][0]["narration"],"Verified narration.")
             self.assertIsNone(row["scenes"][0]["_studio"]["briefing_request"])
+            self.assertTrue(row["scenes"][0]["_studio"]["script_verified"])
             self.assertEqual(row["title"],draft["title"])
 
     def test_process_restores_without_generating_narration_or_scenes(self):

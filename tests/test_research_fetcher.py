@@ -46,6 +46,33 @@ class ResearchBriefingTest(unittest.TestCase):
         rows[1]["references"] = ["same", "same"]
         self.assertFalse(current_briefing_complete(rows, today))
 
+    def test_qualified_replacement_only_returns_story_after_full_claim_check(self):
+        from research_fetcher import qualified_replacement, BriefingDeferred
+        first = self.stories[2]
+        alternate = dict(first, title="Another grounded intelligence finding",
+                         references=["https://pubmed.ncbi.nlm.nih.gov/995/", first["references"][1]])
+        sources = dict(self.groups)
+        sources[alternate["references"][0]] = [Source("995", "New lead", "Journal C", "2026-11-01",
+            "Distinct source evidence.", beat="intelligence"), self.groups[first["references"][0]][1]]
+        rejected = []
+        def select(_model, options, _titles, **kwargs):
+            self.assertEqual(kwargs["expected_beats"], ("intelligence",))
+            self.assertTrue(all(group[0].beat == "intelligence" for group in options.values()))
+            return [first if first["references"][0] in options else alternate]
+        with patch("research_fetcher.write_briefing", side_effect=select), \
+             patch("research_fetcher.prepare_story_packet", side_effect=[BriefingDeferred("Unsupported claim"), {"version": 1}]):
+            with self.assertRaises(BriefingDeferred):
+                qualified_replacement(None, date(2026, 11, 30), "intelligence", set(), [], {}, rejected, sources)
+            self.assertIn(first["references"][0], rejected)
+            ready = qualified_replacement(None, date(2026, 11, 30), "intelligence", set(), [], {}, rejected, sources)
+            self.assertEqual(ready["title"], alternate["title"])
+            self.assertEqual(ready["research_packet"], {"version": 1})
+
+    def test_pitch_writer_can_qualify_only_missing_topic(self):
+        with patch("research_fetcher.ask", side_effect=[[dict(self.numbered[2], pair=1)], [{"passed": True}]]):
+            selected = write_briefing(None, self.groups, [], expected_beats=("intelligence",))
+        self.assertEqual(selected, [self.stories[2]])
+
     def test_validated_story_preserves_exact_urls_and_order(self):
         self.assertEqual(validate_batch(self.stories, self.groups), self.stories)
 

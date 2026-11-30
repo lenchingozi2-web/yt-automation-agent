@@ -1085,6 +1085,8 @@ def prepare_briefing_script(video, client):
     details = stored_metadata(video)
     story = details.get("briefing_request")
     if not story:
+        if details.get("briefing_production") and details.get("script_verified") is not True:
+            raise ValueError("A briefing script must pass its claim check before rendering.")
         return
     if not story.get("research_packet"):
         # Jobs queued under the previous UI may not contain a packet. Fetch only
@@ -1120,7 +1122,7 @@ def prepare_briefing_script(video, client):
     # Replace the request and verified script atomically, so a render retry skips drafting.
     scenes[0]["_studio"] = {**video["scenes"][0]["_studio"],
                            **{key: value for key, value in draft.items() if key != "scenes"},
-                           "briefing_request": None, "progress_note": "Script checked. Preparing narration."}
+                           "briefing_request": None, "briefing_production": True, "script_verified": True, "progress_note": "Script claims verified. Preparing narration."}
     changes = {key: draft[key] for key in ("title", "description", "tags", "format", "duration_seconds", "thumbnail_title")
                if key in video and key in draft}
     save_fields(client, video, guard_snapshot=True, scenes=scenes, **changes)

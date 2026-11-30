@@ -9,7 +9,7 @@ import type { ResearchIdea } from "@/src/lib/studio-briefing";
 import { VIDEO_DURATION_OPTIONS } from "@/src/lib/studio-limits";
 import { Brand, Notice, PolicyLinks, SignIn, type Feedback } from "../components/studio-shell";
 
-type BriefingData = { ideas: ResearchIdea[]; today: string };
+type BriefingData = { ideas: ResearchIdea[]; today: string; preparing?: number };
 const topicLabels = { health: "Health", education: "Education", intelligence: "Intelligence" };
 
 async function studioRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -112,17 +112,18 @@ function Briefing() {
         <div><h1>Daily Briefing</h1><p>Source-checked stories across health, education and intelligence.</p></div>
       </section>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-[var(--muted)]">{day === data?.today ? dateLabel : day ? `Today’s briefing is pending. Showing ${dateLabel}.` : ""}</p>
+        <p className="text-[var(--muted)]">{day === data?.today ? dateLabel : day ? `Today’s briefing is being qualified. Showing ${dateLabel}.` : ""}</p>
         <button className="button button-secondary" onClick={() => void refresh()} disabled={loading || !!drafting}>
           <RefreshCw size={16} className={loading ? "spinner" : undefined} /> Refresh
         </button>
       </div>
       <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
       {loading && !data && <p role="status">Loading briefing…</p>}
-      {data && !data.ideas.length && <p className="panel p-5">The first briefing is being prepared. Check again after the daily research run.</p>}
-      {data && (day !== data.today || data.ideas.some(idea => !idea.research_ready)) && <button type="button" className="button button-secondary self-start" onClick={() => void requestBriefing()} disabled={requesting || !!drafting}>
+      {data && !data.ideas.length && <p className="panel p-5">Studio is finding and qualifying research. Only stories that pass the source and claim checks will appear here.</p>}
+      {data && (day !== data.today || (data.preparing ?? 0) > 0) && <button type="button" className="button button-secondary self-start" onClick={() => void requestBriefing()} disabled={requesting || !!drafting}>
         {requesting ? "Starting research…" : "Request today’s briefing"}
       </button>}
+      {!!data?.preparing && <p role="status" className="text-sm text-[var(--muted)]">Qualifying {data.preparing} {data.preparing === 1 ? "remaining story" : "remaining stories"}. Unavailable candidates are replaced automatically.</p>}
       {!!data?.ideas.length && <fieldset disabled={!!drafting} className="duration-options grid gap-3">
         <legend className="mb-3">Choose video length before drafting</legend>
         <div className="flex flex-wrap gap-2">
@@ -140,7 +141,7 @@ function Briefing() {
       <div className="grid gap-4">
         {data?.ideas.map((idea) => <article key={idea.id} className="panel grid gap-4 p-5 sm:p-6">
           {idea.topic_area && <p className="text-sm text-[var(--accent)]">{topicLabels[idea.topic_area]}</p>}
-          <p className="text-sm text-[var(--muted)]">{idea.research_ready ? "Research complete · ready for 1–30 minutes" : "Daily research is still being prepared"}</p>
+          <p className="text-sm text-[var(--muted)]">{idea.research_ready ? "Research and claim checks passed · ready for 1–30 minutes" : "Daily research is still being prepared"}</p>
           <h2 className="text-xl font-semibold leading-snug">{idea.title}</h2>
           <p className="text-[var(--muted)]">{idea.hook_summary}</p>
           <ul className="flex flex-wrap gap-x-4 gap-y-2" aria-label="Sources">

@@ -54,7 +54,7 @@ export async function queueBriefingResearch(client: SupabaseClient, userId: stri
   const { title, hook_summary, references, topic_area } = idea;
   const research_packet = validateBriefingPacket(idea);
   const row = { id: idea.id, title, user_id: userId, status: "pending", scenes: [{ _studio: {
-    briefing_request: { title, hook_summary, references, topic_area, research_packet }, duration_seconds: seconds, format,
+    briefing_request: { title, hook_summary, references, topic_area, research_packet }, briefing_production: true, script_verified: false, duration_seconds: seconds, format,
     progress_note: "Completed daily research saved. Waiting to write the selected video.",
   } }] };
   const { data, error } = await client.from("videos").insert(row).select("*").single();
