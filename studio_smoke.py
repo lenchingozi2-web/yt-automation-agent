@@ -212,6 +212,8 @@ def main() -> int:
         return 4
     finally:
         for disposable_id in reversed(disposable_ids):
+            from studio_render_recovery import remove_recovery
+            remove_recovery(disposable_id)
             # Every completed render now checkpoints a master, including the
             # landscape smoke job. Do not leave its private parts behind.
             try:

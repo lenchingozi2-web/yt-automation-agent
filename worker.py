@@ -39,6 +39,7 @@ from studio_publish import credential_version, has_approval, parse_timestamp, pu
 from studio_subscription import subscription_scenes
 from studio_revision import prepare_revision, extract_audio, footage_history, read_footage_ledger, save_footage_ledger, picture_track, stitch_revision
 from studio_pipeline import scene_pipeline, render_parallelism
+from studio_render_recovery import preserve_recovery, recovery_exists, restore_recovery, remove_recovery, recovery_dir
 from studio_retry import RENDER_STALE_SECONDS, REVISION_STALE_SECONDS, TemporaryRenderError, retry_io, transient
 
 load_dotenv()
@@ -1073,19 +1074,57 @@ def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
     print(f"[completed] {video_id}", flush=True)
 
 
-def resume_checkpoint(client, video, directory, fingerprint, checkpoint):
+def persist_prepared_checkpoint(client, video, final, checkpoint):
+    """Only save the master. Never redo narration, footage, or scene rendering."""
+    video_id = str(video["id"])
+    preview_bucket = os.getenv("SUPABASE_VIDEO_BUCKET", "renders")
+    if not bucket_exists(client, preview_bucket):
+        client.storage.create_bucket(preview_bucket, options={"public": True})
+    master = save_upload_master(client, video_id, final, final, preview_bucket, video_id + ".mp4",
+                                force_master=True, preview_reserve=min(OBJECT_LIMIT, final.stat().st_size))
+    saved = {**checkpoint, "master": master}
+    save_fields(client, video, render_checkpoint=saved, progress_note="Full-quality render checkpoint saved")
+    # The private, checksummed master and its DB pointer are now durable.
+    remove_recovery(video_id)
+    return saved
+
+
+def validate_checkpoint(checkpoint, fingerprint):
     if not isinstance(checkpoint, dict) or checkpoint.get("version") != 1 or checkpoint.get("fingerprint") != fingerprint:
         raise ValueError("Saved render checkpoint does not match this production. No new render was started.")
     timeline = checkpoint["timeline"]
     if not timeline or round(sum(float(item["duration"]) for item in timeline) * 30) != round(float(checkpoint["expected_seconds"]) * 30):
         raise ValueError("Saved render checkpoint timeline is invalid. No new render was started.")
-    save_fields(client, video, progress_note="Restoring completed render — skipping narration and scenes")
+
+
+
+def resume_checkpoint(client, video, directory, fingerprint, checkpoint):
+    video_id = str(video["id"])
     final = directory / "checkpoint_master.mp4"
-    download_upload_master(client, str(video["id"]), checkpoint["master"], final)
+    if checkpoint is not None:
+        validate_checkpoint(checkpoint, fingerprint)
+    save_fields(client, video, progress_note="Restoring completed render — skipping narration and scenes")
+    # A checkpoint with no master pointer is the pre-save gate. Restore
+    # the exact validated MP4 from encrypted recovery, not from the script.
+    if checkpoint is None or not checkpoint.get("master"):
+        checkpoint = restore_recovery(video_id, fingerprint, final)
+        validate_checkpoint(checkpoint, fingerprint)
+    else:
+        try:
+            download_upload_master(client, video_id, checkpoint["master"], final)
+        except Exception:
+            if not recovery_exists(video_id):
+                raise
+            checkpoint = restore_recovery(video_id, fingerprint, final)
+            validate_checkpoint(checkpoint, fingerprint)
     actual_ratio, _ = verify_render_geometry(final, tuple(checkpoint["size"]), checkpoint["expected_seconds"])
     if actual_ratio != checkpoint["ratio"]:
         raise ValueError("Saved render checkpoint aspect ratio does not match.")
     validate_audio(final, expected=checkpoint["seconds"])
+    if not checkpoint.get("master"):
+        checkpoint = persist_prepared_checkpoint(client, video, final, checkpoint)
+    else:
+        remove_recovery(video_id)
     thumbnail_path = directory / "thumbnail.jpg"
     finish_checkpoint(client, video, final, checkpoint, thumbnail_path)
 
@@ -1153,7 +1192,7 @@ def process(video: dict[str, Any], supabase) -> None:
     scenes, ratio, details = video_details(video)
     fingerprint = checkpoint_fingerprint(scenes, ratio, details)
     saved_checkpoint = stored_metadata(video).get("render_checkpoint")
-    if saved_checkpoint is not None:
+    if saved_checkpoint is not None or recovery_exists(video_id):
         resume_checkpoint(supabase, video, directory, fingerprint, saved_checkpoint)
         return
     revision = details.get("revision") or {}
@@ -1376,17 +1415,16 @@ def process(video: dict[str, Any], supabase) -> None:
         raw_scenes = decode(video.get("script")).get("scenes")
     chapters = youtube_chapters(raw_scenes, timeline, actual_seconds)
     phase_started = time.monotonic()
-    save_fields(supabase, video, progress_note="Checkpointing completed full-quality render")
-    preview_bucket = os.getenv("SUPABASE_VIDEO_BUCKET", "renders")
-    if not bucket_exists(supabase, preview_bucket):
-        supabase.storage.create_bucket(preview_bucket, options={"public": True})
-    master = save_upload_master(supabase, video_id, final, final, preview_bucket, video_id + ".mp4",
-                                force_master=True, preview_reserve=min(OBJECT_LIMIT, final.stat().st_size))
-    checkpoint = {"version": 1, "fingerprint": fingerprint, "master": master,
+    checkpoint = {"version": 1, "fingerprint": fingerprint, "master": None,
                   "timeline": timeline, "seconds": actual_seconds, "expected_seconds": expected_seconds, "ratio": actual_ratio,
                   "size": list(expected_size), "headline": headline, "chapters": chapters,
                   "voice": narration_voice, "engine": narration_engine, "rate": narration_rate, "pitch": narration_pitch}
-    save_fields(supabase, video, render_checkpoint=checkpoint, progress_note="Full-quality render checkpoint saved")
+    # Preserve the joined, validated MP4 BEFORE a single storage write.
+    # On a failed save the workflow keeps only its encrypted recovery file.
+    preserve_recovery(video_id, final, checkpoint)
+    save_fields(supabase, video, render_checkpoint=checkpoint,
+                progress_note="Completed render preserved — saving master")
+    checkpoint = persist_prepared_checkpoint(supabase, video, final, checkpoint)
     if mode != "audio" and ledger is not None:
         save_footage_ledger(supabase, ledger, recent_footage,
                             {str(clip) for entry in timeline for clip in entry.get("footage", [])})
@@ -1587,6 +1625,15 @@ def publish_due(client, limit: int = 3) -> None:
 
 
 
+def render_failure_progress(video):
+    checkpoint = stored_metadata(video).get("render_checkpoint")
+    if recovery_exists(str(video["id"])) or (isinstance(checkpoint, dict) and checkpoint.get("master")):
+        return "Completed render retained; retry resumes saving"
+    if checkpoint:
+        return "Completed render recovery is unavailable; no new render was started"
+    return "Rendering failed; open the video to retry"
+
+
 def render_job(video, client) -> bool:
     """Retry transient errors in the same runner and retain its downloaded assets."""
     attempts = int(stored_metadata(video).get("render_attempts") or 0)
@@ -1608,15 +1655,15 @@ def render_job(video, client) -> bool:
                 # process(). Do not regenerate the entire voice track three times
                 # during a provider-wide outage. Keep the saved job retryable.
                 print(f"[retry] {video['id']}: {type(error).__name__}; retrying in this run", flush=True)
-                save_fields(client, video, progress_note="Retrying a temporary render error")
+                save_fields(client, video, progress_note="Retrying completed-render save" if stored_metadata(video).get("render_checkpoint") or recovery_exists(str(video["id"])) else "Retrying a temporary render error")
                 time.sleep(max(2 ** attempts, getattr(error, "retry_after", 0)))
                 continue
             print(f"[failed] {video['id']}: {type(error).__name__}: {str(error)[:300]}", flush=True)
             save_fields(client, video, status="failed", error_message=str(error)[:700],
-                        progress_note=("Completed render saved; retry resumes saving" if stored_metadata(video).get("render_checkpoint") else "Rendering failed; open the video to retry"))
+                        progress_note=render_failure_progress(video))
             return False
     save_fields(client, video, status="failed", error_message="The render exhausted its automatic retry attempts.",
-                progress_note="Rendering failed; open the video to retry")
+                progress_note=render_failure_progress(video))
     return False
 
 
@@ -1636,6 +1683,15 @@ def main(argv: list[str] | None = None) -> None:
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or require_env("SUPABASE_KEY")
     supabase = create_client(url, key)
     ROOT.mkdir(parents=True, exist_ok=True)
+    if not args.publish_only:
+        # A completed or deleted production no longer needs a recovery copy.
+        for backup in recovery_dir().glob("*.enc"):
+            try:
+                rows = supabase.table("videos").select("id,status").eq("id", backup.stem).limit(1).execute().data or []
+                if not rows or rows[0].get("status") == "completed":
+                    remove_recovery(backup.stem)
+            except Exception:
+                print("[recovery] Could not verify backup ownership; retaining encrypted copy.", flush=True)
     if args.redesign_thumbnail:
         redesign_uploaded_thumbnail(args.redesign_thumbnail, supabase)
         return
@@ -1697,7 +1753,9 @@ def main(argv: list[str] | None = None) -> None:
             changed = supabase.table("videos").update({"status": "rendering"}).eq("id", candidate["id"]).eq("status", "pending").execute()
             if changed.data:
                 video = changed.data[0]
-                save_fields(supabase, video, render_started_at=datetime.now(timezone.utc).isoformat(), progress_note="Starting narration and footage preparation")
+                resume = bool(stored_metadata(video).get("render_checkpoint") or recovery_exists(str(video["id"])))
+                save_fields(supabase, video, render_started_at=datetime.now(timezone.utc).isoformat(),
+                            progress_note="Resuming completed render — saving only" if resume else "Starting narration and footage preparation")
                 break
         if not video:
             # All production workflows share one concurrency group. A stale heartbeat

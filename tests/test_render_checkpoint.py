@@ -1,5 +1,6 @@
 """Verify save-stage recovery without live credentials or publishing."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -77,6 +78,48 @@ class CheckpointTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"does not match"):
                 worker.resume_checkpoint(Mock(),row,Path("."),"different",cp)
             download.assert_not_called()
+
+    def test_joined_video_survives_failed_master_save_and_retry_does_not_render(self):
+        from studio_render_recovery import preserve_recovery, recovery_exists
+        row, cp = fixture()
+        row["id"] = "11111111-2222-4333-8444-555555555555"
+        cp = {**cp, "master": None}
+        row["scenes"][0]["_studio"]["render_checkpoint"] = cp
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "STUDIO_RENDER_RECOVERY_DIR": str(Path(tmp) / "cache"),
+            "STUDIO_RECOVERY_KEY": "fixture-private-key",
+        }), patch("worker.ROOT", Path(tmp)), patch("worker.save_fields"), \
+             patch("worker.bucket_exists", return_value=True), \
+             patch("worker.save_upload_master", side_effect=[ValueError("storage full"), {"sha256": "saved"}]) as master, \
+             patch("worker.prepare_revision") as prepare, patch("worker.verify_render_geometry", return_value=("16:9", 60.02)), \
+             patch("worker.validate_audio"), patch("worker.finish_checkpoint") as finish:
+            final = Path(tmp) / "joined.mp4"
+            final.write_bytes(b"exact finished video")
+            preserve_recovery(row["id"], final, cp)
+            final.unlink()
+            with self.assertRaisesRegex(ValueError, "storage full"):
+                worker.process(row, Mock())
+            self.assertTrue(recovery_exists(row["id"]))
+            finish.assert_not_called()
+            worker.process(row, Mock())
+            self.assertEqual(master.call_count, 2)
+            prepare.assert_not_called()
+            restored = finish.call_args.args[2]
+            self.assertEqual(restored.read_bytes(), b"exact finished video")
+            self.assertEqual(finish.call_args.args[3]["master"], {"sha256": "saved"})
+            self.assertFalse(recovery_exists(row["id"]))
+
+    def test_missing_pre_save_checkpoint_never_restarts_render(self):
+        row, cp = fixture()
+        row["id"] = "11111111-2222-4333-8444-555555555555"
+        row["scenes"][0]["_studio"]["render_checkpoint"] = {**cp, "master": None}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "STUDIO_RENDER_RECOVERY_DIR": str(Path(tmp) / "cache"),
+            "STUDIO_RECOVERY_KEY": "fixture-private-key",
+        }), patch("worker.ROOT", Path(tmp)), patch("worker.save_fields"), patch("worker.prepare_revision") as prepare:
+            with self.assertRaisesRegex(ValueError, "backup is unavailable"):
+                worker.process(row, Mock())
+            prepare.assert_not_called()
 
     def test_failed_preview_keeps_checkpoint_then_success_clears_it(self):
         row,cp=fixture()

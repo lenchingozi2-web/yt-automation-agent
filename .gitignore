@@ -19,3 +19,6 @@ node_modules/
 .wrangler/
 .dev.vars*
 *.tsbuildinfo
+
+# Encrypted render recovery belongs only to the temporary worker cache.
+.studio-render-recovery/
