@@ -152,7 +152,7 @@ function Briefing() {
             </li>)}
           </ul>
           <div className="flex flex-wrap gap-3">
-            {idea.status === "queued" ? <Link className="button button-secondary" href="/#queue">Open production queue</Link> :
+            {idea.status === "uploaded" ? <a className="button button-secondary" href={"https://www.youtube.com/watch?v=" + idea.youtube_id} target="_blank" rel="noreferrer">Uploaded to YouTube</a> : idea.status === "queued" ? <Link className="button button-secondary" href="/#queue">Open production queue</Link> :
               <button className="button button-primary" onClick={() => void draftVideo(idea)} disabled={!idea.research_ready || duration === null || !!drafting || loading}>
                 {drafting === idea.id ? <><LoaderCircle className="spinner" size={17} /> Queueing video…</> : <><Film size={17} /> {duration === null ? "Choose duration above" : `Draft ${duration / 60}-minute video`}</>}
               </button>}

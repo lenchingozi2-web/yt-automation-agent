@@ -1,12 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { checkPreviewCapacity, StudioRequestError } from "@/src/lib/studio-server";
+import { archivedUpload, checkPreviewCapacity, StudioRequestError } from "@/src/lib/studio-server";
 import { validateBriefingPacket, type BriefingEvidence } from "@/src/lib/studio-research";
 
 export type ResearchIdea = BriefingEvidence & {
   id: string;
   briefing_date: string;
   topic_area: "health" | "education" | "intelligence" | null;
-  status: "pending" | "queued";
+  status: "pending" | "queued" | "uploaded";
+  youtube_id?: string;
   research_ready: boolean;
 };
 
@@ -25,12 +26,17 @@ export async function getBriefing(client: SupabaseClient): Promise<ResearchIdea[
     .order("briefing_date", { ascending: false }).order("position").limit(3);
   checkStorage(error);
   const ideas = (data ?? []) as ResearchIdea[];
-  const pending = ideas.filter((idea) => idea.status === "pending").map((idea) => idea.id);
-  if (!pending.length) return ideas;
+  if (!ideas.length) return ideas;
+  const { data: archives, error: archiveError } = await client.from("studio_upload_history").select("id,youtube_id").in("id", ideas.map(idea => idea.id));
+  if (archiveError) throw archiveError;
+  const uploaded = new Map((archives || []).map(row => [row.id, row.youtube_id]));
+  const current = ideas.map(idea => uploaded.has(idea.id) ? { ...idea, status: "uploaded" as const, youtube_id: uploaded.get(idea.id) } : idea);
+  const pending = current.filter((idea) => idea.status === "pending").map((idea) => idea.id);
+  if (!pending.length) return current;
   const { data: queued, error: jobError } = await client.from("videos").select("id").in("id", pending);
   if (jobError) throw jobError;
   const jobs = new Set(queued?.map((job) => job.id));
-  return ideas.map((idea) => jobs.has(idea.id) ? { ...idea, status: "queued" } : idea);
+  return current.map((idea) => jobs.has(idea.id) ? { ...idea, status: "queued" } : idea);
 }
 
 export async function getResearchIdea(client: SupabaseClient, id: string): Promise<ResearchIdea> {
@@ -50,6 +56,7 @@ export async function markBriefingQueued(client: SupabaseClient, id: string) {
 
 export async function queueBriefingResearch(client: SupabaseClient, userId: string, idea: ResearchIdea,
   seconds: number, format: "9:16" | "16:9") {
+  if (await archivedUpload(client, idea.id)) throw new StudioRequestError("This story was already uploaded to YouTube.", 409);
   await checkPreviewCapacity(client);
   const { title, hook_summary, references, topic_area } = idea;
   const research_packet = validateBriefingPacket(idea);

@@ -79,7 +79,6 @@ def main() -> int:
 
     video_id = str(row["id"])
     disposable_ids = [video_id]
-    master_ids = []
     try:
         process(row, client)
         result = client.table("videos").select("*").eq("id", video_id).single().execute()
@@ -125,7 +124,6 @@ def main() -> int:
                          "scale=720:1280:flags=lanczos,setsar=1", "-c:v", "libx264", "-c:a", "copy", str(review)])
                     return review
 
-                master_ids.append(render_id)
                 with (
                     patch("worker.storage_preview", side_effect=portrait_review_copy),
                     patch("studio_master.PART_BYTES", 500_000),
@@ -214,11 +212,12 @@ def main() -> int:
         return 4
     finally:
         for disposable_id in reversed(disposable_ids):
-            if disposable_id in master_ids:
-                try:
-                    remove_upload_master(client, disposable_id)
-                except Exception:
-                    print("WARNING: Could not remove disposable upload master", disposable_id)
+            # Every completed render now checkpoints a master, including the
+            # landscape smoke job. Do not leave its private parts behind.
+            try:
+                remove_upload_master(client, disposable_id)
+            except Exception:
+                print("WARNING: Could not remove disposable upload master", disposable_id)
             for bucket, suffix in (("renders", ".mp4"), ("thumbnails", ".jpg")):
                 try:
                     client.storage.from_(os.getenv("SUPABASE_VIDEO_BUCKET" if bucket == "renders" else "SUPABASE_THUMBNAIL_BUCKET", bucket)).remove([disposable_id + suffix])

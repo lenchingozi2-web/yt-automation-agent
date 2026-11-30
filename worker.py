@@ -731,6 +731,14 @@ def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
     save_fields(client, video, thumbnail_publish_status="uploaded", thumbnail_publish_attempts=attempts,
                 thumbnail_retry_at=None, progress_note="YouTube accepted the custom thumbnail.")
     print("[youtube] Custom thumbnail confirmed:", video["id"], flush=True)
+    # The upload and custom thumbnail are now confirmed. Archive the local
+    # production and remove every Studio media object; maintenance retries if
+    # storage is temporarily unavailable. Never delete from YouTube.
+    try:
+        from studio_maintenance import cleanup_uploaded_productions
+        cleanup_uploaded_productions(client)
+    except Exception as error:
+        print(f"[retention] immediate cleanup deferred: {type(error).__name__}", flush=True)
     return True
 
 
@@ -1102,10 +1110,11 @@ def prepare_briefing_script(video, client):
         save_fields(client, video, briefing_request=story)
     save_fields(client, video, progress_note="Writing the selected video from completed daily research")
     recent = client.table("videos").select("title").neq("id", video["id"]).order("created_at", desc=True).limit(40).execute()
+    archived = client.table("studio_upload_history").select("title").order("created_at", desc=True).limit(40).execute()
     settings = video["scenes"][0]["_studio"]
     request = {"brief": "Explain this briefing story and its verified evidence.",
                "briefing": story, "seconds": settings["duration_seconds"], "ratio": settings["format"],
-               "recent": [row["title"] for row in recent.data or [] if row.get("title")]}
+               "recent": [row["title"] for row in (recent.data or []) + (archived.data or []) if row.get("title")]}
     writer = Path(__file__).resolve().parent / "src/lib/studio-daily.ts"
     result = subprocess.run(["node", "--experimental-strip-types", str(writer)], input=json.dumps(request),
                             capture_output=True, text=True, timeout=1200)

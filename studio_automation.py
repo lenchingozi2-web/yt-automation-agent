@@ -61,9 +61,13 @@ def queue_daily(client, *, now: datetime | None = None) -> dict | None:
     if existing:
         print("[automation] Daily video already queued; no duplicate created.", flush=True)
         return existing[0]
+    archived = client.table("studio_upload_history").select("id").eq("id", job_id).execute().data or []
+    if archived:
+        print("[automation] Daily video already uploaded; no duplicate created.", flush=True)
+        return None
     limit = max(1, min(20, int(os.getenv("STUDIO_DAILY_LIMIT", "6"))))
-    quota = client.table("videos").select("id", count="exact", head=True).gte("created_at", start).execute()
-    if (quota.count or 0) >= limit:
+    quota = {row["id"] for table in ("videos", "studio_upload_history") for row in (client.table(table).select("id").gte("created_at", start).execute().data or [])}
+    if len(quota) >= limit:
         print("[automation] Daily allowance reached; keeping existing jobs.", flush=True)
         return None
     # Include private upload masters, not just public preview objects. Preserve
@@ -91,7 +95,8 @@ def queue_daily(client, *, now: datetime | None = None) -> dict | None:
     ratio = "9:16" if os.getenv("IS_SHORTS", "true").lower() == "true" else "16:9"
     topic = os.getenv("VIDEO_TOPIC", "AUTO").strip()
     brief = "Choose a fresh topic under " + os.getenv("CHANNEL_NICHE", BRAND) if topic.upper() == "AUTO" or not topic else topic
-    history = list(dict.fromkeys(str(row.get("title") or "")[:150] for row in recent[:40]))
+    archived_titles = client.table("studio_upload_history").select("title").order("created_at", desc=True).limit(40).execute().data or []
+    history = list(dict.fromkeys(str(row.get("title") or "")[:150] for row in recent[:40] + archived_titles))
     try:
         draft = generate_researched_draft(brief, seconds, ratio, history)
     except (ResearchDeferred, subprocess.TimeoutExpired) as error:

@@ -725,7 +725,9 @@ def main() -> None:
         history.raise_for_status()
         videos = db.get("videos", params={"select": "title", "order": "created_at.desc", "limit": "25"})
         videos.raise_for_status()
-        titles = list(dict.fromkeys(row["title"] for row in existing.json() + history.json() + videos.json() if isinstance(row.get("title"), str)))
+        archived = db.get("studio_upload_history", params={"select": "title", "order": "created_at.desc", "limit": "25"})
+        archived.raise_for_status()
+        titles = list(dict.fromkeys(row["title"] for row in existing.json() + history.json() + videos.json() + archived.json() if isinstance(row.get("title"), str)))
         gemini = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=30000)) if gemini_key else None
         used = {row["lead_url"] for row in history.json()}
         used.update(row["references"][0] for row in existing.json() if row.get("references"))

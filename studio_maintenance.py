@@ -1,4 +1,4 @@
-"""Expire uploaded previews and support an explicit cleanup of failed Studio productions."""
+"""Remove confirmed YouTube uploads from Studio, and reclaim abandoned media."""
 from __future__ import annotations
 
 import argparse
@@ -219,8 +219,70 @@ def clear_attention(client: Any, rows: list[dict], pinned: set[str], dry_run: bo
         raise RuntimeError("Could not remove all storage objects for: " + ", ".join(sorted(set(cleanup_errors))))
 
 
+def ready_for_upload_cleanup(row: dict, pinned: set[str]) -> bool:
+    data = metadata(row)
+    return (row.get("status") == "completed" and data.get("publish_status") == "uploaded"
+            and confirmed_upload(data) and str(row["id"]) not in pinned
+            and (data.get("thumbnail_publish_status") in {"uploaded", "dismissed"}
+                 or (not data.get("thumbnail_publish_status") and not data.get("thumbnail_url"))))
+
+
+def delete_confirmed_uploads(client: Any, rows: list[dict], pinned: set[str], dry_run: bool, *, has_master_bucket: bool) -> int:
+    """Automatically archive confirmed completed uploads; never call YouTube."""
+    from worker import guard_video_snapshot
+    from studio_master import MASTER_BUCKET, media_objects, remove_upload_master
+    from studio_retry import retry_io
+
+    removed = 0
+    for row in rows:
+        data = metadata(row)
+        video_id = str(row["id"])
+        if not ready_for_upload_cleanup(row, pinned):
+            continue
+        # Keep these operations limited to exact Studio-owned UUID filenames.
+        if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", video_id, re.I):
+            continue
+        if not dry_run:
+            youtube_id = str(data.get("youtube_id") or data.get("youtube_video_id") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", youtube_id):
+                youtube_id = str(data.get("youtube_url", ""))[-11:]
+            retry_io(lambda: client.table("studio_upload_history").upsert({
+                "id": video_id, "title": row["title"], "created_at": row["created_at"],
+                "published_at": (timestamp(data.get("published_at")) or
+                                 timestamp(data.get("upload_confirmed_observed_at")) or
+                                 datetime.now(timezone.utc)).isoformat(),
+                "youtube_id": youtube_id,
+            }, on_conflict="id").execute(), "record confirmed YouTube upload")
+            for name, paths in ((os.getenv("SUPABASE_VIDEO_BUCKET", "renders"), [video_id + ".mp4", video_id + "-pace-v1.mp4"]),
+                                (os.getenv("SUPABASE_THUMBNAIL_BUCKET", "thumbnails"), [video_id + ".jpg"])):
+                existing = [item["name"] for item in media_objects(client, name, search=video_id) if item["name"] in paths]
+                if existing:
+                    retry_io(lambda: client.storage.from_(name).remove(existing), "remove confirmed-upload Studio copies")
+                    if any(item["name"] in existing for item in media_objects(client, name, search=video_id)):
+                        raise RuntimeError("Confirmed-upload media still exists in " + name)
+            if has_master_bucket:
+                remove_upload_master(client, video_id, has_bucket=True)
+                if any(item["name"].startswith(video_id + "-") for item in media_objects(client, MASTER_BUCKET, search=video_id + "-")):
+                    raise RuntimeError("Confirmed-upload master still exists")
+            deleted = guard_video_snapshot(client.table("videos").delete().eq("id", video_id), row).execute().data
+            if not deleted:
+                raise RuntimeError("Confirmed uploaded Studio record changed during cleanup")
+        removed += 1
+        print("[retention] confirmed YouTube upload removed from Studio only:", video_id, flush=True)
+    return removed
+
+
+def cleanup_uploaded_productions(client: Any) -> int:
+    from studio_master import MASTER_BUCKET, bucket_exists
+    pinned = {str(revision[key]) for row in video_rows(client, ["pending", "rendering"])
+              if isinstance(revision := metadata(row).get("revision"), dict)
+              and revision.get("original_media") for key in ("parent_id", "root_id") if revision.get(key)}
+    return delete_confirmed_uploads(client, list(video_rows(client, ["completed"])),
+                                    pinned, False, has_master_bucket=bucket_exists(client, MASTER_BUCKET))
+
+
 def cleanup_orphan_media(client: Any, now: datetime, dry_run: bool, *,
-                         has_master_bucket: bool) -> None:
+                         has_master_bucket: bool, minimum_age: timedelta = timedelta(hours=24)) -> tuple[int, int]:
     """Remove old Studio files with no production record, including legacy orphans.
 
     Never delete unidentified filenames, newly uploaded files, or anything whose
@@ -253,7 +315,7 @@ def cleanup_orphan_media(client: Any, now: datetime, dry_run: bool, *,
             found = re.fullmatch(expression, str(item.get("name") or ""), re.I)
             created = timestamp(item.get("created_at"))
             if (not found or found.group(1) in current_ids or created is None
-                    or now - created < timedelta(hours=24)):
+                    or now - created < minimum_age):
                 continue
             targets.append(item)
         if targets and not dry_run:
@@ -268,6 +330,7 @@ def cleanup_orphan_media(client: Any, now: datetime, dry_run: bool, *,
         orphan_bytes += sum(int((item.get("metadata") or {}).get("size") or 0) for item in targets)
     print(f"[retention] {'dry-run' if dry_run else 'verified'} orphan cleanup: "
           f"{orphan_count} files, {orphan_bytes} bytes", flush=True)
+    return orphan_count, orphan_bytes
 
 
 def delete_one_failed_video(client: Any, video_id: str, expected_title: str) -> None:
@@ -304,6 +367,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--clear-attention", action="store_true")
+    parser.add_argument("--delete-uploaded", action="store_true")
+    parser.add_argument("--reclaim-orphans-now", action="store_true")
     parser.add_argument("--delete-video-id")
     parser.add_argument("--expected-title")
     args = parser.parse_args()
@@ -323,6 +388,8 @@ def main() -> None:
               and revision.get("original_media") for key in ("parent_id", "root_id") if revision.get(key)}
     has_master_bucket = bucket_exists(client, MASTER_BUCKET)
     rows = list(video_rows(client, ["completed", "failed"]))
+    delete_confirmed_uploads(client, rows, pinned, args.dry_run, has_master_bucket=has_master_bucket)
+    rows = [row for row in rows if not ready_for_upload_cleanup(row, pinned)]
     if args.clear_attention or any(metadata(row).get("discard_requested_at") for row in rows):
         clear_attention(client, rows, pinned, args.dry_run, args.clear_attention, has_master_bucket=has_master_bucket)
     rows = [row for row in rows if row["status"] == "completed" and not metadata(row).get("discard_requested_at")]
@@ -345,7 +412,7 @@ def main() -> None:
     eligible = 0
     failed = 0
     for row in rows:
-        if row.get("id") in pinned:
+        if row.get("id") in pinned or metadata(row).get("thumbnail_publish_status") in {"pending", "retry", "failed"}:
             continue
         try:
             result = clean_row(client, row, now, args.dry_run, has_master_bucket=has_master_bucket)
@@ -356,7 +423,8 @@ def main() -> None:
             failed += 1
             print("[retention]", row.get("id"), type(error).__name__, flush=True)
     print("[retention] eligible", eligible, "of", len(rows), flush=True)
-    cleanup_orphan_media(client, now, args.dry_run, has_master_bucket=has_master_bucket)
+    cleanup_orphan_media(client, now, args.dry_run, has_master_bucket=has_master_bucket,
+                         minimum_age=timedelta(minutes=15) if args.reclaim_orphans_now else timedelta(hours=24))
     if failed:
         raise RuntimeError(f"Retention failed for {failed} production(s).")
 

@@ -3,7 +3,7 @@ import { normalizeDraft, normalizeVideo, toSafeMessage } from "@/src/lib/studio"
 import { researchedDraft } from "@/src/lib/studio-research";
 import { MAX_VIDEO_SECONDS, validVideoDuration } from "@/src/lib/studio-limits";
 import { getResearchIdea, markBriefingQueued, queueBriefingResearch } from "@/src/lib/studio-briefing";
-import { dispatchStudioWorker, errorResponse, findVideo, jobIdOf, quotaOf, recentTitles, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
+import { archivedUpload, dispatchStudioWorker, errorResponse, findVideo, jobIdOf, quotaOf, recentTitles, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -18,6 +18,7 @@ export async function POST(request: Request) {
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
     if (!storyId && (prompt.length < 3 || prompt.length > 4000)) return NextResponse.json({ ok: false, error: "Enter a topic between 3 and 4000 characters." }, { status: 400 });
     const requestId = storyId || jobIdOf(body.requestId);
+    if (requestId && await archivedUpload(client, requestId)) throw new StudioRequestError("This production was already uploaded to YouTube.", 409);
     if (autoRender) {
       const existing = requestId ? await findVideo(client, requestId) : null;
       if (existing) {

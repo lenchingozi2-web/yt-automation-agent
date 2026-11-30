@@ -75,6 +75,7 @@ export async function checkPreviewCapacity(client: SupabaseClient) {
   }
 }
 export async function safeInsertVideo(client: SupabaseClient, approved: unknown, userId?: string, jobId?: string, revision?: VideoRevision) {
+  if (jobId && await archivedUpload(client, jobId)) throw new StudioRequestError("This production is already uploaded to YouTube and its Studio files were cleaned up.", 409);
   const normalized = normalizeDraft(approved);
   const draft = revision ? normalized : addViewerPrompt(normalized);
   if (!draft.title.trim() || draft.scenes.length < 1 || draft.scenes.some(scene => !scene.narration.trim())) {
@@ -115,10 +116,17 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
   }
   throw new Error("Could not save approved video: " + toSafeMessage(lastError, "Check the videos table schema and RLS policies."));
 }
-export async function recentTitles(client: SupabaseClient) {
-  const { data, error } = await client.from("videos").select("title").order("created_at", { ascending: false }).limit(35);
+export async function archivedUpload(client: SupabaseClient, id: string) {
+  const { data, error } = await client.from("studio_upload_history").select("id,youtube_id").eq("id", id).maybeSingle();
   if (error) throw error;
-  return [...new Set((data || []).map((row) => String(row.title || "").slice(0, 150)).filter(Boolean))];
+  return data;
+}
+export async function recentTitles(client: SupabaseClient) {
+  const results = await Promise.all(["videos", "studio_upload_history"].map(table =>
+    client.from(table).select("title,created_at").order("created_at", { ascending: false }).limit(35)));
+  for (const result of results) if (result.error) throw result.error;
+  const rows = results.flatMap(result => result.data || []).sort((a,b) => String(b.created_at).localeCompare(String(a.created_at)));
+  return [...new Set(rows.map(row => String(row.title || "").slice(0, 150)).filter(Boolean))].slice(0, 35);
 }
 export const STUDIO_DAILY_LIMIT = Math.max(1, Math.min(20, Number(process.env.STUDIO_DAILY_LIMIT || 6) || 6));
 export function lagosStartOfDay(): string {
@@ -127,10 +135,10 @@ export function lagosStartOfDay(): string {
   return new Date(get("year") + "-" + get("month") + "-" + get("day") + "T00:00:00+01:00").toISOString();
 }
 export async function quotaOf(client: SupabaseClient) {
-  const { count, error } = await client.from("videos").select("id", { count: "exact", head: true })
-    .gte("created_at", lagosStartOfDay());
-  if (error) throw error;
-  return { used: count ?? 0, limit: STUDIO_DAILY_LIMIT, timezone: "Africa/Lagos" };
+  const results = await Promise.all(["videos", "studio_upload_history"].map(table => client.from(table).select("id").gte("created_at", lagosStartOfDay())));
+  for (const result of results) if (result.error) throw result.error;
+  const used = new Set(results.flatMap(result => (result.data || []).map(row => row.id))).size;
+  return { used, limit: STUDIO_DAILY_LIMIT, timezone: "Africa/Lagos" };
 }
 
 export function studioDispatchAvailable() {
