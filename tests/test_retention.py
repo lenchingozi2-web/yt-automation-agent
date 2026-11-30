@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from studio_maintenance import attention_action, expiration_flags
+from studio_maintenance import attention_action, expiration_flags, ready_for_upload_cleanup
 
 now = datetime(2026, 11, 3, tzinfo=timezone.utc)
 old = (now - timedelta(days=100)).isoformat()
@@ -30,6 +30,14 @@ for status in ("awaiting_review", "pending", "uploading", "uploaded"):
 assert attention_action({"status": "rendering", "publish_status": "failed"}) is None
 assert attention_action({**published, "publish_status": "failed"}) is None
 assert attention_action({**published, "thumbnail_publish_status": "failed"}) == "dismiss_thumbnail"
+ready = {**published, "publish_status": "uploaded", "thumbnail_publish_status": "uploaded"}
+assert ready_for_upload_cleanup(ready, set())
+assert not ready_for_upload_cleanup(ready, {ready["id"]})
+assert not ready_for_upload_cleanup({**ready, "youtube_url": ""}, set())
+assert not ready_for_upload_cleanup({**ready, "status": "pending"}, set())
+assert not ready_for_upload_cleanup({**ready, "publish_status": "upload_uncertain"}, set())
+for state in ("pending", "failed", "retry"):
+    assert not ready_for_upload_cleanup({**ready, "thumbnail_publish_status": state}, set())
 print("Retention and queue cleanup safety tests passed")
 
 # Deleting a Studio record must eventually remove only its orphaned media.

@@ -688,6 +688,14 @@ def set_youtube_thumbnail(video_id: str, image_path: Path) -> None:
     ).execute()
 
 
+def cleanup_after_upload(client):
+    try:
+        from studio_maintenance import cleanup_uploaded_productions
+        cleanup_uploaded_productions(client)
+    except Exception as error:
+        print(f"[retention] immediate cleanup deferred: {type(error).__name__}", flush=True)
+
+
 def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
     details = stored_metadata(video)
     attempts = int(details.get("thumbnail_publish_attempts") or 0) + 1
@@ -727,6 +735,7 @@ def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
                                         if waiting else None),
                     progress_note=note)
         print("[youtube]", note, flush=True)
+        cleanup_after_upload(client)
         return False
     save_fields(client, video, thumbnail_publish_status="uploaded", thumbnail_publish_attempts=attempts,
                 thumbnail_retry_at=None, progress_note="YouTube accepted the custom thumbnail.")
@@ -734,11 +743,7 @@ def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
     # The upload and custom thumbnail are now confirmed. Archive the local
     # production and remove every Studio media object; maintenance retries if
     # storage is temporarily unavailable. Never delete from YouTube.
-    try:
-        from studio_maintenance import cleanup_uploaded_productions
-        cleanup_uploaded_productions(client)
-    except Exception as error:
-        print(f"[retention] immediate cleanup deferred: {type(error).__name__}", flush=True)
+    cleanup_after_upload(client)
     return True
 
 
@@ -1160,9 +1165,10 @@ def process(video: dict[str, Any], supabase) -> None:
     originals = original_scenes.get(target_scene, [])
     size = None
     bitrate = None
+    storage_cap = None
     target = details.get("duration_seconds")
     if not parent and target:
-        preflight_long_video_storage(
+        storage_cap = preflight_long_video_storage(
             supabase, video_id, float(target),
             os.getenv("SUPABASE_VIDEO_BUCKET", "renders"),
         )
@@ -1235,6 +1241,12 @@ def process(video: dict[str, Any], supabase) -> None:
         runtime = sum(float(item["duration"]) for item in original_timeline) if parent else sum(durations)
         # Keep long masters practical on a shared free storage budget.
         bitrate = min(8000, max(2700, int(260_000_000 * 8 / max(runtime, 1) / 1000 - 160)))
+        # Narration determines the actual duration; check again before rendering.
+        if not parent and (storage_cap is not None or runtime >= 600):
+            storage_cap = preflight_long_video_storage(supabase, video_id, min(1800, max(600, runtime)),
+                                                       os.getenv("SUPABASE_VIDEO_BUCKET", "renders"))
+            bitrate = min(bitrate, storage_cap) if storage_cap is not None else bitrate
+            print(f"[storage] final scene bitrate ceiling: {bitrate} kb/s; voice unchanged", flush=True)
     ledger = None if mode == "audio" else read_footage_ledger(supabase)
     recent_footage = set() if mode == "audio" else footage_history(supabase, video_id)
     recent_footage.update(ledger or {})

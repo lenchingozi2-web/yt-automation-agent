@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -53,45 +54,62 @@ def check_media_budget(client, video_id: str, *, required: int, preview_bucket: 
         used += sum(int((item.get("metadata") or {}).get("size") or 0)
                     for item in media_objects(client, MASTER_BUCKET)
                     if not master_digest or not item["name"].startswith(current_master))
+    thumb_bucket = os.getenv("SUPABASE_THUMBNAIL_BUCKET", "thumbnails")
+    if bucket_exists(client, thumb_bucket):
+        used += sum(int((item.get("metadata") or {}).get("size") or 0)
+                    for item in media_objects(client, thumb_bucket))
     if used + required > STORAGE_BUDGET:
-        raise ValueError("Studio media storage is nearly full. Clear expired media before rendering this video.")
+        raise ValueError(f"Studio media storage is nearly full: this render needs {required / 1048576:.0f} MiB, "
+                         f"but {max(0, STORAGE_BUDGET - used) / 1048576:.0f} MiB is available. "
+                         "Publish or remove unused Studio productions before trying again.")
 
 
 
-def preflight_long_video_storage(client, video_id: str, duration_seconds: float, preview_bucket: str = "renders") -> None:
-    """Reject only clearly impossible HD capacity, before costly long narration.
+def available_media_bytes(client, video_id: str, preview_bucket: str = "renders") -> int:
+    """Conservative inventory including private masters and hidden thumbnails."""
+    used = sum(int((item.get("metadata") or {}).get("size") or 0)
+               for item in media_objects(client, preview_bucket)
+               if item.get("name") != f"{video_id}.mp4")
+    if bucket_exists(client, MASTER_BUCKET):
+        # Include old parts, even when owned by this ID, until removed.
+        used += sum(int((item.get("metadata") or {}).get("size") or 0)
+                    for item in media_objects(client, MASTER_BUCKET))
+    thumb_bucket = os.getenv("SUPABASE_THUMBNAIL_BUCKET", "thumbnails")
+    if bucket_exists(client, thumb_bucket):
+        used += sum(int((item.get("metadata") or {}).get("size") or 0)
+                    for item in media_objects(client, thumb_bucket))
+    return max(0, STORAGE_BUDGET - used)
 
-    This is a lower bound, not a promise that final output will fit. The exact
-    byte total is still verified by save_upload_master after rendering.
-    """
+
+def long_video_bitrate(available: int, duration_seconds: float) -> int:
+    # Reserve a browser-preview object, 24 MiB for muxing/checkpoints and
+    # per-scene VBV bursts, plus 12% margin for independent encoded scenes.
+    # Preserve 160 kb/s AAC audio and the original full-resolution dimensions.
+    budget = available - OBJECT_LIMIT - 24 * 1024 * 1024
+    return int(budget * 8 / max(duration_seconds, 1) / 1000 / 1.12 - 160)
+
+
+def preflight_long_video_storage(client, video_id: str, duration_seconds: float, preview_bucket: str = "renders") -> int | None:
+    """Compute a storage-backed picture bitrate before voice and render work."""
     if not 600 <= duration_seconds <= 1800:
-        return
-    # At even an extremely restrained 850 kb/s + one browser preview, a
-    # continuous 1080p long video cannot fit below this storage floor.
-    minimum_bytes = int(duration_seconds * 850_000 / 8) + min(46_000_000, int(duration_seconds * 30_000))
-    try:
-        has_master = bucket_exists(client, MASTER_BUCKET)
-        used = sum(int((item.get("metadata") or {}).get("size") or 0)
-                   for item in media_objects(client, preview_bucket)
-                   if item.get("name") != f"{video_id}.mp4")
-        if has_master:
-            used += sum(int((item.get("metadata") or {}).get("size") or 0)
-                        for item in media_objects(client, MASTER_BUCKET)
-                        if not str(item.get("name", "")).startswith(video_id + "-"))
-        available = max(0, STORAGE_BUDGET - used)
-    except Exception as error:
-        print(f"[storage] preliminary capacity check unavailable: {type(error).__name__}", flush=True)
-        return
-    print(f"[storage] long-form preliminary budget: {available // (1024 * 1024)} MiB free; "
-          f"absolute minimum {minimum_bytes // (1024 * 1024)} MiB "
-          f"for {duration_seconds / 60:.1f} minutes", flush=True)
-    if available < minimum_bytes:
+        return None
+    available = available_media_bytes(client, video_id, preview_bucket)
+    cap = long_video_bitrate(available, duration_seconds)
+    if cap < 850:
+        reclaim_expired_uploaded_media(client, video_id)
+        available = available_media_bytes(client, video_id, preview_bucket)
+        cap = long_video_bitrate(available, duration_seconds)
+    print(f"[storage] long-form capacity: {available // (1024 * 1024)} MiB free; "
+          f"picture bitrate ceiling {cap} kb/s for {duration_seconds / 60:.1f} minutes", flush=True)
+    if cap < 850:
+        needed = int(duration_seconds * (850 + 160) * 1000 / 8 * 1.12) + OBJECT_LIMIT + 24 * 1024 * 1024
         raise ValueError(
-            f"Not enough Studio storage for a {duration_seconds / 60:.0f}-minute full-quality video. "
-            f"Only {available // (1024 * 1024)} MiB is free. "
-            f"At least {minimum_bytes // (1024 * 1024)} MiB is needed before narration begins. "
-            "Delete unused videos or confirmed-expired media; no video quality was reduced."
+            f"Not enough Studio storage for a {duration_seconds / 60:.0f}-minute full-resolution video. "
+            f"Only {available // (1024 * 1024)} MiB is free; at least "
+            f"{needed // (1024 * 1024)} MiB is needed before narration begins. "
+            "Publish or remove unused Studio productions."
         )
+    return cap
 
 
 def reclaim_expired_uploaded_media(client, video_id: str) -> int:
@@ -100,7 +118,7 @@ def reclaim_expired_uploaded_media(client, video_id: str) -> int:
     On-demand cleanup uses the same policy as nightly retention and never touches
     unapproved videos or the source of an active revision.
     """
-    from studio_maintenance import clean_row, expiration_flags, metadata, video_rows
+    from studio_maintenance import clean_row, cleanup_uploaded_productions, expiration_flags, metadata, video_rows
 
     now = datetime.now(timezone.utc)
     pinned = set()
@@ -109,9 +127,11 @@ def reclaim_expired_uploaded_media(client, video_id: str) -> int:
             revision = metadata(item).get("revision")
             if isinstance(revision, dict) and revision.get("original_media"):
                 pinned.update(str(revision.get(key)) for key in ("parent_id", "root_id") if revision.get(key))
-        reclaimed = 0
+        reclaimed = cleanup_uploaded_productions(client)
         for row in video_rows(client, ["completed"]):
             if str(row.get("id")) == video_id or str(row.get("id")) in pinned:
+                continue
+            if metadata(row).get("thumbnail_publish_status") in {"pending", "retry", "failed"}:
                 continue
             archive_video, _ = expiration_flags(row, now)
             if not archive_video:

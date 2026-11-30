@@ -34,9 +34,9 @@ export async function GET(request: Request) {
       buckets.push({ name, bytes, count, available: !unavailable || count > 0, partial,
         ...(unavailable ? { error: "Some storage objects could not be listed." } : {}) });
     }
-    return NextResponse.json({ ok: true, buckets, retention: {
-      published_preview_hours: 12, published_thumbnail_days: 90, unpublished: "Retained until safely backed up or manually removed.",
-      metadata: "Retained indefinitely.", cleanup: "Scheduled daily at midnight WAT.",
+    return NextResponse.json({ ok: true, buckets, budget_bytes: 800 * 1024 * 1024, retention: {
+      published_preview_hours: 0, published_thumbnail_days: 0, unpublished: "Retained until uploaded or manually removed.",
+      metadata: "Only a small upload-history record is retained.", cleanup: "Immediately after a confirmed YouTube upload and thumbnail; nightly fallback at midnight WAT.",
     }, immediate_dispatch_available: studioDispatchAvailable() },
       { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

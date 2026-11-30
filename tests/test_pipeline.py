@@ -697,12 +697,21 @@ class LongVideoPreflightRegression(unittest.TestCase):
         client = Mock()
         data = [{"name": "other-video.mp4", "metadata": {"size": STORAGE_BUDGET - 75_000_000}}]
         with (patch("studio_master.bucket_exists", return_value=False),
-              patch("studio_master.media_objects", return_value=iter(data))):
+              patch("studio_master.media_objects", side_effect=lambda *a, **k: iter(data)),
+              patch("studio_master.reclaim_expired_uploaded_media", return_value=0)):
             with self.assertRaisesRegex(ValueError, "Not enough Studio storage"):
                 preflight_long_video_storage(client, "current-video", 1200)
         with (patch("studio_master.bucket_exists", return_value=False),
               patch("studio_master.media_objects", return_value=iter([]))):
             preflight_long_video_storage(client, "current-video", 1200)
+
+    def test_30_minute_video_fits_remaining_storage_without_reducing_audio(self):
+        from studio_master import long_video_bitrate, OBJECT_LIMIT
+        available = 534 * 1024 * 1024
+        cap = long_video_bitrate(available, 1800)
+        self.assertGreater(cap, 1700)
+        self.assertLess(cap, 2700)
+        self.assertLess(int((cap + 160) * 1000 * 1800 / 8 * 1.12) + OBJECT_LIMIT + 24 * 1024 * 1024, available)
 
     def test_short_videos_skip_approximate_long_video_preflight(self):
         from studio_master import preflight_long_video_storage
@@ -719,7 +728,7 @@ class DailyStorageBudgetRegression(unittest.TestCase):
         client = Mock()
         client.table.return_value.select.return_value.order.return_value.limit.return_value.execute.return_value = SimpleNamespace(data=[])
         client.table.return_value.select.return_value.eq.return_value.execute.return_value = SimpleNamespace(data=[])
-        client.table.return_value.select.return_value.gte.return_value.execute.return_value = SimpleNamespace(count=0)
+        client.table.return_value.select.return_value.gte.return_value.execute.return_value = SimpleNamespace(data=[], count=0)
 
         def inventory(_client, bucket):
             if bucket == "studio-masters":

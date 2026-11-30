@@ -87,8 +87,12 @@ def expiration_flags(row: dict[str, Any], now: datetime) -> tuple[bool, bool]:
     return archive_video, archive_thumbnail
 
 
-def clean_row(client: Any, row: dict[str, Any], now: datetime, dry_run: bool = False, *, has_master_bucket: bool | None = None) -> dict[str, Any]:
+def clean_row(client: Any, row: dict[str, Any], now: datetime, dry_run: bool = False, *, has_master_bucket: bool | None = None, release_confirmed_video: bool = False) -> dict[str, Any]:
     archive_video, archive_thumbnail = expiration_flags(row, now)
+    if release_confirmed_video:
+        data = metadata(row)
+        archive_video = (row.get("status") == "completed" and data.get("publish_status") == "uploaded"
+                         and confirmed_upload(data) and not data.get("preview_expired_at"))
     video_id = str(row["id"])
     outcome = {"id": video_id, "video": archive_video, "thumbnail": archive_thumbnail}
     data = metadata(row)
@@ -272,13 +276,29 @@ def delete_confirmed_uploads(client: Any, rows: list[dict], pinned: set[str], dr
     return removed
 
 
+def release_confirmed_video_payloads(client: Any, rows: list[dict], pinned: set[str], dry_run: bool, *, has_master_bucket: bool) -> None:
+    """If a thumbnail still needs attention, preserve only the thumbnail and row."""
+    for row in rows:
+        data = metadata(row)
+        if (row.get("status") == "completed" and data.get("publish_status") == "uploaded"
+                and confirmed_upload(data) and str(row["id"]) not in pinned
+                and not ready_for_upload_cleanup(row, pinned)):
+            result = clean_row(client, row, datetime.now(timezone.utc), dry_run, has_master_bucket=has_master_bucket,
+                               release_confirmed_video=True)
+            if result["video"]:
+                print("[retention] confirmed upload video payload released; thumbnail retained:", row["id"], flush=True)
+
+
 def cleanup_uploaded_productions(client: Any) -> int:
     from studio_master import MASTER_BUCKET, bucket_exists
     pinned = {str(revision[key]) for row in video_rows(client, ["pending", "rendering"])
               if isinstance(revision := metadata(row).get("revision"), dict)
               and revision.get("original_media") for key in ("parent_id", "root_id") if revision.get(key)}
-    return delete_confirmed_uploads(client, list(video_rows(client, ["completed"])),
-                                    pinned, False, has_master_bucket=bucket_exists(client, MASTER_BUCKET))
+    rows = list(video_rows(client, ["completed"]))
+    master = bucket_exists(client, MASTER_BUCKET)
+    count = delete_confirmed_uploads(client, rows, pinned, False, has_master_bucket=master)
+    release_confirmed_video_payloads(client, rows, pinned, False, has_master_bucket=master)
+    return count
 
 
 def cleanup_orphan_media(client: Any, now: datetime, dry_run: bool, *,
@@ -389,6 +409,7 @@ def main() -> None:
     has_master_bucket = bucket_exists(client, MASTER_BUCKET)
     rows = list(video_rows(client, ["completed", "failed"]))
     delete_confirmed_uploads(client, rows, pinned, args.dry_run, has_master_bucket=has_master_bucket)
+    release_confirmed_video_payloads(client, rows, pinned, args.dry_run, has_master_bucket=has_master_bucket)
     rows = [row for row in rows if not ready_for_upload_cleanup(row, pinned)]
     if args.clear_attention or any(metadata(row).get("discard_requested_at") for row in rows):
         clear_attention(client, rows, pinned, args.dry_run, args.clear_attention, has_master_bucket=has_master_bucket)

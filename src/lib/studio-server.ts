@@ -69,10 +69,20 @@ function scriptPayload(draft: Draft) {
     tags: draft.tags, sources: draft.sources, community_post: draft.community_post, video_url: "", youtube_url: "", error_message: "" } };
 }
 export async function checkPreviewCapacity(client: SupabaseClient) {
-  const { data: stored, error: storageError } = await client.storage.from(process.env.SUPABASE_VIDEO_BUCKET || "renders").list("", { limit: 1000 });
-  if (!storageError && stored && stored.reduce((sum, obj) => sum + (Number(obj.metadata?.size) || 0), 0) >= 800 * 1024 * 1024) {
-    throw new StudioRequestError("Preview storage is nearly full. Publish or safely archive older videos before queueing another.", 507);
+  let used = 0;
+  const names = [process.env.SUPABASE_VIDEO_BUCKET || "renders", process.env.SUPABASE_THUMBNAIL_BUCKET || "thumbnails", "studio-masters"];
+  for (const name of names) {
+    for (let offset = 0; ; offset += 200) {
+      const { data, error } = await client.storage.from(name).list("", { limit: 200, offset });
+      if (error) {
+        if (name === "studio-masters" && offset === 0 && (String(error.statusCode) === "404" || /bucket not found/i.test(error.message))) break;
+        throw new StudioRequestError("Could not verify Studio's available storage. Try again shortly.", 503);
+      }
+      used += (data || []).reduce((sum, item) => sum + (Number(item.metadata?.size) || 0), 0);
+      if (!data || data.length < 200) break;
+    }
   }
+  if (used >= 800 * 1024 * 1024) throw new StudioRequestError("Studio media storage is nearly full. Publish or remove unused Studio productions before queueing another.", 507);
 }
 export async function safeInsertVideo(client: SupabaseClient, approved: unknown, userId?: string, jobId?: string, revision?: VideoRevision) {
   if (jobId && await archivedUpload(client, jobId)) throw new StudioRequestError("This production is already uploaded to YouTube and its Studio files were cleaned up.", 409);

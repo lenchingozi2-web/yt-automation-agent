@@ -15,6 +15,7 @@ import { SceneEditor } from "./components/scene-editor";
 type Quota = { used: number; limit: number };
 type StorageInfo = {
   buckets: { name: string; bytes: number; count: number; available: boolean; partial: boolean; error?: string }[];
+  budget_bytes?: number;
   retention: { published_preview_hours: number; published_thumbnail_days: number };
   immediate_dispatch_available: boolean;
 };
@@ -290,14 +291,15 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             <strong>{storageLabel}</strong>
             {storageIncomplete && <p role="status">Partial inventory; some stored media could not be measured.</p>}
             {storage && <details><summary>Storage breakdown</summary>{storage.buckets.map(bucket => <p key={bucket.name}>{bucket.name}: {bucket.available ? `${(bucket.bytes / 1048576).toFixed(1)} MiB · ${bucket.count} files${bucket.partial ? " (partial)" : ""}` : "Unavailable"}</p>)}</details>}
-            {storage && <p>Midnight WAT cleanup removes stored copies of videos uploaded to YouTube at least {storage.retention.published_preview_hours} hours earlier.</p>}
+            {storage && !storageIncomplete && <p>{Math.max(0, ((storage.budget_bytes ?? 800 * 1048576) - bytes) / 1048576).toFixed(1)} MiB available of the 800 MiB render budget.</p>}
+            {storage && <p>Studio deletes its local video and hidden master as soon as YouTube accepts the upload, and removes the thumbnail and queue entry once its thumbnail is confirmed. Unuploaded videos are kept. Midnight WAT cleanup retries unfinished removal.</p>}
             <button className="text-button" disabled={storageLoading} onClick={() => void refreshStorage()}>
               {storageLoading ? "Checking storage…" : "Refresh usage"}
             </button>
             {storage?.immediate_dispatch_available && <button type="button" className="text-button" disabled={!!busy} onClick={() => void action("cleanup", async () => {
               const result = await request<{ message: string }>("/api/storage", { method: "POST" });
               setFeedback({ kind: "success", message: result.message });
-            })}>{busy === "cleanup" ? "Starting cleanup…" : "Clean expired media"}</button>}
+            })}>{busy === "cleanup" ? "Starting cleanup…" : "Clean uploaded media"}</button>}
           </article>
         </section>
         <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
