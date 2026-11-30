@@ -3,26 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
-import { Film, HardDrive, LoaderCircle, Newspaper, Plus, Workflow } from "lucide-react";
+import { LoaderCircle, Newspaper, Plus } from "lucide-react";
 import { getSupabaseClient } from "@/src/lib/supabase";
 import { normalizeDraft, normalizeVideo, toSafeMessage, type Draft, type StudioVideo } from "@/src/lib/studio";
-import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, STUDIO_STORAGE_BUDGET_BYTES } from "@/src/lib/studio-limits";
+import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
 import { Brand, Notice, PolicyLinks, SignIn, type Feedback } from "./components/studio-shell";
 import { Composer } from "./components/composer";
 import { ProductionQueue, type RevisionInput } from "./components/production-queue";
 import { SceneEditor } from "./components/scene-editor";
+import { StudioOverview, type StorageInfo } from "./components/studio-overview";
 
 type Quota = { used: number; limit: number };
-type StorageInfo = {
-  buckets: { name: string; bytes: number; count: number; available: boolean; partial: boolean; error?: string }[];
-  budget_bytes?: number;
-  retention: { published_preview_hours: number; published_thumbnail_days: number };
-  immediate_dispatch_available: boolean;
-};
 type QueueData = { videos: StudioVideo[]; quota: Quota; version?: string | null };
 type QueueResponse = QueueData | { unchanged: true; version: string };
 type InstallEvent = Event & { prompt: () => Promise<unknown> };
-const WORKFLOW = "https://github.com/lenchingozi2-web/yt-automation-agent/actions/workflows/daily_video.yml";
 
 function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit) => Promise<T>) {
   const [data, setData] = useState<QueueData | null>(null);
@@ -134,10 +128,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     return result as T;
   }, []);
   const { data, storage, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo } = useWorkspace(user, request);
-  const availableBuckets = storage?.buckets.filter((bucket) => bucket.available) ?? [];
-  const bytes = availableBuckets.reduce((total, bucket) => total + bucket.bytes, 0);
-  const storageIncomplete = storage?.buckets.some(bucket => !bucket.available || bucket.partial || bucket.error) ?? false;
-  const storageLabel = storageLoading && !storage ? "Checking…" : availableBuckets.length ? (storageIncomplete ? "≥ " : "") + (bytes / 1048576).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MiB" : "Unavailable";
+
 
   function edit(next: Draft) {
     draftId.current = crypto.randomUUID();
@@ -275,33 +266,11 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         </section>
         <Link className="button button-secondary self-start min-[651px]:hidden" href="/briefing"><Newspaper size={16} /> Daily Briefing</Link>
 
-        <section className="metrics" aria-label="Studio overview">
-          <article className="metric">
-            <div className="metric-label"><Workflow size={17} /> Daily automation</div>
-            <strong>Renders for review</strong>
-            <a href={WORKFLOW} target="_blank" rel="noreferrer">View runs on GitHub ↗</a>
-          </article>
-          <article className="metric">
-            <div className="metric-label"><Film size={17} /> Today’s production</div>
-            <strong>{data?.quota ? `${data.quota.used} / ${data.quota.limit}` : error ? "Unavailable" : "—"}</strong>
-            <p>Resets at midnight WAT</p>
-          </article>
-          <article className="metric">
-            <div className="metric-label"><HardDrive size={17} /> Media storage</div>
-            <strong>{storageLabel}</strong>
-            {storageIncomplete && <p role="status">Partial inventory; some stored media could not be measured.</p>}
-            {storage && <details><summary>Storage breakdown</summary>{storage.buckets.map(bucket => <p key={bucket.name}>{bucket.name}: {bucket.available ? `${(bucket.bytes / 1048576).toFixed(1)} MiB · ${bucket.count} files${bucket.partial ? " (partial)" : ""}` : "Unavailable"}</p>)}</details>}
-            {storage && !storageIncomplete && <p>{Math.max(0, ((storage.budget_bytes ?? STUDIO_STORAGE_BUDGET_BYTES) - bytes) / 1048576).toFixed(1)} MiB available of the {((storage.budget_bytes ?? STUDIO_STORAGE_BUDGET_BYTES) / 1048576).toFixed(0)} MiB render budget.</p>}
-            {storage && <p>Studio deletes its local video and hidden master as soon as YouTube accepts the upload, and removes the thumbnail and queue entry once its thumbnail is confirmed. Unuploaded videos are kept. Midnight WAT cleanup retries unfinished removal.</p>}
-            <button className="text-button" disabled={storageLoading} onClick={() => void refreshStorage()}>
-              {storageLoading ? "Checking storage…" : "Refresh usage"}
-            </button>
-            {storage?.immediate_dispatch_available && <button type="button" className="text-button" disabled={!!busy} onClick={() => void action("cleanup", async () => {
-              const result = await request<{ message: string }>("/api/storage", { method: "POST" });
-              setFeedback({ kind: "success", message: result.message });
-            })}>{busy === "cleanup" ? "Starting cleanup…" : "Clean uploaded media"}</button>}
-          </article>
-        </section>
+        <StudioOverview quota={data?.quota} storage={storage} storageLoading={storageLoading} error={!!error} busy={busy}
+          refreshStorage={() => void refreshStorage()} cleanup={() => void action("cleanup", async () => {
+            const result = await request<{ message: string }>("/api/storage", { method: "POST" });
+            setFeedback({ kind: "success", message: result.message });
+          })} />
         <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
         <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
         <ProductionQueue

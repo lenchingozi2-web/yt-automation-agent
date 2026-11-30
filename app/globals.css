@@ -103,13 +103,29 @@ h3 { font-weight: 620; }
 .workspace-heading p { color: var(--muted); margin-top: 10px; font-size: 1.01rem; }
 .workspace-heading .button { flex: none; }
 .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 24px; }
-.metric { min-width: 0; display: grid; gap: 5px; padding: 16px 18px 14px; background: linear-gradient(135deg,#1b2723,var(--panel) 70%); border: 1px solid var(--line); border-radius: 13px; }
+.metric { min-width: 0; display: grid; align-content: start; gap: 5px; padding: 16px 18px 14px; background: linear-gradient(135deg,#1b2723,var(--panel) 70%); border: 1px solid var(--line); border-radius: 13px; }
 .metric-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .84rem; }
 .metric-label svg { color: var(--accent); }
 .metric strong { font-size: clamp(1rem, 2.5vw, 1.45rem); letter-spacing: -.035em; font-weight: 640; line-height: 1.25; overflow-wrap: anywhere; }
 .metric p, .metric a, .metric .text-button { font-size: .8rem; color: var(--muted); }
 .metric a, .metric .text-button { justify-self: start; min-height: 24px; padding: 0; border: 0; font-weight: 550; color: var(--accent); }
 .metric a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.storage-usage { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 8px; }
+.storage-usage > span { color: var(--muted); font-size: .78rem; }
+.storage-track { height: 5px; overflow: hidden; border-radius: 6px; background: #303d38; }
+.storage-fill { height: 100%; border-radius: inherit; background: var(--green); transition: width 220ms ease; }
+.storage-fill-warning { background: var(--accent); }
+.metric .storage-toggle { justify-self: start; min-height: 32px; gap: 5px; }
+.storage-toggle svg { transition: transform 150ms ease; }
+.storage-chevron-open { transform: rotate(180deg); }
+.storage-details { grid-column: 1 / -1; gap: 9px; }
+.storage-details[hidden] { display: none; }
+.storage-breakdown { display: grid; gap: 6px; margin: 0; font-size: .8rem; }
+.storage-breakdown > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.storage-breakdown dt { color: var(--muted); }
+.storage-breakdown dd { margin: 0; }
+.storage-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
+.storage-actions .button { min-height: 38px; font-size: .8rem; }
 .panel { border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
 .composer { padding: clamp(16px, 4vw, 26px); margin-bottom: 24px; }
 .section-heading { display: flex; gap: 12px; align-items: center; }
@@ -250,11 +266,12 @@ h3 { font-weight: 620; }
   .header-inner nav { display: none; }
   .workspace-heading { align-items: start; }
   .workspace-heading .button { display: none; }
-  .metrics { gap: 6px; }
-  .metric { padding: 10px 8px; }
-  .metric-label { gap: 5px; font-size: .73rem; }
-  .metric-label svg { width: 13px; height: 13px; }
-  .metric p, .metric a, .metric .text-button { font-size: .7rem; }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 12px; }
+  .metric { padding: 12px; }
+  .metric-storage { grid-column: 1 / -1; }
+  .metric-label { gap: 6px; font-size: .78rem; }
+  .metric-label svg { width: 15px; height: 15px; }
+  .metric p, .metric a, .metric .text-button { font-size: .75rem; }
   .queue-search { width: 100%; }
   .auth-main { grid-template-columns: minmax(0, 1fr); max-width: 510px; padding-top: 18px; }
   .auth-visual { display: none; }
