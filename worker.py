@@ -30,7 +30,8 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 from supabase import create_client
 from studio_media import contextual_searches, footage_intent, footage_relevance, prepare_stock_image, verify_thumbnail, visual_words
-from studio_brand import BRAND_VERSION, PRESENTER_VERSION, branded_thumbnail, presenter_clip, read_phonemes
+from studio_brand import BRAND_VERSION, branded_thumbnail, read_phonemes
+from studio_presenter import VERSION as PRESENTER_VERSION, presenter_clip
 from studio_audio import (BACKUP_VOICE, MIN_NARRATION_WPM, PITCH, RATE, VOICE, NarrationUnavailable,
                           make_audio, narration_gain, probe, retime_srt, scale_captions, timed_caption_cues, validate_audio)
 from studio_maintenance import metadata as stored_metadata, preview_filename
@@ -1308,6 +1309,7 @@ def process(video: dict[str, Any], supabase) -> None:
     replacement_timeline = []
     visual_windows = []
     cta_seen = False
+    planned_presenter_seconds = 0.0
     def collect_scene(clip, metadata):
         # Only the coordinator updates the ordered timeline and removes input files.
         for footage in metadata["raw"]:
@@ -1396,6 +1398,10 @@ def process(video: dict[str, Any], supabase) -> None:
                 scene_windows.append((frames / 30, bool(match)))
             if keep_audio and scene.get("footage_override") and not clip_ids:
                 raise ValueError(f"No stock media matched your requested footage for scene {logical}. Try a different search term.")
+            planned_presenter_seconds += sum(n/30 for source,n in zip(raw,lengths)
+                                             if source.name.startswith("presenter_"))
+            if planned_presenter_seconds > 30:
+                raise ValueError("The seated presenter exceeds the 30-second CPU budget. More matching supporting footage is required.")
             metadata = {"raw": raw, "logical": logical, "seconds": seconds, "srt": srt,
                         "clip_ids": clip_ids, "presenter_shots": len(windows) - len(clip_ids),
                         "fallback_seconds": fallback_seconds, "longest_fallback_seconds": longest_fallback,

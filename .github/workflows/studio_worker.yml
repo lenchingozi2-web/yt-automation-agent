@@ -22,7 +22,7 @@ on:
     types: [render_video]
   push:
     branches: [main]
-    paths: [worker.py, studio_brand.py, studio_maintenance.py, studio_audio.py, studio_kokoro.py, requirements-kokoro.txt, studio_revision.py, studio_retry.py, studio_publish.py, studio_master.py, studio_render_recovery.py, requirements.txt, studio_media.py, studio_pipeline.py, studio_thumbnail_art.py, studio_upload_probe.py, studio_subscription.py, src/lib/studio-dispatch.ts, .github/workflows/studio_worker.yml]
+    paths: [worker.py, studio_brand.py, studio_presenter.py, brand/presenter_seated.webp, brand/presenter_seated_portrait.webp, brand/presenter-models.sha256, scripts/prepare_presenter.sh, requirements-presenter.txt, studio_maintenance.py, studio_audio.py, studio_kokoro.py, requirements-kokoro.txt, studio_revision.py, studio_retry.py, studio_publish.py, studio_master.py, studio_render_recovery.py, requirements.txt, studio_media.py, studio_pipeline.py, studio_thumbnail_art.py, studio_upload_probe.py, studio_subscription.py, src/lib/studio-dispatch.ts, .github/workflows/studio_worker.yml]
   schedule:
     # Immediate workflow dispatch remains the fast path; scheduled runs recover missed dispatches.
     - cron: '2-47/15 * * * *'
@@ -78,6 +78,10 @@ jobs:
             sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg fonts-dejavu-core
           fi
       - uses: actions/setup-python@v5
+        id: presenter-python
+        with:
+          python-version: '3.10'
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: pip
@@ -99,7 +103,19 @@ jobs:
       - name: Verify and prepare the offline Kokoro model
         if: needs.probe.outputs.render == 'true'
         run: python3 studio_kokoro.py --prepare
+      - name: Restore verified speech-driven presenter models
+        uses: actions/cache@v4
+        with:
+          path: |
+            .presenter-runtime/SadTalker/checkpoints
+            .presenter-runtime/SadTalker/gfpgan/weights
+          key: studio-presenter-cpu-v1-${{ hashFiles('brand/presenter-models.sha256') }}
+      - name: Prepare isolated speech-driven presenter
+        env:
+          PRESENTER_SETUP_PYTHON: ${{ steps.presenter-python.outputs.python-path }}
+        run: bash scripts/prepare_presenter.sh
       - uses: actions/setup-node@v4
+        # Presenter dependencies are isolated from the main Python worker.
         with:
           node-version: "24"
       - name: Drain queued videos and retry pending uploads
