@@ -30,7 +30,9 @@ def _run(command, **kwargs):
 
 def runtime():
     root = Path(os.environ.get("STUDIO_PRESENTER_HOME", ROOT / ".presenter-runtime/SadTalker")).resolve()
-    python = Path(os.environ.get("STUDIO_PRESENTER_PYTHON", ROOT / ".presenter-runtime/venv/bin/python")).resolve()
+    # Keep the venv launcher path: resolving its symlink selects system Python
+    # and discards the isolated site-packages that contain the neural model.
+    python = Path(os.environ.get("STUDIO_PRESENTER_PYTHON", ROOT / ".presenter-runtime/venv/bin/python")).absolute()
     if not python.is_file() or not (root / "inference.py").is_file():
         raise RuntimeError("Speech-driven presenter runtime is missing. Run scripts/prepare_presenter.sh before rendering.")
     return root, python

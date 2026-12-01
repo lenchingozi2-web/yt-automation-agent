@@ -5,12 +5,28 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 import wave
+import sys
+import venv
 import numpy as np
 from studio_presenter import extract_window, presenter_clip, validate_clip
 from studio_subscription import presenter_shot_plan
 
 
 class SeatedPresenterTests(unittest.TestCase):
+    def test_model_launch_retains_the_isolated_interpreter_environment(self):
+        from studio_presenter import runtime
+        with TemporaryDirectory() as temporary:
+            root=Path(temporary);environment=root/"venv";model=root/"model"
+            venv.EnvBuilder(with_pip=False,symlinks=True).create(environment)
+            model.mkdir();(model/"inference.py").touch()
+            launcher=environment/"bin/python"
+            with patch.dict(os.environ,{"STUDIO_PRESENTER_HOME":str(model),
+                                        "STUDIO_PRESENTER_PYTHON":str(launcher)}):
+                _,python=runtime()
+            prefix=subprocess.check_output([str(python),"-c","import sys; print(sys.prefix)"],text=True).strip()
+            self.assertEqual(Path(prefix),environment)
+            self.assertEqual(python,launcher)
+
     def test_final_pcm_offset_and_context_preserve_stereo_samples(self):
         with TemporaryDirectory() as directory:
             source,target=(Path(directory)/n for n in ("source.wav","cut.wav"))
