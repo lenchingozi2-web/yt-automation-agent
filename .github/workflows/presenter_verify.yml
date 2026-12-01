@@ -40,7 +40,7 @@ jobs:
         run: |
           mkdir -p /tmp/presenter-probe
           ffmpeg -v error -y -i .presenter-runtime/SadTalker/examples/driven_audio/bus_chinese.wav -t 2 -ar 48000 -ac 1 /tmp/presenter-probe/speech.wav
-          python - <<'PY'
+          .presenter-runtime/venv/bin/python - <<'PY'
           from pathlib import Path
           from studio_presenter import presenter_clip, validate_clip
           directory = Path('/tmp/presenter-probe')
