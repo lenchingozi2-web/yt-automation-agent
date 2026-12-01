@@ -1,0 +1,51 @@
+name: Seated presenter verification
+on:
+  pull_request:
+    paths:
+      - studio_presenter.py
+      - requirements-presenter.txt
+      - scripts/prepare_presenter.sh
+      - brand/presenter*
+      - .github/workflows/presenter_verify.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.10'
+      - name: Install media tools
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .presenter-runtime/SadTalker/checkpoints
+            .presenter-runtime/SadTalker/gfpgan/weights
+          key: studio-presenter-cpu-v1-${{ hashFiles('brand/presenter-models.sha256') }}
+      - name: Prepare isolated real model
+        env:
+          PRESENTER_SETUP_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: bash scripts/prepare_presenter.sh
+      - name: Render and validate two seconds of actual speech
+        run: |
+          mkdir -p /tmp/presenter-probe
+          ffmpeg -v error -y -i .presenter-runtime/SadTalker/examples/driven_audio/bus_chinese.wav -t 2 -ar 48000 -ac 1 /tmp/presenter-probe/speech.wav
+          python - <<'PY'
+          from pathlib import Path
+          from studio_presenter import presenter_clip, validate_clip
+          directory = Path('/tmp/presenter-probe')
+          output = directory/'presenter.mp4'
+          presenter_clip(output,directory/'speech.wav',0,60,False)
+          validate_clip(output,60,(768,432))
+          print('Real speech-driven seated presenter: 60 verified frames at 30fps')
+          PY

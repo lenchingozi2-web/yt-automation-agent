@@ -87,12 +87,20 @@ class VisualQualityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Visual quality check"):
             presenter_visual_quality([(40,True),(15,False),(5,False)],5)
 
-    def test_actual_full_screen_cut_and_stock_before_and_after(self):
+    @patch("worker.presenter_clip")
+    def test_actual_full_screen_cut_and_stock_before_and_after(self, render_host):
         def ffmpeg(*args):
             return subprocess.check_output(["ffmpeg","-v","error","-y",*args],stderr=subprocess.PIPE)
         def image_at(path,time):
             return Image.open(BytesIO(ffmpeg("-ss",str(time),"-i",str(path),"-frames:v","1",
                 "-f","image2pipe","-vcodec","png","-threads","1","-"))).convert("RGB")
+        # This integration test isolates editing and original narration muxing.
+        # Neural inference is covered by the separate real-model workflow.
+        def fixture_host(path, pcm, start_frame, frames, portrait, **kwargs):
+            size = "432x768" if portrait else "768x432"
+            ffmpeg("-f","lavfi","-i",f"color=c=0x987754:s={size}:r=30",
+                   "-frames:v",str(frames),"-c:v","libx264","-threads","1","-pix_fmt","yuv420p",str(path))
+        render_host.side_effect = fixture_host
         with TemporaryDirectory() as tmp:
             directory=Path(tmp)
             pcm=directory/"narration.wav"
