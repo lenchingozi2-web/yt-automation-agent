@@ -1,0 +1,33 @@
+name: Finish the existing Vitamin D preview
+on:
+  push:
+    branches: [repair/vitamin-d-presenter-performance]
+permissions:
+  contents: read
+jobs:
+  update-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install renderer libraries
+        run: |
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core)
+          pip install -r requirements.txt
+      - name: Upgrade only the seated presenter shots and verify the original soundtrack
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python repair_existing_presenter.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-vitamin-d-presenter
+          path: verified-invitation.mp4
+          retention-days: 1
