@@ -1,6 +1,6 @@
 """Seated speech-driven presenter, with the original CTA/fallback shot policy.
 
-The model animates head pose and expression, not hands or body gestures. It reads
+Neural head pose and expression are combined with speech-timed seated body motion. It reads
 final narration PCM; its own audio is discarded so the original voice stays in sync.
 """
 from __future__ import annotations
@@ -13,11 +13,12 @@ import tempfile
 import threading
 import wave
 from PIL import Image
+from studio_presenter_motion import animate_body
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "brand/presenter_seated.webp"
 PORTRAIT_SOURCE = ROOT / "brand/presenter_seated_portrait.webp"
-VERSION = "seated-neural-host-v1"
+VERSION = "seated-neural-host-v2"
 _MODEL_LOCK = threading.Lock()
 
 
@@ -114,7 +115,9 @@ def presenter_clip(path, pcm, start_frame, frames, portrait, *, phonemes=()):
             "-vf", filters, "-frames:v", str(frames), "-an", "-c:v", "libx264",
             "-r", "30", "-fps_mode", "cfr", "-threads", "1", "-preset", "veryfast",
             "-pix_fmt", "yuv420p", str(partial)])
-        validate_clip(partial, frames, size)
-        partial.replace(path)
+        performed = temporary / "performance.mp4"
+        animate_body(partial, performed, audio, frames, size, portrait, start_frame)
+        validate_clip(performed, frames, size)
+        performed.replace(path)
         receipt.write_text(key)
     return path

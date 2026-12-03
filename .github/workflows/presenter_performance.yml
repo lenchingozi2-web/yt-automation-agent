@@ -1,0 +1,57 @@
+name: Verify seated presenter performance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - studio_presenter.py
+      - studio_presenter_motion.py
+      - scripts/prepare_presenter.sh
+      - brand/presenter_seated*.webp
+      - .github/workflows/presenter_performance.yml
+permissions:
+  contents: read
+jobs:
+  performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: presenter-python
+        with:
+          python-version: '3.10'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .presenter-runtime/SadTalker/checkpoints
+            .presenter-runtime/SadTalker/gfpgan/weights
+          key: studio-presenter-cpu-v1-${{ hashFiles('brand/presenter-models.sha256') }}
+      - name: Prepare production model
+        env:
+          PRESENTER_SETUP_PYTHON: ${{ steps.presenter-python.outputs.python-path }}
+        run: |
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          bash scripts/prepare_presenter.sh
+      - name: Render spoken invitation with production model and validate timing
+        run: |
+          mkdir -p output_run/verification
+          ffmpeg -loglevel error -f lavfi -i "flite=text='Subscribe to LenxiQ for more stories like this.':voice=slt" -ar 48000 -ac 2 output_run/verification/voice.wav
+          .presenter-runtime/venv/bin/python - <<'PY'
+          import wave
+          from pathlib import Path
+          from studio_presenter import presenter_clip, validate_clip
+          directory = Path("output_run/verification")
+          voice = directory / "voice.wav"
+          with wave.open(str(voice)) as audio:
+              frames = round(audio.getnframes()*30/audio.getframerate())
+          path = directory / "host.mp4"
+          presenter_clip(path, voice, 0, frames, False)
+          validate_clip(path, frames, (768, 432))
+          PY
+          ffmpeg -loglevel error -i output_run/verification/host.mp4 -i output_run/verification/voice.wav -map 0:v -map 1:a -c:v copy -c:a aac -movflags +faststart output_run/verification/performance.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seated-presenter-performance
+          path: output_run/verification/performance.mp4
+          retention-days: 1
