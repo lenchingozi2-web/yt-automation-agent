@@ -77,7 +77,8 @@ def presenter_clip(path, pcm, start_frame, frames, portrait, *, phonemes=()):
     source = PORTRAIT_SOURCE if portrait else SOURCE
     digest = hashlib.sha256(VERSION.encode()+source.read_bytes())
     with tempfile.TemporaryDirectory(prefix="host-", dir=path.parent) as temporary:
-        temporary = Path(temporary)
+        # Inference runs with the model checkout as cwd; all media paths cross that boundary.
+        temporary = Path(temporary).resolve()
         audio = temporary / "speech.wav"
         extract_window(pcm, audio, start_frame, frames)
         digest.update(audio.read_bytes())

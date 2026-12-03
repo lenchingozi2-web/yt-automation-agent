@@ -65,14 +65,16 @@ class SeatedPresenterTests(unittest.TestCase):
     def test_25fps_model_output_keeps_exact_timing_in_both_formats_and_reuses_cache(self):
         import studio_presenter
         real_run=studio_presenter._run
-        with TemporaryDirectory() as temporary:
-            directory=Path(temporary);pcm=directory/"voice.wav"
+        with TemporaryDirectory(dir=".") as temporary:
+            directory=Path(os.path.relpath(temporary));pcm=directory/"voice.wav"
             with wave.open(str(pcm),"wb") as audio:
                 audio.setparams((1,2,48000,0,"NONE",""));audio.writeframes(bytes(48000*2))
             calls=[]
             def render(command,**kwargs):
                 if "inference.py" not in command:
                     return real_run(command,**kwargs)
+                for option in ("--source_image", "--driven_audio", "--result_dir"):
+                    self.assertTrue(Path(command[command.index(option)+1]).is_absolute())
                 calls.append(command);self.assertNotIn("--still",command)
                 self.assertEqual(command[command.index("--preprocess")+1],"full")
                 result=Path(command[command.index("--result_dir")+1]);result.mkdir()
