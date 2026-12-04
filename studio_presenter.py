@@ -76,7 +76,8 @@ def presenter_clip(path, pcm, start_frame, frames, portrait, *, phonemes=()):
     root, python = runtime()
     size = (432, 768) if portrait else (768, 432)
     source = PORTRAIT_SOURCE if portrait else SOURCE
-    digest = hashlib.sha256(VERSION.encode()+source.read_bytes())
+    profile = VERSION + ("-portrait-v2" if portrait else "")
+    digest = hashlib.sha256(profile.encode()+source.read_bytes())
     with tempfile.TemporaryDirectory(prefix="host-", dir=path.parent) as temporary:
         # Inference runs with the model checkout as cwd; all media paths cross that boundary.
         temporary = Path(temporary).resolve()
@@ -93,11 +94,14 @@ def presenter_clip(path, pcm, start_frame, frames, portrait, *, phonemes=()):
         # Compact repository assets; the upstream compositor accepts PNG/JPEG.
         model_source = temporary / ("source-portrait.png" if portrait else "source.png")
         with Image.open(source) as picture:
+            if portrait:
+                # Give face fitting the final composition, without the surplus wall and floor.
+                picture = picture.crop((170, 400, 770, 1466))
             picture.convert("RGB").save(model_source)
         command = [str(python), "inference.py", "--source_image", str(model_source),
             "--driven_audio", str(audio), "--result_dir", str(results),
             "--checkpoint_dir", str(root/"checkpoints"), "--preprocess", "full",
-            "--size", "256", "--batch_size", "1", "--expression_scale", "1.0", "--cpu"]
+            "--size", "256", "--batch_size", "1", "--expression_scale", "1.07" if portrait else "1.0", "--cpu"]
         environment = {**os.environ, "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"}
         # Encoders may run in parallel; neural model copies must not compete for RAM.
         with _MODEL_LOCK:
@@ -107,9 +111,8 @@ def presenter_clip(path, pcm, start_frame, frames, portrait, *, phonemes=()):
             raise RuntimeError("Presenter model did not return one completed video")
         width, height = size
         # Dedicated vertical composition keeps torso and both hands visible.
-        camera = "crop=600:1066:170:400," if portrait else ""
         filters = (f"fps=30,trim=start=0.2,setpts=PTS-STARTPTS,"
-                   f"{camera}scale={width}:{height}:flags=lanczos,setsar=1")
+                   f"scale={width}:{height}:flags=lanczos,setsar=1")
         partial = temporary / "encoded.mp4"
         _run(["ffmpeg", "-y", "-v", "error", "-i", str(outputs[0]),
             "-vf", filters, "-frames:v", str(frames), "-an", "-c:v", "libx264",

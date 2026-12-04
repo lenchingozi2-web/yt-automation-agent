@@ -4,7 +4,8 @@ import subprocess
 import wave
 
 import numpy as np
-from PIL import Image
+from functools import lru_cache
+from PIL import Image, ImageDraw, ImageFilter
 
 
 def speech_accents(audio, frames):
@@ -26,6 +27,42 @@ def speech_accents(audio, frames):
             for j in range(max(0, i-3), min(frames, i+17)):
                 accents[j] += math.exp(-((j-i-4)/6)**2) * min(1.3, level)
     return accents
+
+
+@lru_cache(maxsize=1)
+def portrait_motion_mask(size):
+    # Coordinates in the final 432x768 seated shot. The resting hand and the
+    # desk are outside the mask. Feather inside the outline to pin the edges.
+    mask = Image.new("L", (432, 768))
+    draw = ImageDraw.Draw(mask)
+    draw.polygon([(181,228),(191,221),(244,221),(259,230),(328,256),
+                  (350,299),(366,342),(386,387),(386,408),(371,428),
+                  (346,451),(314,457),(271,459),(261,450),(267,439),
+                  (263,434),(282,421),(275,408),(279,403),(301,410),
+                  (321,418),(337,399),(320,377),(309,354),(302,414),
+                  (141,415),(130,353),(96,396),(95,409),(57,426),
+                  (42,408),(43,382),(64,345),(87,301),(119,254)], fill=255)
+    soft = mask.filter(ImageFilter.GaussianBlur(2))
+    return Image.composite(soft, Image.new("L", mask.size), mask).resize(size)
+
+
+def portrait_mesh(size, accent, breath):
+    width,height = size
+    def point(x,y):
+        # Rotate the expressive hand around the cuff. The elbow and resting
+        # fingertips provide stable contacts through each small phrase beat.
+        u,v = x*432/width, y*768/height
+        arm = math.exp(-((u-302)/69)**4 - ((v-434)/43)**4)
+        angle = .042*accent*arm
+        dx,dy = u-347,v-438
+        chest = math.exp(-((u-218)/113)**4 - ((v-305)/80)**4)
+        return (x+(dx*(math.cos(angle)-1)+dy*math.sin(angle)+.50*breath*chest)*width/432,
+                y+(-dx*math.sin(angle)+dy*(math.cos(angle)-1)+.86*breath*chest)*height/768)
+    xs=list(range(0,width,12))+[width]
+    ys=list(range(0,height,12))+[height]
+    grid={(x,y):point(x,y) for x in xs for y in ys}
+    return [((l,t,r,b),(*grid[l,t],*grid[l,b],*grid[r,b],*grid[r,t]))
+            for l,r in zip(xs,xs[1:]) for t,b in zip(ys,ys[1:])]
 
 
 def motion_mesh(size, portrait, accent, breath):
@@ -63,10 +100,12 @@ def animate_body(source, output, audio, frames, size, portrait, start_frame):
                         if len(pixels) != width*height*3:
                             raise RuntimeError("Neural presenter video ended before its narration")
                         breath = math.sin((start_frame+index)/30*1.45) + .28*accent
-                        mesh = motion_mesh(size, portrait, accent, breath)
+                        mesh = portrait_mesh(size, accent, breath) if portrait else motion_mesh(size, False, accent, breath)
                         picture = Image.frombytes("RGB", size, pixels)
-                        writer.stdin.write(picture.transform(size, Image.Transform.MESH, mesh,
-                                           Image.Resampling.BILINEAR).tobytes())
+                        moved = picture.transform(size, Image.Transform.MESH, mesh, Image.Resampling.BILINEAR)
+                        if portrait:
+                            moved = Image.composite(moved, picture, portrait_motion_mask(size))
+                        writer.stdin.write(moved.tobytes())
                 finally:
                     writer.stdin.close()
                 if writer.wait():

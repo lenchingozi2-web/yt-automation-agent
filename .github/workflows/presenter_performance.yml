@@ -33,10 +33,25 @@ jobs:
         run: |
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           bash scripts/prepare_presenter.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/cache@v4
+        with:
+          path: .kokoro-models
+          key: studio-kokoro-v1-fp16-signed-20260818
+      - name: Prepare Studio narration
+        run: |
+          python -m pip install -r requirements-kokoro.txt
+          python studio_kokoro.py --prepare
       - name: Render spoken invitation with production model and validate timing
         run: |
           mkdir -p output_run/verification
-          ffmpeg -loglevel error -f lavfi -i "flite=text='Subscribe to LenxiQ for more stories like this.':voice=slt" -ar 48000 -ac 2 output_run/verification/voice.wav
+          python - <<'PY'
+          from pathlib import Path
+          from studio_kokoro import generate
+          generate("Like this video and subscribe to LenxiQ for more.", Path("output_run/verification/voice.wav"), "am_michael")
+          PY
           .presenter-runtime/venv/bin/python - <<'PY'
           import wave
           from pathlib import Path
@@ -46,8 +61,8 @@ jobs:
           with wave.open(str(voice)) as audio:
               frames = round(audio.getnframes()*30/audio.getframerate())
           path = directory / "host.mp4"
-          presenter_clip(path, voice, 0, frames, False)
-          validate_clip(path, frames, (768, 432))
+          presenter_clip(path, voice, 0, frames, True)
+          validate_clip(path, frames, (432, 768))
           PY
           ffmpeg -loglevel error -i output_run/verification/host.mp4 -i output_run/verification/voice.wav -map 0:v -map 1:a -c:v copy -c:a aac -movflags +faststart output_run/verification/performance.mp4
       - uses: actions/upload-artifact@v4
