@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import httpx
+import time
 import numpy as np
 from PIL import Image
 from supabase import create_client
@@ -193,9 +195,17 @@ def replace_master(directory,db,row):
         verified.unlink()
         data=preview.read_bytes()
         put(bucket,name,data,"video/mp4")
-        if hashlib.sha256(retry_io(lambda:bucket.download(name),"verify browser preview")).digest()!=hashlib.sha256(data).digest():
-            raise RuntimeError("Uploaded browser preview checksum mismatch")
-        url=bucket.get_public_url(name).rstrip("?")+"?v="+hashlib.sha256(data).hexdigest()[:12]
+        checksum=hashlib.sha256(data).hexdigest()
+        url=bucket.get_public_url(name).rstrip("?")+"?v="+checksum[:12]
+        # Read the same versioned public URL Studio will serve. The unversioned
+        # object URL may still be cached from reading the rollback copy.
+        def read_public():
+            response=httpx.get(url,params={"v":checksum[:12],"verify":str(time.time_ns())},
+                               headers={"Cache-Control":"no-cache"},timeout=120,follow_redirects=True)
+            response.raise_for_status()
+            return response.content
+        if hashlib.sha256(retry_io(read_public,"verify versioned public preview")).hexdigest()!=checksum:
+            raise RuntimeError("Versioned public preview checksum mismatch")
         save_fields(db,row,guard_snapshot=True,status="completed",progress_note="MP4 and thumbnail ready for review.",
                     video_url=url,storage_url=url,upload_master=new,
                     visual_quality={**info["visual_quality"],"presenter_version":VERSION})
