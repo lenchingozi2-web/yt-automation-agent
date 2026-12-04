@@ -8,6 +8,8 @@ jobs:
   update-preview:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    env:
+      STUDIO_RENDER_RECOVERY_DIR: repair-backup
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,7 +27,20 @@ jobs:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-        run: python repair_existing_presenter.py
+        run: python repair_existing_presenter.py prepare
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-original-master
+          path: repair-backup/*.enc
+          if-no-files-found: error
+          retention-days: 1
+      - name: Verify and switch the unapproved master within the storage budget
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python repair_existing_presenter.py save
       - uses: actions/upload-artifact@v4
         with:
           name: verified-vitamin-d-presenter

@@ -2,7 +2,8 @@
 import hashlib
 import os
 import subprocess
-import tempfile
+import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +12,9 @@ from supabase import create_client
 from worker import (SHOT_SECONDS, picture_track, run, save_fields, storage_preview, stored_metadata,
                     timed_caption_cues, validate_audio, verify_render_geometry, video_details, video_encoder)
 from studio_maintenance import preview_filename
-from studio_master import MASTER_BUCKET, download_upload_master, part_path, save_upload_master
+from studio_master import MASTER_BUCKET, PART_BYTES, download_upload_master, part_path, check_media_budget
+from studio_render_recovery import preserve_recovery, restore_recovery
+from studio_retry import retry_io
 from studio_presenter import SOURCE, VERSION, extract_window
 from studio_presenter_motion import animate_body
 from studio_revision import picture_keys, source_picture
@@ -129,32 +132,97 @@ def repair(directory, db, row):
     print(f"Subscribe invitation starts at {first/30:.3f} seconds and lasts {length/30:.3f} seconds", flush=True)
     preview=storage_preview(final,timeline)
     validate_audio(preview,expected=total/30)
+    checkpoint={"version":1,"fingerprint":old["sha256"],"upload_master":old}
+    preserve_recovery(VIDEO,master,checkpoint)
+    recovery=directory/"verified-backup.mp4"
+    restore_recovery(VIDEO,old["sha256"],recovery)
+    if digest(recovery)!=old["sha256"]:
+        raise RuntimeError("Recovery checksum mismatch")
+    recovery.unlink()
+    (directory/"stage.json").write_text(json.dumps({"old":old,"new_digest":digest(final),
+            "preview":str(preview),"frames":total,"host_frames":host_frames}))
+
+
+def digest(path):
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle,"sha256").hexdigest()
+
+
+def replace_master(directory,db,row):
+    # The previous workflow step retained a verified encrypted source backup.
+    state=json.loads((directory/"stage.json").read_text())
+    old=state["old"]
+    info=stored_metadata(row)
+    if (row["status"]!="completed" or info.get("publish_status")!="awaiting_review" or
+            info.get("publish_approved_at") or info.get("upload_master")!=old):
+        raise RuntimeError("Video changed during preparation; keeping the current preview")
+    previous=directory/"original.mp4"
+    final=directory/"updated.mp4"
+    preview=Path(state["preview"])
+    if digest(previous)!=old["sha256"] or digest(final)!=state["new_digest"]:
+        raise RuntimeError("Staged media changed")
+    new={"sha256":state["new_digest"],"bytes":final.stat().st_size,
+         "parts":(final.stat().st_size+PART_BYTES-1)//PART_BYTES}
     bucketname=os.getenv("SUPABASE_VIDEO_BUCKET","renders")
     bucket=db.storage.from_(bucketname)
+    parts=db.storage.from_(MASTER_BUCKET)
     name=preview_filename(row)
-    new=save_upload_master(db,VIDEO,final,preview,bucketname,name,force_master=True)
-    data=preview.read_bytes()
-    # Claim the preview after the replacement master is durable. Studio only
-    # accepts publish approval on completed rows. Keep its normal storage key.
-    save_fields(db,row,guard_snapshot=True,status="rendering",
-                progress_note="Saving verified seated presenter performance")
+    original_preview=retry_io(lambda:bucket.download(name),"back up browser preview")
+    # One staged part at a time keeps the replacement within the same media budget.
+    check_media_budget(db,VIDEO,required=max(old["bytes"],new["bytes"])+PART_BYTES+max(len(original_preview),preview.stat().st_size),
+                       preview_bucket=bucketname,preview_name=name,master_digest=old["sha256"],has_master_bucket=True)
+    def put(bucket,key,chunk,type_):
+        retry_io(lambda:bucket.upload(key,chunk,file_options={"content-type":type_,"upsert":"true"}),"save verified media")
+    def remove(manifest,i):
+        key=part_path(VIDEO,manifest["sha256"],i)
+        retry_io(lambda:parts.remove([key]),"retire superseded part")
+    save_fields(db,row,guard_snapshot=True,status="rendering",progress_note="Saving verified seated presenter performance")
+    staged=[]
+    retired=[]
     try:
-        bucket.upload(name,data,file_options={"content-type":"video/mp4","upsert":"true"})
+        with final.open("rb") as handle:
+            for i in range(max(new["parts"],old["parts"])):
+                if i<new["parts"]:
+                    staged.append(i)
+                    put(parts,part_path(VIDEO,new["sha256"],i),handle.read(PART_BYTES),"application/octet-stream")
+                if i<old["parts"]:
+                    retired.append(i)
+                    remove(old,i)
+        verified=directory/"verified-upload.mp4"
+        download_upload_master(db,VIDEO,new,verified)
+        verified.unlink()
+        data=preview.read_bytes()
+        put(bucket,name,data,"video/mp4")
+        if hashlib.sha256(retry_io(lambda:bucket.download(name),"verify browser preview")).digest()!=hashlib.sha256(data).digest():
+            raise RuntimeError("Uploaded browser preview checksum mismatch")
+        url=bucket.get_public_url(name).rstrip("?")+"?v="+hashlib.sha256(data).hexdigest()[:12]
+        save_fields(db,row,guard_snapshot=True,status="completed",progress_note="MP4 and thumbnail ready for review.",
+                    video_url=url,storage_url=url,upload_master=new,
+                    visual_quality={**info["visual_quality"],"presenter_version":VERSION})
     except Exception:
-        save_fields(db,row,guard_snapshot=True,status="completed",progress_note="MP4 and thumbnail ready for review.")
+        fresh=db.table("videos").select("*").eq("id",VIDEO).single().execute().data
+        if stored_metadata(fresh).get("upload_master")==new and fresh["status"]=="completed":
+            return
+        with previous.open("rb") as handle:
+            for i in reversed(range(max(new["parts"],old["parts"]))):
+                if i in staged:
+                    remove(new,i)
+                if i in retired:
+                    handle.seek(i*PART_BYTES)
+                    put(parts,part_path(VIDEO,old["sha256"],i),handle.read(PART_BYTES),"application/octet-stream")
+        put(bucket,name,original_preview,"video/mp4")
+        save_fields(db,fresh,guard_snapshot=True,status="completed",progress_note="MP4 and thumbnail ready for review.")
         raise
-    url=bucket.get_public_url(name).rstrip("?")+"?v="+hashlib.sha256(data).hexdigest()[:12]
-    save_fields(db,row,guard_snapshot=True,status="completed",progress_note="MP4 and thumbnail ready for review.",video_url=url,storage_url=url,upload_master=new,
-                visual_quality={**quality,"presenter_version":VERSION})
-    print(f"Verified {total} frames and identical narration; updated {host_frames} presenter frames",flush=True)
-    # Delete only superseded objects after guarded pointer swap.
-    if old["sha256"]!=new["sha256"]:
-        db.storage.from_(MASTER_BUCKET).remove([part_path(VIDEO,old["sha256"],i) for i in range(old["parts"])])
+    print("Verified published storage checksums; awaiting owner review.",flush=True)
 
 
 if __name__=="__main__":
     db=create_client(os.getenv("SUPABASE_URL") or os.environ["NEXT_PUBLIC_SUPABASE_URL"],
                      os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.environ["SUPABASE_KEY"])
     row=db.table("videos").select("*").eq("id",VIDEO).single().execute().data
-    with tempfile.TemporaryDirectory() as temp:
-        repair(Path(temp),db,row)
+    directory=Path("repair-work").resolve()
+    directory.mkdir(exist_ok=True)
+    if sys.argv[1]=="prepare":
+        repair(directory,db,row)
+    elif sys.argv[1]=="save":
+        replace_master(directory,db,row)
