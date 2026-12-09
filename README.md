@@ -31,3 +31,5 @@ To configure a different single voice for future videos, set `STUDIO_KOKORO_VOIC
 A script is preserved when generation fails, and an unfinished video does not upload automatically. After a narration failure, select **Retry render** on the same production. Do not delete and paste the script again. A new GitHub Actions worker will use Kokoro as its primary voice when the checked model is present. Finished videos retain one manual YouTube approval and the private full-resolution master; preview files may be smaller for browser playback.
 
 **Limitations:** Offline voice synthesis uses GitHub Actions CPU time and storage caching even though it does not use API speech credits. Full-length videos still depend on available media storage and rendering capacity. Model voice quality is subjective; the smoke check validates audio output and timing rather than guaranteeing every word is perfectly pronounced.
+
+<!-- LenxiQ Agent E2E write verification -->
