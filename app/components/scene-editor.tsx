@@ -41,6 +41,40 @@ export function SceneEditor({ draft, change, busy, close, save, regenerate, feed
             onChange={(event) => update({ thumbnail_title: event.target.value })} /></label>
           <label className="editor-wide">Tags <small>Separated by commas</small><input value={draft.tags.join(",")}
             onChange={(event) => update({ tags: event.target.value.split(",") })} /></label>
+          <div className="editor-wide space-y-2 rounded-lg border border-white/10 p-3">
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={draft.custom_media?.enabled === true}
+                onChange={(event) => update({
+                  custom_media: event.target.checked
+                    ? { enabled: true, include_sfx: draft.custom_media?.include_sfx ?? true, fallback_to_pixabay: draft.custom_media?.fallback_to_pixabay ?? true }
+                    : undefined,
+                })}
+              />
+              <span>Use Custom R2 Media &amp; SFX instead of Pixabay</span>
+            </label>
+            {draft.custom_media?.enabled && (
+              <div className="flex flex-wrap gap-4 pl-6 text-sm text-[var(--muted)]">
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={draft.custom_media.include_sfx !== false}
+                    onChange={(event) => update({ custom_media: { ...draft.custom_media!, include_sfx: event.target.checked } })}
+                  />
+                  <span>Mix R2 sound effects</span>
+                </label>
+                <label className="checkbox">
+                  <input
+                    type="checkbox"
+                    checked={draft.custom_media.fallback_to_pixabay !== false}
+                    onChange={(event) => update({ custom_media: { ...draft.custom_media!, fallback_to_pixabay: event.target.checked } })}
+                  />
+                  <span>Fall back to Pixabay if no custom match</span>
+                </label>
+              </div>
+            )}
+          </div>
         </fieldset>
         {!!draft.sources?.length && <details className="preview-sources">
           <summary>Research sources for the generated draft</summary>

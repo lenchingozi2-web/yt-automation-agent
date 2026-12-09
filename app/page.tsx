@@ -5,10 +5,11 @@ import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
 import { LoaderCircle, Newspaper, Plus } from "lucide-react";
 import { getSupabaseClient } from "@/src/lib/supabase";
-import { normalizeDraft, normalizeVideo, toSafeMessage, type Draft, type StudioVideo } from "@/src/lib/studio";
+import { normalizeDraft, normalizeVideo, toSafeMessage, type CustomMediaConfig, type Draft, type StudioVideo } from "@/src/lib/studio";
 import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
 import { Brand, Notice, PolicyLinks, SignIn, type Feedback } from "./components/studio-shell";
 import { Composer } from "./components/composer";
+import { CustomAssetsPanel, type R2AssetsResponse } from "./components/custom-assets-panel";
 import { ProductionQueue, type RevisionInput } from "./components/production-queue";
 import { SceneEditor } from "./components/scene-editor";
 import { StudioOverview, type StorageInfo } from "./components/studio-overview";
@@ -21,9 +22,11 @@ type InstallEvent = Event & { prompt: () => Promise<unknown> };
 function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit) => Promise<T>) {
   const [data, setData] = useState<QueueData | null>(null);
   const [storage, setStorage] = useState<StorageInfo | null>(null);
+  const [assets, setAssets] = useState<R2AssetsResponse | null>(null);
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [storageLoading, setStorageLoading] = useState(false);
+  const [assetsLoading, setAssetsLoading] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const queueVersion = useRef<string | null>(null);
   const pendingStorage = useRef<AbortController | null>(null);
@@ -79,9 +82,21 @@ function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit)
     }
   }, [request]);
 
+  const refreshAssets = useCallback(async () => {
+    setAssetsLoading(true);
+    try {
+      const result = await request<R2AssetsResponse>("/api/assets");
+      setAssets(result);
+    } catch {
+      setAssets(null);
+    } finally {
+      setAssetsLoading(false);
+    }
+  }, [request]);
+
   useEffect(() => {
     queueVersion.current = null;
-    const initial = window.setTimeout(() => { void refresh(); void refreshStorage(); }, 0);
+    const initial = window.setTimeout(() => { void refresh(); void refreshStorage(); void refreshAssets(); }, 0);
     return () => {
       window.clearTimeout(initial);
       pending.current?.abort();
@@ -106,7 +121,7 @@ function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit)
     };
   }, [active, error, refresh]);
 
-  return { data, storage, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo };
+  return { data, storage, assets, error, refreshing, storageLoading, assetsLoading, refresh, refreshStorage, refreshAssets, updateVideo };
 }
 
 function Workspace({ user, install, signOut }: { user: User; install: (() => void) | null; signOut: () => Promise<void> }) {
@@ -128,7 +143,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     if (!response.ok || result?.ok !== true) throw new Error(toSafeMessage(result?.error, "Studio could not complete the request. Try again."));
     return result as T;
   }, []);
-  const { data, storage, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo } = useWorkspace(user, request);
+  const { data, storage, assets, error, refreshing, storageLoading, assetsLoading, refresh, refreshStorage, refreshAssets, updateVideo } = useWorkspace(user, request);
 
 
   function edit(next: Draft) {
@@ -166,10 +181,13 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   type GenerateResult = { draft: Draft; video?: StudioVideo; message: string; note?: string };
   type RenderResult = { message: string; note?: string; video?: StudioVideo };
 
-  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string) {
+  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customMedia?: CustomMediaConfig) {
     return action("generate", async () => {
       setTopic(prompt);
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId });
+      const result = await post<GenerateResult>("/api/generate", {
+        prompt, duration, format, autoRender: !review, requestId,
+        ...(customMedia ? { custom_media: customMedia } : {}),
+      });
       if (review || !result.video) {
         edit(normalizeDraft(result.draft));
         if (!review) {
@@ -282,7 +300,8 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             const result = await request<{ message: string }>("/api/storage", { method: "POST" });
             setFeedback({ kind: "success", message: result.message });
           })} />
-        <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
+        <CustomAssetsPanel data={assets} loading={assetsLoading} refresh={refreshAssets} />
+        <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} customAssetCount={assets?.usage.count ?? 0} generate={generate} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
         <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
         <ProductionQueue
           videos={data?.videos ?? []} loading={!data && !error}

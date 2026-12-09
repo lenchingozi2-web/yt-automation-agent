@@ -1,7 +1,8 @@
 import { MAX_VIDEO_SECONDS } from "./studio-limits.ts";
 
+export type CustomMediaConfig = { enabled: boolean; fallback_to_pixabay?: boolean; include_sfx?: boolean; asset_keys?: string[] };
 export type Scene = { scene_number: number; narration: string; search_queries: string[]; estimated_duration?: number; source_ids?: number[]; chapter_title?: string; visual_notes?: string; footage_override?: boolean };
-export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; sources?: ResearchSource[]; community_post?: string };
+export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; sources?: ResearchSource[]; community_post?: string; custom_media?: CustomMediaConfig };
 export type ResearchSource = { id?: number; title: string; url: string; publisher: string };
 export const PUBMED_SOURCE = /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)\/$/;
 export const ERIC_SOURCE = /^https:\/\/eric\.ed\.gov\/\?id=(E[JD]\d+)$/;
@@ -107,6 +108,19 @@ function shortLine(value: unknown, limit: number) {
   return typeof value === "string" ? value.replace(/https?:\/\/\S+/gi, "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, limit) || undefined : undefined;
 }
 
+function normalizeCustomMedia(value: unknown): CustomMediaConfig | undefined {
+  const raw = objectOf(value);
+  if (raw.enabled !== true) return undefined;
+  const assetKeys = Array.isArray(raw.asset_keys)
+    ? raw.asset_keys.filter((k): k is string => typeof k === "string" && k.trim().length > 0).slice(0, 200)
+    : undefined;
+  return {
+    enabled: true,
+    fallback_to_pixabay: raw.fallback_to_pixabay !== false,
+    include_sfx: raw.include_sfx !== false,
+    ...(assetKeys?.length ? { asset_keys: assetKeys } : {}),
+  };
+}
 const stringOf = (v: unknown, fallback = "") => typeof v === "string" ? v : fallback;
 export function normalizeDraft(value: unknown): Draft {
   const outer = objectOf(value);
@@ -144,7 +158,8 @@ export function normalizeDraft(value: unknown): Draft {
     tags: (Array.isArray(source.tags) ? source.tags : Array.isArray(nested.tags) ? nested.tags : stringOf(source.tags).split(",")).filter((t: unknown): t is string => typeof t === "string" && !!t.trim()),
     format: ratio === "9:16" ? "9:16" : "16:9",
     duration_seconds: Math.round(duration ?? 180), scenes, sources, community_post: shortLine(source.community_post, 350),
-    thumbnail_title: stringOf(source.thumbnail_title || nested.thumbnail_title || source.thumbnailTitle || source.title, "New story") };
+    thumbnail_title: stringOf(source.thumbnail_title || nested.thumbnail_title || source.thumbnailTitle || source.title, "New story"),
+    ...(normalizeCustomMedia(source.custom_media ?? savedSettings.custom_media) ? { custom_media: normalizeCustomMedia(source.custom_media ?? savedSettings.custom_media) } : {}) };
 }
 export function normalizeVideo(raw: unknown): StudioVideo {
   const row = objectOf(raw);

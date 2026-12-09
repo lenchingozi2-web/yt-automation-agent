@@ -40,6 +40,7 @@ from studio_publish import credential_version, has_approval, parse_timestamp, pu
 from studio_subscription import subscription_scenes, presenter_shot_plan
 from studio_revision import prepare_revision, extract_audio, footage_history, read_footage_ledger, save_footage_ledger, picture_track, stitch_revision
 from studio_pipeline import scene_pipeline, render_parallelism
+from studio_r2 import fetch_custom_r2_broll, fetch_custom_r2_sfx
 from studio_render_recovery import preserve_recovery, recovery_exists, restore_recovery, remove_recovery, recovery_dir
 from studio_retry import RENDER_STALE_SECONDS, REVISION_STALE_SECONDS, TemporaryRenderError, retry_io, transient
 
@@ -325,6 +326,13 @@ async def fetch_pixabay(scene: dict[str, Any], target: Path, used: set[str], rec
 
 def fetch_broll(scene: dict[str, Any], directory: Path, used: set[str], recent: set[str], catalog: dict, shot: int, *, session=None):
     target = directory / f"raw_{int(scene['scene_number']):02d}_{shot:02d}.mp4"
+    custom = scene.get("custom_media") or {}
+    if custom.get("enabled"):
+        custom_match = fetch_custom_r2_broll(scene, target, used, catalog)
+        if custom_match:
+            return custom_match
+        if custom.get("fallback_to_pixabay", True) is False:
+            return None
     receipt = target.with_suffix(".pixabay")
     fingerprint = hashlib.sha256(json.dumps([
         "narration-match-v5", scene.get("picture_size"), scene.get("format"), scene["narration"], scene.get("spoken"), scene.get("video_title"),
@@ -453,7 +461,7 @@ def prepare_scene_audio(audio, path, duration, *, normalize=True, tempo=1):
 
 
 def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt: Path, directory: Path,
-                 *, duration: float | None = None, normalized_audio=False, size=None, bitrate=None, tempo=1, shot_frames=None) -> Path:
+                 *, duration: float | None = None, normalized_audio=False, size=None, bitrate=None, tempo=1, shot_frames=None, sfx: Path | None = None) -> Path:
     output = directory / f"rendered_{int(scene['scene_number']):02d}.mp4"
     escaped = str(srt.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     width, height = size or video_size(scene)
@@ -463,6 +471,18 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
         duration = math.ceil(validate_audio(audio) * 30) / 30
     pcm = output.with_suffix(".wav")
     prepare_scene_audio(audio, pcm, duration, normalize=not normalized_audio, tempo=tempo)
+    if sfx and sfx.is_file():
+        mixed_pcm = output.with_name(f"{output.stem}_sfx.wav")
+        sfx_len = min(2.5, max(0.3, duration * 0.4))
+        run([
+            "ffmpeg", "-y", "-v", "error", "-xerror",
+            "-i", str(pcm), "-i", str(sfx),
+            "-filter_complex",
+            f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:{sfx_len:.2f},volume=0.22,afade=t=out:st={max(0.05, sfx_len - 0.25):.2f}:d=0.25[fx];"
+            "[0:a][fx]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]",
+            "-map", "[aout]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mixed_pcm),
+        ])
+        mixed_pcm.replace(pcm)
     sources = raw if isinstance(raw, list) else [raw]
     command = ["ffmpeg", "-y", "-v", "error"]
     filters = []
@@ -1379,7 +1399,7 @@ def process(video: dict[str, Any], supabase) -> None:
                     scene_windows.append((frames / 30, False))
                     continue
                 try:
-                    match = fetch_broll({**scene, "spoken": spoken, "picture_size": size or video_size(scene), "video_title": details.get("title", "")}, directory, used_footage, recent_footage, catalog, shot, session=stock)
+                    match = fetch_broll({**scene, "spoken": spoken, "picture_size": size or video_size(scene), "video_title": details.get("title", ""), "custom_media": details.get("custom_media")}, directory, used_footage, recent_footage, catalog, shot, session=stock)
                 except TemporaryRenderError:
                     # The runner's bounded retry resumes cached audio/media.
                     # Retry an outage instead of filling the timeline with the presenter.
@@ -1407,8 +1427,9 @@ def process(video: dict[str, Any], supabase) -> None:
                         "fallback_seconds": fallback_seconds, "longest_fallback_seconds": longest_fallback,
                         "subscription_presenter_seconds": cta_seconds,
                         "visual_windows": scene_windows}
+            sfx_path = fetch_custom_r2_sfx({**scene, "custom_media": details.get("custom_media")}, directory, catalog, index)
             pipeline.submit(render_scene, metadata, scene, raw, audio, srt, directory, duration=seconds,
-                            normalized_audio=keep_audio, size=size, bitrate=bitrate, tempo=tempo, shot_frames=lengths)
+                            normalized_audio=keep_audio, size=size, bitrate=bitrate, tempo=tempo, shot_frames=lengths, sfx=sfx_path)
         for result, metadata in pipeline.drain():
             collect_scene(result, metadata)
     print(f"[timing] footage and scene encoding: {time.monotonic()-phase_started:.1f}s", flush=True)
