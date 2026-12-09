@@ -9,6 +9,7 @@ import {
   uploadR2AssetDirect,
 } from "@/src/lib/r2-assets";
 import { R2_CUSTOM_ASSETS_HARD_LIMIT_BYTES, type CustomAssetKind } from "@/src/lib/studio-limits";
+import { customAssetsBucket } from "@/src/lib/cloudflare-runtime";
 import { errorResponse, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
 
 export const dynamic = "force-dynamic";
@@ -81,13 +82,35 @@ export async function POST(request: Request) {
 
     const usage = await assertR2Capacity(sizeBytes);
     const key = buildAssetKey(kind, filename, tags);
-    const uploadUrl = await createPresignedR2Url("PUT", key, 900, contentType);
+    const uploadUrl = customAssetsBucket()
+      ? `${new URL(request.url).origin}/api/assets?key=${encodeURIComponent(key)}&contentType=${encodeURIComponent(contentType)}`
+      : await createPresignedR2Url("PUT", key, 900, contentType);
     return NextResponse.json({ ok: true, key, uploadUrl, usage }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Asset upload failed.";
     if (/safety limit reached/i.test(message)) {
       return NextResponse.json({ ok: false, error: message }, { status: 507 });
     }
+    return NextResponse.json(errorResponse(error), { status: statusFor(error) });
+  }
+}
+
+export async function PUT(request: Request) {
+  try {
+    await studioContext(request);
+    if (!customAssetsBucket()) throw new StudioRequestError("Cloudflare R2 binding is not configured.", 503);
+    const url = new URL(request.url);
+    const key = url.searchParams.get("key")?.trim() || "";
+    if (!key.startsWith("images/") && !key.startsWith("clips/") && !key.startsWith("sfx/")) {
+      throw new StudioRequestError("Invalid custom asset key.", 400);
+    }
+    const contentType = url.searchParams.get("contentType") || request.headers.get("content-type") || "application/octet-stream";
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    await uploadR2AssetDirect(key, bytes, contentType);
+    return NextResponse.json({ ok: true, key }, { status: 201 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Asset upload failed.";
+    if (/safety limit reached/i.test(message)) return NextResponse.json({ ok: false, error: message }, { status: 507 });
     return NextResponse.json(errorResponse(error), { status: statusFor(error) });
   }
 }

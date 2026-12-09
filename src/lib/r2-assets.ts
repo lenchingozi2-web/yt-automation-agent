@@ -1,4 +1,5 @@
 import { R2_CUSTOM_ASSETS_HARD_LIMIT_BYTES, R2_MAX_SINGLE_ASSET_BYTES, type CustomAssetKind } from "./studio-limits";
+import { customAssetsBucket } from "./cloudflare-runtime";
 
 export type R2Asset = {
   key: string;
@@ -38,6 +39,7 @@ const EXT_BY_KIND: Record<CustomAssetKind, Set<string>> = {
 
 export function r2Configured(): boolean {
   return Boolean(
+    customAssetsBucket() ||
     process.env.R2_ACCOUNT_ID?.trim() &&
     process.env.R2_ACCESS_KEY_ID?.trim() &&
     process.env.R2_SECRET_ACCESS_KEY?.trim()
@@ -193,6 +195,7 @@ function tagsFromKey(key: string): string[] {
 }
 
 export async function listR2Assets(): Promise<{ assets: R2Asset[]; usage: R2Usage }> {
+  if (customAssetsBucket()) return listNativeR2Assets();
   const assets: R2Asset[] = [];
   let usedBytes = 0;
   let continuationToken: string | undefined;
@@ -244,6 +247,38 @@ export async function listR2Assets(): Promise<{ assets: R2Asset[]; usage: R2Usag
   };
 }
 
+async function listNativeR2Assets(): Promise<{ assets: R2Asset[]; usage: R2Usage }> {
+  const bucket = customAssetsBucket();
+  if (!bucket) throw new Error("Cloudflare R2 binding is unavailable.");
+  const assets: R2Asset[] = [];
+  let usedBytes = 0;
+  let cursor: string | undefined;
+  for (let page = 0; page < 50; page++) {
+    const result = await bucket.list(cursor ? { limit: 1000, cursor } : { limit: 1000 });
+    for (const object of result.objects) {
+      usedBytes += object.size;
+      const key = object.key;
+      if (!key.startsWith("images/") && !key.startsWith("clips/") && !key.startsWith("sfx/")) continue;
+      const name = key.split("/").pop() || key;
+      const uploaded = object.uploaded instanceof Date ? object.uploaded.toISOString() : String(object.uploaded || "");
+      assets.push({ key, name: name.replace(/^[a-f0-9]{8}-/i, ""), kind: kindFromKey(key), size: object.size, lastModified: uploaded, tags: tagsFromKey(key) });
+    }
+    if (!result.truncated || !result.cursor) break;
+    cursor = result.cursor;
+  }
+  assets.sort((a, b) => b.lastModified.localeCompare(a.lastModified));
+  return {
+    assets,
+    usage: {
+      usedBytes,
+      limitBytes: R2_CUSTOM_ASSETS_HARD_LIMIT_BYTES,
+      remainingBytes: Math.max(0, R2_CUSTOM_ASSETS_HARD_LIMIT_BYTES - usedBytes),
+      percent: Math.min(100, Math.round((usedBytes / R2_CUSTOM_ASSETS_HARD_LIMIT_BYTES) * 1000) / 10),
+      count: assets.length,
+    },
+  };
+}
+
 export async function assertR2Capacity(incomingBytes: number): Promise<R2Usage> {
   if (!Number.isFinite(incomingBytes) || incomingBytes <= 0) {
     throw new Error("File size must be greater than zero.");
@@ -279,6 +314,11 @@ export function buildAssetKey(kind: CustomAssetKind, filename: string, tags: str
 
 export async function uploadR2AssetDirect(key: string, bytes: Uint8Array, contentType: string): Promise<void> {
   await assertR2Capacity(bytes.byteLength);
+  const bucket = customAssetsBucket();
+  if (bucket) {
+    await bucket.put(key, bytes, { httpMetadata: { contentType: contentType || "application/octet-stream" } });
+    return;
+  }
   const res = await signedR2Request("PUT", key, {}, bytes, { "content-type": contentType || "application/octet-stream" });
   if (!res.ok) {
     throw new Error(`Failed to upload asset to R2 (${res.status}).`);
@@ -288,6 +328,11 @@ export async function uploadR2AssetDirect(key: string, bytes: Uint8Array, conten
 export async function deleteR2Asset(key: string): Promise<void> {
   if (!key.startsWith("images/") && !key.startsWith("clips/") && !key.startsWith("sfx/")) {
     throw new Error("Invalid custom asset key.");
+  }
+  const bucket = customAssetsBucket();
+  if (bucket) {
+    await bucket.delete(key);
+    return;
   }
   const res = await signedR2Request("DELETE", key);
   if (!res.ok && res.status !== 204) {
