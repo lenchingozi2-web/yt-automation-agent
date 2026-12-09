@@ -14,7 +14,7 @@ export default defineConfig(({ isPreview }) => ({
     },
     env: {
       ASSETS: bindings.assets(),
-      CUSTOM_ASSETS: bindings.r2({ bucketName: "lenxiq-custom-assets" }),
+      CUSTOM_ASSETS: bindings.r2({ bucket: "lenxiq-custom-assets" }),
     },
   }),
 }));
