@@ -66,7 +66,9 @@ const missingColumn = (error: unknown) => {
 function scriptPayload(draft: Draft) {
   return { ...draft, aspect_ratio: draft.format, duration: draft.duration_seconds, metadata: {
     aspect_ratio: draft.format, duration: draft.duration_seconds, description: draft.description,
-    tags: draft.tags, sources: draft.sources, community_post: draft.community_post, video_url: "", youtube_url: "", error_message: "" } };
+    tags: draft.tags, sources: draft.sources, community_post: draft.community_post,
+    ...(draft.custom_media?.enabled ? { custom_media: draft.custom_media } : {}),
+    video_url: "", youtube_url: "", error_message: "" } };
 }
 export async function checkPreviewCapacity(client: SupabaseClient) {
   let used = 0;

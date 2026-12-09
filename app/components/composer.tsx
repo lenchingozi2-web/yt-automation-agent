@@ -1,16 +1,17 @@
 import { type FormEvent, useRef, useState } from "react";
 import { ArrowRight, Clapperboard, FileText, LoaderCircle, Monitor, Smartphone, Sparkles } from "lucide-react";
-import { durationFromBrief, type Draft } from "@/src/lib/studio";
+import { durationFromBrief, type CustomMediaConfig, type Draft } from "@/src/lib/studio";
 import { parseFullScript } from "@/src/lib/studio-import";
 import { MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
 
 const DURATIONS = [[60, "1 minute"], [90, "90 seconds"], [180, "3 minutes"], [300, "5 minutes"], [480, "8 minutes"], [600, "10 minutes"], [720, "12 minutes"], [900, "15 minutes"], [1200, "20 minutes"], [1500, "25 minutes"], [1800, "30 minutes"], [0, "Custom"]] as const;
 
-export function Composer({ id, busy, disabled, generate, edit, enrich }: {
+export function Composer({ id, busy, disabled, customAssetCount = 0, generate, edit, enrich }: {
   id: string;
   busy: boolean;
   disabled: boolean;
-  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string) => Promise<boolean>;
+  customAssetCount?: number;
+  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customMedia?: CustomMediaConfig) => Promise<boolean>;
   edit: (draft: Draft, notes?: string[]) => void;
   enrich: (draft: Draft, notes: string[]) => Promise<{draft: Draft; notes: string[]}>;
 }) {
@@ -25,7 +26,13 @@ export function Composer({ id, busy, disabled, generate, edit, enrich }: {
   const [prompt, setPrompt] = useState("");
   const [script, setScript] = useState("");
   const [review, setReview] = useState(false);
+  const [useCustomMedia, setUseCustomMedia] = useState(false);
+  const [includeSfx, setIncludeSfx] = useState(true);
+  const [fallbackToPixabay, setFallbackToPixabay] = useState(true);
   const request = useRef<{ signature: string; id: string } | null>(null);
+  const customMedia: CustomMediaConfig | undefined = useCustomMedia
+    ? { enabled: true, include_sfx: includeSfx, fallback_to_pixabay: fallbackToPixabay }
+    : undefined;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -39,13 +46,14 @@ export function Composer({ id, busy, disabled, generate, edit, enrich }: {
         });
         setPasteError("");
         // Explicit JSON drafts already contain creator-selected visual searches.
-        if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit(imported.drafts[0], imported.notes);
+        const nextDraft = customMedia ? { ...imported.drafts[0], custom_media: customMedia } : imported.drafts[0];
+        if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit(nextDraft, imported.notes);
         else {
           try {
-            const prepared = await enrich(imported.drafts[0], imported.notes);
-            edit(prepared.draft, prepared.notes);
+            const prepared = await enrich(nextDraft, imported.notes);
+            edit(customMedia ? { ...prepared.draft, custom_media: customMedia } : prepared.draft, prepared.notes);
           } catch {
-            edit(imported.drafts[0], [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
+            edit(nextDraft, [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
           }
         }
       } catch (error) {
@@ -53,10 +61,10 @@ export function Composer({ id, busy, disabled, generate, edit, enrich }: {
       } finally { setImporting(false); }
       return;
     }
-    const signature = JSON.stringify([prompt.trim(), seconds, format, review]);
+    const signature = JSON.stringify([prompt.trim(), seconds, format, review, customMedia ?? null]);
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() };
     const current = request.current;
-    void generate(prompt.trim(), seconds, format, review, current.id).then((completed) => {
+    void generate(prompt.trim(), seconds, format, review, current.id, customMedia).then((completed) => {
       if (completed && request.current === current) request.current = null;
     });
   }
@@ -95,12 +103,31 @@ export function Composer({ id, busy, disabled, generate, edit, enrich }: {
       </div>
       {mode === "generate" && !durationChosen && durationFromBrief(prompt) && durationFromBrief(prompt) !== duration &&
         <p className="text-sm text-[var(--muted)]">Using the duration in your brief. You can override it above.</p>}
+      <div className="rounded-lg border border-white/10 p-3 space-y-2">
+        <label className="checkbox">
+          <input type="checkbox" checked={useCustomMedia} onChange={(event) => setUseCustomMedia(event.target.checked)} />
+          <span>Use Custom R2 Media &amp; SFX ({customAssetCount} uploaded)</span>
+        </label>
+        {useCustomMedia && (
+          <div className="flex flex-wrap gap-4 pl-6 text-sm text-[var(--muted)]">
+            <label className="checkbox">
+              <input type="checkbox" checked={includeSfx} onChange={(event) => setIncludeSfx(event.target.checked)} />
+              <span>Mix R2 sound effects</span>
+            </label>
+            <label className="checkbox">
+              <input type="checkbox" checked={fallbackToPixabay} onChange={(event) => setFallbackToPixabay(event.target.checked)} />
+              <span>Fall back to Pixabay if no custom match</span>
+            </label>
+          </div>
+        )}
+      </div>
       <div className="composer-footer">
         {mode === "generate"
           ? <label className="checkbox"><input type="checkbox" checked={review} onChange={(event) => setReview(event.target.checked)} /> Review the script before rendering</label>
           : <button type="button" className="text-button" disabled={disabled} onClick={() => edit({
               title: "New production", description: "", tags: [], format,
               duration_seconds: duration || Math.round(Number(custom) * 60) || 180,
+              ...(customMedia ? { custom_media: customMedia } : {}),
               scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
             })}>Start with a blank scene</button>}
         <button className="button button-primary" disabled={disabled || importing || (mode === "generate" ? prompt.trim().length < 3 : !script.trim())}>

@@ -45,12 +45,13 @@ export async function POST(request: Request) {
         message: "Video preparation queued from completed daily research.", note: dispatch.note }, { status: 202 });
     }
     const draft = await researchedDraft(brief, seconds, format, await recentTitles(client), story);
-    if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft });
+    const normalized = normalizeDraft({ ...draft, ...(body.custom_media ? { custom_media: body.custom_media } : {}) });
+    if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft: normalized });
     try {
-      const saved = await safeInsertVideo(client, draft, userId, requestId);
+      const saved = await safeInsertVideo(client, normalized, userId, requestId);
       if (storyId) await markBriefingQueued(client, storyId);
       const dispatch = await dispatchStudioWorker();
-      return NextResponse.json({ ok: true, draft, video: normalizeVideo(saved), message: "Video queued automatically.", note: dispatch.note });
+      return NextResponse.json({ ok: true, draft: normalized, video: normalizeVideo(saved), message: "Video queued automatically.", note: dispatch.note });
     } catch (error) {
       console.error("Studio could not queue generated draft", error);
       if (storyId) throw error;
