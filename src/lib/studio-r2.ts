@@ -10,7 +10,7 @@ const PROTECTED = new Set(["avatars", "audio-library"]);
 export type R2Asset = { id: string; file_key: string; folder: string; display_name: string; tags: string[]; size_bytes: number; created_at: string; last_used_at: string | null; use_count: number; is_pinned: boolean; status: string; eviction_warning_at: string | null };
 
 export async function r2Client() {
-  const runtime = cloudflareRuntimeEnv as Record<string, string | undefined>;
+  const runtime = cloudflareRuntimeEnv as unknown as Record<string, string | undefined>;
   const account = runtime?.CLOUDFLARE_R2_ACCOUNT_ID || process.env.CLOUDFLARE_R2_ACCOUNT_ID;
   const accessKeyId = runtime?.CLOUDFLARE_R2_ACCESS_KEY_ID || process.env.CLOUDFLARE_R2_ACCESS_KEY_ID;
   const secretAccessKey = runtime?.CLOUDFLARE_R2_SECRET_ACCESS_KEY || process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY;
