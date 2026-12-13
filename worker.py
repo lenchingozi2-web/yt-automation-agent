@@ -58,6 +58,19 @@ def require_env(name: str) -> str:
     return value
 
 
+R2_ENV_NAMES = ("CLOUDFLARE_R2_ACCOUNT_ID", "CLOUDFLARE_R2_ACCESS_KEY_ID",
+                "CLOUDFLARE_R2_SECRET_ACCESS_KEY", "CLOUDFLARE_R2_BUCKET_NAME")
+
+
+def r2_credentials(*, required: bool = False) -> tuple[str, str, str, str]:
+    """Return the canonical private R2 S3 credentials used by every worker path."""
+    values = tuple(os.getenv(name, "").strip() for name in R2_ENV_NAMES)
+    if required and not all(values):
+        missing = ", ".join(name for name, value in zip(R2_ENV_NAMES, values) if not value)
+        raise RuntimeError("Missing required R2 environment variable(s): " + missing)
+    return values
+
+
 def run(command: list[str], *, timeout: int = 180) -> None:
     result = subprocess.run(command, check=False, timeout=timeout, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, text=True)
@@ -433,10 +446,7 @@ def r2_download_asset(file_key: str, directory: Path) -> Path:
     if (not isinstance(file_key, str) or not re.fullmatch(r"(?:custom-clips|audio-library|avatars|podcasts)/[A-Za-z0-9._/-]{1,240}", file_key)
             or ".." in file_key.split("/") or "//" in file_key):
         raise ValueError("The selected R2 asset key is invalid.")
-    account = os.getenv("CLOUDFLARE_R2_ACCOUNT_ID", "")
-    access = os.getenv("CLOUDFLARE_R2_ACCESS_KEY_ID", "")
-    secret = os.getenv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "")
-    bucket = os.getenv("CLOUDFLARE_R2_BUCKET_NAME", "")
+    account, access, secret, bucket = r2_credentials()
     if not all((account, access, secret, bucket)):
         raise RuntimeError("Custom creation needs the R2 credentials configured in GitHub Actions.")
     import boto3
@@ -462,8 +472,7 @@ def mark_r2_assets_used(client, keys: set[str]) -> None:
 
 def r2_store_render(db, video_id: str, path: Path) -> None:
     """Mirror completed masters to R2 only after checking the tracked 9 GB ceiling."""
-    account, access, secret, bucket = (os.getenv(name, "") for name in (
-        "CLOUDFLARE_R2_ACCOUNT_ID", "CLOUDFLARE_R2_ACCESS_KEY_ID", "CLOUDFLARE_R2_SECRET_ACCESS_KEY", "CLOUDFLARE_R2_BUCKET_NAME"))
+    account, access, secret, bucket = r2_credentials()
     if not any((account, access, secret, bucket)):
         return
     if not all((account, access, secret, bucket)):
@@ -837,9 +846,10 @@ def cleanup_podcast_source(client, video: dict[str, Any]) -> bool:
     if not isinstance(key, str) or not key.startswith("podcasts/"):
         return False
     import boto3
-    s3 = boto3.client("s3", region_name="auto", endpoint_url=f"https://{require_env('CLOUDFLARE_R2_ACCOUNT_ID')}.r2.cloudflarestorage.com",
-                      aws_access_key_id=require_env("CLOUDFLARE_R2_ACCESS_KEY_ID"), aws_secret_access_key=require_env("CLOUDFLARE_R2_SECRET_ACCESS_KEY"))
-    s3.delete_object(Bucket=require_env("CLOUDFLARE_R2_BUCKET_NAME"), Key=key)
+    account, access, secret, bucket = r2_credentials(required=True)
+    s3 = boto3.client("s3", region_name="auto", endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
+                      aws_access_key_id=access, aws_secret_access_key=secret)
+    s3.delete_object(Bucket=bucket, Key=key)
     client.table("r2_assets").delete().eq("file_key", key).execute()
     print(f"[r2] Deleted completed podcast source {key}", flush=True)
     return True

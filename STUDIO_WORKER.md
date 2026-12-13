@@ -19,9 +19,9 @@ Previews stay below the Supabase Free 50 MB object limit. If a full-resolution r
 
 ## Configuration
 
-Vercel: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, STUDIO_ALLOWED_EMAILS, GEMINI_API_KEY. Optional GH_PAT/GITHUB_TOKEN for immediate worker dispatch.
+Vercel: NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, STUDIO_ALLOWED_EMAILS, GEMINI_API_KEY. Optional GH_PAT/GITHUB_TOKEN for immediate worker dispatch. For private R2, set the exact server-only variables `CLOUDFLARE_R2_ACCOUNT_ID`, `CLOUDFLARE_R2_ACCESS_KEY_ID`, `CLOUDFLARE_R2_SECRET_ACCESS_KEY`, and `CLOUDFLARE_R2_BUCKET_NAME`; never use a `NEXT_PUBLIC_` prefix.
 
-GitHub: NEXT_PUBLIC_SUPABASE_URL or SUPABASE_URL; SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY; PIXABAY_API_KEY; GEMINI_API_KEY and/or GROQ_API_KEY. YOUTUBE_TOKEN_JSON enables approved YouTube uploads, with public visibility requested by default. Set STUDIO_OWNER_USER_ID as a repository variable only if the existing queue does not identify a single owner.
+GitHub: NEXT_PUBLIC_SUPABASE_URL or SUPABASE_URL; SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY; PIXABAY_API_KEY; GEMINI_API_KEY and/or GROQ_API_KEY. The same four exact `CLOUDFLARE_R2_*` variables above are required as Actions secrets for custom assets, podcast inputs, and completed render mirroring. YOUTUBE_TOKEN_JSON enables approved YouTube uploads, with public visibility requested by default. Set STUDIO_OWNER_USER_ID as a repository variable only if the existing queue does not identify a single owner. Apply `r2-lifecycle.json` to the private bucket: only the `renders/` prefix expires after 7 days. `podcasts/` sources are additionally deleted by the worker after a completed Podcast Studio render. This R2 9.0 GB guardrail is separate from the Supabase media budget, which remains 900 MiB.
 
 `studio_health.py` checks the actual schema, storage, credential refresh and aggregate production state without printing credentials or row contents. `studio_smoke.py` creates a disposable two-scene video, validates audio and stored media, and deletes its test row/files; it never uploads to YouTube.
 

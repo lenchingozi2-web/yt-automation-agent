@@ -18,6 +18,7 @@ type Quota = { used: number; limit: number };
 type QueueData = { videos: StudioVideo[]; quota: Quota; version?: string | null };
 type QueueResponse = QueueData | { unchanged: true; version: string };
 type InstallEvent = Event & { prompt: () => Promise<unknown> };
+type MobileSection = "create" | "assets" | "queue";
 
 function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit) => Promise<T>) {
   const [data, setData] = useState<QueueData | null>(null);
@@ -117,6 +118,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   const [topic, setTopic] = useState("");
   const [editorFeedback, setEditorFeedback] = useState<Feedback | null>(null);
   const [workflowMode, setWorkflowMode] = useState<"auto" | "custom" | "podcast">("auto");
+  const [mobileSection, setMobileSection] = useState<MobileSection>("create");
   const [r2Assets, setR2Assets] = useState<{ file_key: string; folder: string; display_name: string }[]>([]);
   const rememberAssets = useCallback((assets: { file_key: string; folder: string; display_name: string }[]) => setR2Assets(assets), []);
   const actionLock = useRef(false);
@@ -210,8 +212,11 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   async function regenerate() {
     if (!draft) return;
     await action("regenerate", async () => {
-      const result = await post<GenerateResult>("/api/generate", { prompt: topic || draft.title, duration: draft.duration_seconds, format: draft.format });
-      edit(normalizeDraft(result.draft));
+      const result = await post<GenerateResult>("/api/generate", { prompt: topic || draft.title, duration: draft.duration_seconds, format: draft.format,
+        custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
+        podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only" });
+      edit({ ...normalizeDraft(result.draft), custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
+        podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only" });
       setEditorFeedback({ kind: "success", message: "Script regenerated." });
     }, true);
   }
@@ -291,16 +296,26 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             const result = await request<{ message: string }>("/api/storage", { method: "POST" });
             setFeedback({ kind: "success", message: result.message });
           })} />
-        <R2AssetManager request={request} onAssets={rememberAssets} />
-        <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
+        <div className={"mobile-section mobile-section-assets" + (mobileSection === "assets" ? " mobile-section-active" : "")}>
+          <R2AssetManager request={request} onAssets={rememberAssets} />
+        </div>
+        <div className={"mobile-section mobile-section-create" + (mobileSection === "create" ? " mobile-section-active" : "")}>
+          <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
+        </div>
         <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
-        <ProductionQueue
-          videos={data?.videos ?? []} loading={!data && !error}
-          error={error} refreshing={refreshing} refresh={() => void refresh(true)}
-          busy={busy} retry={retry} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} changePromotion={changePromotion} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); edit(next); }} reuse={(video) => { setTopic(""); edit(normalizeDraft(video)); }}
-        />
+        <div className={"mobile-section mobile-section-queue" + (mobileSection === "queue" ? " mobile-section-active" : "")}>
+          <ProductionQueue
+            videos={data?.videos ?? []} loading={!data && !error}
+            error={error} refreshing={refreshing} refresh={() => void refresh(true)}
+            busy={busy} retry={retry} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} changePromotion={changePromotion} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); edit(next); }} reuse={(video) => { setTopic(""); edit(normalizeDraft(video)); }}
+          />
+        </div>
       </main>
-      <nav className="mobile-bottom-nav" aria-label="Studio sections"><a href="#compose" className={workflowMode === "auto" ? "active" : ""}>Create</a><a href="#r2-title">Assets</a><a href="#queue">Queue{data?.videos.filter((video) => video.status === "pending" || video.status === "rendering").length ? <span>{data.videos.filter((video) => video.status === "pending" || video.status === "rendering").length}</span> : null}</a></nav>
+      <nav className="mobile-bottom-nav" aria-label="Studio sections">
+        {(["create", "assets", "queue"] as const).map((section) => <button key={section} type="button" className={mobileSection === section ? "active" : ""} aria-current={mobileSection === section ? "page" : undefined} onClick={() => setMobileSection(section)}>
+          {section[0].toUpperCase() + section.slice(1)}{section === "queue" && data?.videos.filter((video) => video.status === "pending" || video.status === "rendering").length ? <span>{data.videos.filter((video) => video.status === "pending" || video.status === "rendering").length}</span> : null}
+        </button>)}
+      </nav>
       <footer className="studio-footer"><span>LenxiQ Studio</span><PolicyLinks /></footer>
       {draft && <SceneEditor draft={draft} assets={r2Assets} change={setDraft} busy={busy} close={() => setDraft(null)}
         save={() => void saveDraft()} regenerate={() => void regenerate()} feedback={editorFeedback} />}

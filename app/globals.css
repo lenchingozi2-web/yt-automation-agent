@@ -41,6 +41,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   border: 1px solid var(--line);
   border-radius: 9px;
 }
+select { appearance: none; padding-right: 38px !important; background-color: var(--field); background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 17px) 20px, calc(100% - 12px) 20px; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
 textarea { resize: vertical; }
 input::placeholder, textarea::placeholder { color: #95a39c; opacity: 1; }
 label { display: block; min-width: 0; }
@@ -52,7 +53,7 @@ h1, h2, h3 { line-height: 1.16; letter-spacing: -.032em; }
 h1 { font-size: clamp(2.25rem, 5vw, 3.9rem); font-weight: 670; }
 h2 { font-size: clamp(1.2rem, 2.4vw, 1.6rem); font-weight: 630; }
 h3 { font-weight: 620; }
-[id] { scroll-margin-top: 96px; }
+[id] { scroll-margin-top: 124px; }
 
 .button, .icon-button, .text-button {
   display: inline-flex;
@@ -342,6 +343,14 @@ h3 { font-weight: 620; }
 .r2-upload input[type=file] { padding: 8px; border-style: dashed; border-color: #65705f; background: #151a20; }
 .r2-upload input[type=file]::file-selector-button { min-height: 32px; margin-right: 9px; padding: 5px 9px; border: 1px solid #6f5d3f; border-radius: 7px; color: #1d180e; background: var(--accent); font-weight: 650; cursor: pointer; }
 .r2-upload .button { min-height: 42px; }
+.upload-card { display: grid; gap: 6px; min-width: 0; }
+.upload-card-label { font-size: .83rem; font-weight: 580; }
+.upload-picker { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 9px; min-height: 58px; padding: 8px 12px; border: 1px dashed #65705f; border-radius: 9px; color: var(--text); background: #151a20; cursor: pointer; }
+.upload-picker svg { color: var(--accent); }
+.upload-picker span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-picker small { grid-column: 2; color: var(--muted); font-size: .72rem; font-variant-numeric: tabular-nums; }
+.upload-picker:hover { border-color: var(--accent); background: #1c211f; }
+.visually-hidden { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; margin: -1px !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; white-space: nowrap !important; border: 0 !important; }
 .r2-notice, .r2-success { margin-top: 12px; color: var(--accent); font-size: .85rem; }
 .r2-success { color: var(--green); }
 .r2-cleanup, .r2-list { margin-top: 12px; border: 1px solid var(--line); border-radius: 9px; background: #111815; }
@@ -360,6 +369,7 @@ h3 { font-weight: 620; }
   .scene-custom-assets { grid-template-columns: 1fr; }
 }
 .mobile-bottom-nav { display: none; }
+.mobile-section { display: contents; }
 @media (max-width: 650px) {
   body { padding-bottom: 70px; }
   .header-inner { min-height: 62px; gap: 8px; }
@@ -367,7 +377,9 @@ h3 { font-weight: 620; }
   .header-inner { padding-block: 8px; }
   .header-inner .account { grid-column: 2; grid-row: 1; }
   .mobile-bottom-nav { position: fixed; z-index: 30; right: 0; bottom: 0; left: 0; display: grid; grid-template-columns: repeat(3, 1fr); min-height: 62px; border-top: 1px solid var(--line); background: #0b0e11f5; backdrop-filter: blur(18px); }
-  .mobile-bottom-nav a { display: grid; place-content: center; gap: 2px; color: var(--muted); font-size: .76rem; font-weight: 650; text-align: center; text-decoration: none; }
-  .mobile-bottom-nav a.active, .mobile-bottom-nav a:hover { color: var(--accent); background: #2a241922; }
+  .mobile-bottom-nav button { display: grid; place-content: center; gap: 2px; min-height: 62px; border: 0; color: var(--muted); background: transparent; font-size: .76rem; font-weight: 650; text-align: center; }
+  .mobile-bottom-nav button.active, .mobile-bottom-nav button:hover { color: var(--accent); background: #2a241922; }
   .mobile-bottom-nav span { display: inline-grid; place-items: center; min-width: 18px; min-height: 18px; margin-left: 4px; border-radius: 999px; color: #1d180e; background: var(--accent); font-size: .68rem; }
+  .mobile-section { display: none; }
+  .mobile-section.mobile-section-active { display: contents; }
 }
