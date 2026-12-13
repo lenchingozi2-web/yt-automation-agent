@@ -4,6 +4,10 @@ export * from "vinext/server/fetch-handler";
 
 const studio = {
   ...app,
+  async fetch(request, env, ctx) {
+    globalThis.__LENSIQ_CLOUDFLARE_ENV__ = env;
+    return app.fetch(request, env, ctx);
+  },
   async scheduled(controller, env) {
     const config = {
       url: env.NEXT_PUBLIC_SUPABASE_URL,
