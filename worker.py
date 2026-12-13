@@ -40,6 +40,7 @@ from studio_publish import credential_version, has_approval, parse_timestamp, pu
 from studio_subscription import subscription_scenes, presenter_shot_plan
 from studio_revision import prepare_revision, extract_audio, footage_history, read_footage_ledger, save_footage_ledger, picture_track, stitch_revision
 from studio_pipeline import scene_pipeline, render_parallelism
+from studio_podcast import render_podcast_studio
 from studio_render_recovery import preserve_recovery, recovery_exists, restore_recovery, remove_recovery, recovery_dir
 from studio_retry import RENDER_STALE_SECONDS, REVISION_STALE_SECONDS, TemporaryRenderError, retry_io, transient
 
@@ -818,6 +819,32 @@ def cleanup_after_upload(client):
         print(f"[retention] immediate cleanup deferred: {type(error).__name__}", flush=True)
 
 
+def cleanup_podcast_source(client, video: dict[str, Any]) -> bool:
+    """Delete ephemeral podcast input only after the video row is completed."""
+    row = video
+    try:
+        current = client.table("videos").select("*").eq("id", video["id"]).limit(1).execute().data
+        if isinstance(current, list) and current and isinstance(current[0], dict):
+            row = current[0]
+    except Exception:
+        # Checkpoint unit tests and lightweight callers may not expose a queryable
+        # videos table; the already-loaded row remains sufficient for the guard.
+        row = video
+    details = stored_metadata(row)
+    key = details.get("podcast_source_key")
+    if row.get("status") != "completed" or details.get("podcast_mode") is not True:
+        return False
+    if not isinstance(key, str) or not key.startswith("podcasts/"):
+        return False
+    import boto3
+    s3 = boto3.client("s3", region_name="auto", endpoint_url=f"https://{require_env('CLOUDFLARE_R2_ACCOUNT_ID')}.r2.cloudflarestorage.com",
+                      aws_access_key_id=require_env("CLOUDFLARE_R2_ACCESS_KEY_ID"), aws_secret_access_key=require_env("CLOUDFLARE_R2_SECRET_ACCESS_KEY"))
+    s3.delete_object(Bucket=require_env("CLOUDFLARE_R2_BUCKET_NAME"), Key=key)
+    client.table("r2_assets").delete().eq("file_key", key).execute()
+    print(f"[r2] Deleted completed podcast source {key}", flush=True)
+    return True
+
+
 def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
     details = stored_metadata(video)
     attempts = int(details.get("thumbnail_publish_attempts") or 0) + 1
@@ -1170,7 +1197,8 @@ def checkpoint_fingerprint(scenes, ratio, details):
               "revision": details.get("revision"), "headline": details.get("thumbnail_title") or details.get("title"),
               "custom_creation": details.get("custom_creation"), "audio_track_key": details.get("audio_track_key"),
               "avatar_mode": details.get("avatar_mode"), "avatar_asset_key": details.get("avatar_asset_key"),
-              "podcast_source_key": details.get("podcast_source_key")}
+              "podcast_source_key": details.get("podcast_source_key"), "podcast_mode": details.get("podcast_mode"),
+              "podcast_cutaway_mode": details.get("podcast_cutaway_mode"), "podcast_host_b_asset_key": details.get("podcast_host_b_asset_key")}
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -1252,6 +1280,38 @@ def resume_checkpoint(client, video, directory, fingerprint, checkpoint):
         remove_recovery(video_id)
     thumbnail_path = directory / "thumbnail.jpg"
     finish_checkpoint(client, video, final, checkpoint, thumbnail_path)
+    cleanup_podcast_source(client, video)
+
+
+def process_podcast(video: dict[str, Any], supabase, directory: Path, details: dict[str, Any], ratio: str, fingerprint: str) -> None:
+    """Render an uploaded podcast track as a two-host studio video."""
+    source_key = details.get("podcast_source_key")
+    if not isinstance(source_key, str) or not source_key.startswith("podcasts/"):
+        raise ValueError("Podcast Studio requires an uploaded source audio file in the podcasts folder.")
+    audio = r2_download_asset(source_key, directory)
+    male = Path(__file__).resolve().parent / "brand" / "presenter_seated.webp"
+    female = (r2_download_asset(details["podcast_host_b_asset_key"], directory)
+              if isinstance(details.get("podcast_host_b_asset_key"), str) else
+              Path(__file__).resolve().parent / "brand" / "presenter_female_seated.webp")
+    if not male.is_file() or not female.is_file():
+        raise ValueError("Podcast Studio presenter artwork is unavailable.")
+    save_fields(supabase, video, progress_note="Rendering Podcast Studio hosts")
+    final = directory / "final_video.mp4"
+    render_podcast_studio(audio, final, male_source=male, female_source=female, ratio=ratio,
+                          cutaways=[] if details.get("podcast_cutaway_mode", "hosts_only") == "hosts_only" else None)
+    actual_ratio, seconds = verify_render_geometry(final, video_size({"format": ratio}))
+    timeline = [{"scene_number": 1, "start": 0.0, "duration": seconds, "captions": [], "footage": [],
+                 "subscription_presenter_seconds": 0}]
+    checkpoint = {"version": 1, "fingerprint": fingerprint, "master": None, "timeline": timeline,
+                  "seconds": seconds, "expected_seconds": seconds, "ratio": actual_ratio,
+                  "size": list(video_size({"format": ratio})),
+                  "headline": str(details.get("thumbnail_title") or details.get("title") or "Podcast Studio"),
+                  "chapters": [], "voice": "uploaded podcast", "engine": "source audio", "rate": 1, "pitch": "0Hz"}
+    preserve_recovery(str(video["id"]), final, checkpoint)
+    save_fields(supabase, video, render_checkpoint=checkpoint, progress_note="Podcast render preserved — saving master")
+    checkpoint = persist_prepared_checkpoint(supabase, video, final, checkpoint)
+    finish_checkpoint(supabase, video, final, checkpoint, directory / "thumbnail.jpg")
+    cleanup_podcast_source(supabase, video)
 
 
 class BriefingResearchPending(Exception):
@@ -1320,6 +1380,9 @@ def process(video: dict[str, Any], supabase) -> None:
     saved_checkpoint = stored_metadata(video).get("render_checkpoint")
     if saved_checkpoint is not None or recovery_exists(video_id):
         resume_checkpoint(supabase, video, directory, fingerprint, saved_checkpoint)
+        return
+    if details.get("podcast_mode") is True:
+        process_podcast(video, supabase, directory, details, ratio, fingerprint)
         return
     used_r2_keys: set[str] = set()
     music_path = r2_download_asset(details["audio_track_key"], directory) if custom_creation and details.get("audio_track_key") else None
@@ -1614,16 +1677,8 @@ def process(video: dict[str, Any], supabase) -> None:
     finish_checkpoint(supabase, video, final, checkpoint, thumbnail_path)
     if used_r2_keys:
         mark_r2_assets_used(supabase, used_r2_keys)
-    podcast_key = details.get("podcast_source_key")
-    if isinstance(podcast_key, str) and podcast_key.startswith("podcasts/"):
-        try:
-            import boto3
-            boto3.client("s3", region_name="auto", endpoint_url=f"https://{os.environ['CLOUDFLARE_R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
-                         aws_access_key_id=os.environ["CLOUDFLARE_R2_ACCESS_KEY_ID"], aws_secret_access_key=os.environ["CLOUDFLARE_R2_SECRET_ACCESS_KEY"]).delete_object(
-                             Bucket=os.environ["CLOUDFLARE_R2_BUCKET_NAME"], Key=podcast_key)
-            supabase.table("r2_assets").delete().eq("file_key", podcast_key).execute()
-        except Exception as error:
-            print(f"[r2] Ephemeral podcast cleanup failed: {type(error).__name__}", flush=True)
+    if details.get("podcast_mode") is True:
+        cleanup_podcast_source(supabase, video)
     print(f"[timing] checkpoint and saving: {time.monotonic()-phase_started:.1f}s", flush=True)
 
 

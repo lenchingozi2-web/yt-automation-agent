@@ -44,7 +44,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, video: normalizeVideo(saved),
         message: "Video preparation queued from completed daily research.", note: dispatch.note }, { status: 202 });
     }
-    const draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story), custom_creation: body.custom_creation === true };
+    const draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story),
+      custom_creation: body.custom_creation === true || body.podcast_mode === true,
+      podcast_mode: body.podcast_mode === true,
+      podcast_cutaway_mode: body.podcast_cutaway_mode === "sparse_cutaways" ? "sparse_cutaways" : "hosts_only" };
     if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft });
     try {
       const saved = await safeInsertVideo(client, draft, userId, requestId);

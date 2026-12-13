@@ -45,7 +45,11 @@ export function SceneEditor({ draft, assets, change, busy, close, save, regenera
             <label>Reusable avatar<select value={draft.avatar_mode || "off"} onChange={(event) => update({ avatar_mode: event.target.value as Draft["avatar_mode"] })}><option value="off">Off</option><option value="pip">PiP</option><option value="full-scene">Full-Scene</option></select></label>
             <label>Reusable avatar asset<select value={draft.avatar_asset_key || ""} onChange={(event) => update({ avatar_asset_key: event.target.value || undefined })}><option value="">Use generated presenter when needed</option>{assets.filter((asset) => asset.folder === "avatars").map((asset) => <option key={asset.file_key} value={asset.file_key}>{asset.display_name}</option>)}</select></label>
             <label>Audio library track<select value={draft.audio_track_key || ""} onChange={(event) => update({ audio_track_key: event.target.value || undefined })}><option value="">No background track</option>{assets.filter((asset) => asset.folder === "audio-library").map((asset) => <option key={asset.file_key} value={asset.file_key}>{asset.display_name}</option>)}</select><small>Pixabay fallback is available for scene visuals.</small></label>
-            <label>Podcast source audio<select value={draft.podcast_source_key || ""} onChange={(event) => update({ podcast_source_key: event.target.value || undefined })}><option value="">No uploaded podcast source</option>{assets.filter((asset) => asset.folder === "podcasts").map((asset) => <option key={asset.file_key} value={asset.file_key}>{asset.display_name}</option>)}</select><small>Selected source is removed from R2 when the render completes.</small></label>
+            {draft.podcast_mode && <>
+              <label>Podcast source audio<select required value={draft.podcast_source_key || ""} onChange={(event) => update({ podcast_source_key: event.target.value || undefined })}><option value="">Choose uploaded podcast audio…</option>{assets.filter((asset) => asset.folder === "podcasts").map((asset) => <option key={asset.file_key} value={asset.file_key}>{asset.display_name}</option>)}</select><small>MP3/WAV/M4A source; removed from R2 only after a completed render.</small></label>
+              <label>Host B female presenter<select value={draft.podcast_host_b_asset_key || ""} onChange={(event) => update({ podcast_host_b_asset_key: event.target.value || undefined })}><option value="">Default LenxiQ female co-host</option>{assets.filter((asset) => asset.folder === "avatars").map((asset) => <option key={asset.file_key} value={asset.file_key}>{asset.display_name}</option>)}</select></label>
+              <label>Cutaway mode<select value={draft.podcast_cutaway_mode || "hosts_only"} onChange={(event) => update({ podcast_cutaway_mode: event.target.value as Draft["podcast_cutaway_mode"] })}><option value="hosts_only">Hosts only (default)</option><option value="sparse_cutaways">Sparse marked cutaways</option></select><small>Cutaways use explicitly selected custom clips, then return to the hosts.</small></label>
+            </>}
           </>}
         </fieldset>
         {!!draft.sources?.length && <details className="preview-sources">
@@ -89,7 +93,7 @@ export function SceneEditor({ draft, assets, change, busy, close, save, regenera
           <button type="button" className="button button-secondary" disabled={working} onClick={regenerate}>
             {busy === "regenerate" ? <LoaderCircle className="spinner" size={17} /> : <RefreshCw size={17} />} Regenerate script
           </button>
-          <button className="button button-primary" disabled={working || !draft.scenes.length}>
+          <button className="button button-primary" disabled={working || !draft.scenes.length || (draft.podcast_mode === true && !draft.podcast_source_key)}>
             {busy === "save" ? <LoaderCircle className="spinner" size={17} /> : <Clapperboard size={17} />} {busy === "save" ? "Queuing…" : "Approve & render"}
           </button>
         </div>

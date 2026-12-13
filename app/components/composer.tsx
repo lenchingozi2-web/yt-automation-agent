@@ -10,7 +10,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich }: {
   id: string;
   busy: boolean;
   disabled: boolean;
-  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean) => Promise<boolean>;
+  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean) => Promise<boolean>;
   edit: (draft: Draft, notes?: string[]) => void;
   enrich: (draft: Draft, notes: string[]) => Promise<{draft: Draft; notes: string[]}>;
 }) {
@@ -26,6 +26,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich }: {
   const [script, setScript] = useState("");
   const [review, setReview] = useState(false);
   const [customCreation, setCustomCreation] = useState(false);
+  const [podcastMode, setPodcastMode] = useState(false);
   const request = useRef<{ signature: string; id: string } | null>(null);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -40,13 +41,13 @@ export function Composer({ id, busy, disabled, generate, edit, enrich }: {
         });
         setPasteError("");
         // Explicit JSON drafts already contain creator-selected visual searches.
-        if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit({ ...imported.drafts[0], custom_creation: customCreation }, imported.notes);
+        if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit({ ...imported.drafts[0], custom_creation: customCreation || podcastMode, podcast_mode: podcastMode }, imported.notes);
         else {
           try {
             const prepared = await enrich(imported.drafts[0], imported.notes);
-            edit({ ...prepared.draft, custom_creation: customCreation }, prepared.notes);
+            edit({ ...prepared.draft, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode }, prepared.notes);
           } catch {
-            edit({ ...imported.drafts[0], custom_creation: customCreation }, [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
+            edit({ ...imported.drafts[0], custom_creation: customCreation || podcastMode, podcast_mode: podcastMode }, [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
           }
         }
       } catch (error) {
@@ -55,10 +56,10 @@ export function Composer({ id, busy, disabled, generate, edit, enrich }: {
       return;
     }
     const needsReview = review || customCreation;
-    const signature = JSON.stringify([prompt.trim(), seconds, format, needsReview, customCreation]);
+    const signature = JSON.stringify([prompt.trim(), seconds, format, needsReview, customCreation, podcastMode]);
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() };
     const current = request.current;
-    void generate(prompt.trim(), seconds, format, needsReview, current.id, customCreation).then((completed) => {
+    void generate(prompt.trim(), seconds, format, needsReview, current.id, customCreation, podcastMode).then((completed) => {
       if (completed && request.current === current) request.current = null;
     });
   }
@@ -79,6 +80,14 @@ export function Composer({ id, busy, disabled, generate, edit, enrich }: {
         <button type="button" aria-pressed={customCreation} onClick={() => setCustomCreation(true)}>Custom Creation Mode</button>
       </div>
       {customCreation && <p className="text-sm text-[var(--muted)]">Choose R2 images, clips, audio and avatar behavior in the scene editor. Your video remains private until you approve upload.</p>}
+    </fieldset>
+    <fieldset className="creation-mode podcast-toggle">
+      <legend>Podcast Studio</legend>
+      <div className="mode-switch" role="group" aria-label="Podcast Studio mode">
+        <button type="button" aria-pressed={!podcastMode} onClick={() => setPodcastMode(false)}>Single presenter</button>
+        <button type="button" aria-pressed={podcastMode} onClick={() => { setPodcastMode(true); setCustomCreation(true); }}>Two seated hosts</button>
+      </div>
+      {podcastMode && <p className="text-sm text-[var(--muted)]">Upload the already-generated MP3/WAV/M4A in the R2 manager, then select it in the scene editor. The default view stays on both hosts.</p>}
     </fieldset>
     <form onSubmit={submit}>
       <label>{mode === "generate" ? "Video brief" : "Your full video content — paste everything once"}
@@ -111,7 +120,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich }: {
           : <button type="button" className="text-button" disabled={disabled} onClick={() => edit({
               title: "New production", description: "", tags: [], format,
               duration_seconds: duration || Math.round(Number(custom) * 60) || 180,
-              custom_creation: customCreation, avatar_mode: "off", scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
+              custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off", scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
             })}>Start with a blank scene</button>}
         <button className="button button-primary" disabled={disabled || importing || (mode === "generate" ? prompt.trim().length < 3 : !script.trim())}>
           {importing ? "Preparing metadata and footage…" : busy ? "Generating script…" : mode === "paste" ? "Parse & review all scenes" : customCreation ? "Generate script & choose assets" : review ? "Generate script" : "Generate video"}

@@ -169,12 +169,12 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   type GenerateResult = { draft: Draft; video?: StudioVideo; message: string; note?: string };
   type RenderResult = { message: string; note?: string; video?: StudioVideo };
 
-  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean) {
+  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean) {
     return action("generate", async () => {
       setTopic(prompt);
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation });
+      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode });
       if (review || !result.video) {
-        edit({ ...normalizeDraft(result.draft), custom_creation: customCreation });
+        edit({ ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode });
         if (!review) {
           draftId.current = requestId;
           setEditorFeedback({ kind: "error", message: result.message, detail: result.note });
@@ -194,6 +194,9 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       }
       if (!Number.isInteger(draft.duration_seconds) || draft.duration_seconds < 60 || draft.duration_seconds > MAX_VIDEO_SECONDS) {
         throw new Error(`Set a target duration between 1 and ${MAX_VIDEO_MINUTES} minutes.`);
+      }
+      if (draft.podcast_mode === true && (!draft.podcast_source_key || !draft.podcast_source_key.startsWith("podcasts/"))) {
+        throw new Error("Select an uploaded podcast audio file before approving this Podcast Studio render.");
       }
       const result = await post<RenderResult>("/api/render", { ...draft, requestId: draftId.current });
       setDraft(null);
