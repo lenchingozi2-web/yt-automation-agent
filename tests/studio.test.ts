@@ -20,6 +20,23 @@ test('briefing durations include 20 and 30 minutes and require an explicit valid
   assert.equal(normalizeDraft({ duration_seconds: 1800, scenes: [{ narration: "Full length video." }] }).duration_seconds, 1800);
 });
 
+test('custom creation settings survive normalization while unsafe R2 keys are dropped', () => {
+  const draft = normalizeDraft({ custom_creation: true, avatar_mode: 'pip', avatar_asset_key: 'avatars/host.mp4',
+    audio_track_key: 'audio-library/theme.mp3', podcast_source_key: 'podcasts/source.wav', scenes: [
+      { narration: 'Opening scene.', source_override: 'custom_image', custom_image: 'custom-clips/intro.webp', pixabay_fallback: true },
+      { narration: 'Unsafe image.', custom_image: 'custom-clips/../../private.png' },
+    ] });
+  assert.equal(draft.custom_creation, true);
+  assert.equal(draft.avatar_mode, 'pip');
+  assert.equal(draft.avatar_asset_key, 'avatars/host.mp4');
+  assert.equal(draft.audio_track_key, 'audio-library/theme.mp3');
+  assert.equal(draft.podcast_source_key, 'podcasts/source.wav');
+  assert.equal(draft.scenes[0].custom_image, 'custom-clips/intro.webp');
+  assert.equal(draft.scenes[0].source_override, 'custom_image');
+  assert.equal(draft.scenes[0].pixabay_fallback, true);
+  assert.equal(draft.scenes[1].custom_image, undefined);
+});
+
 test('packaging rewards complete topic-aligned thumbnail messages and rejects recent angles', () => {
   const candidates = [
     {title: "Exploring the future of AI learning", thumbnail_title: "AI Learning"},

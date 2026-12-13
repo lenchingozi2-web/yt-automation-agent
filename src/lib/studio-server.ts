@@ -66,7 +66,10 @@ const missingColumn = (error: unknown) => {
 function scriptPayload(draft: Draft) {
   return { ...draft, aspect_ratio: draft.format, duration: draft.duration_seconds, metadata: {
     aspect_ratio: draft.format, duration: draft.duration_seconds, description: draft.description,
-    tags: draft.tags, sources: draft.sources, community_post: draft.community_post, video_url: "", youtube_url: "", error_message: "" } };
+    tags: draft.tags, sources: draft.sources, community_post: draft.community_post, custom_creation: draft.custom_creation === true,
+    avatar_mode: draft.avatar_mode || "off", avatar_asset_key: draft.avatar_asset_key || null, audio_track_key: draft.audio_track_key || null,
+    podcast_source_key: draft.podcast_source_key || null,
+    video_url: "", youtube_url: "", error_message: "" } };
 }
 export async function checkPreviewCapacity(client: SupabaseClient) {
   let used = 0;
@@ -97,7 +100,8 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
   }
   await checkPreviewCapacity(client);
   const packed = scriptPayload(draft);
-  const metadata = { ...packed.metadata, ...(revision ? { revision } : {}) };
+  const metadata = { ...packed.metadata, custom_creation: draft.custom_creation === true, avatar_mode: draft.avatar_mode || "off", avatar_asset_key: draft.avatar_asset_key || null,
+    audio_track_key: draft.audio_track_key || null, podcast_source_key: draft.podcast_source_key || null, ...(revision ? { revision } : {}) };
   // Actual production table uses scenes JSON and may have no metadata/script columns.
   // Keep custom thumbnail, duration and YouTube metadata alongside the first scene.
   const enrichedScenes = draft.scenes.map((scene, index) => index === 0

@@ -12,6 +12,7 @@ import { Composer } from "./components/composer";
 import { ProductionQueue, type RevisionInput } from "./components/production-queue";
 import { SceneEditor } from "./components/scene-editor";
 import { StudioOverview, type StorageInfo } from "./components/studio-overview";
+import { R2AssetManager } from "./components/r2-asset-manager";
 
 type Quota = { used: number; limit: number };
 type QueueData = { videos: StudioVideo[]; quota: Quota; version?: string | null };
@@ -115,6 +116,8 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   const [draft, setDraft] = useState<Draft | null>(null);
   const [topic, setTopic] = useState("");
   const [editorFeedback, setEditorFeedback] = useState<Feedback | null>(null);
+  const [r2Assets, setR2Assets] = useState<{ file_key: string; folder: string; display_name: string }[]>([]);
+  const rememberAssets = useCallback((assets: { file_key: string; folder: string; display_name: string }[]) => setR2Assets(assets), []);
   const actionLock = useRef(false);
   const draftId = useRef<string | null>(null);
   const request = useCallback(async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
@@ -122,7 +125,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     if (!data.session?.access_token) throw new Error("Your session ended. Sign in again.");
     const response = await fetch(path, {
       ...init, cache: "no-store",
-      headers: { Authorization: "Bearer " + data.session.access_token, ...(init.body ? { "Content-Type": "application/json" } : {}) },
+      headers: { Authorization: "Bearer " + data.session.access_token, ...(init.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}) },
     });
     const result = await response.json().catch(() => null) as { ok?: unknown; error?: unknown } | null;
     if (!response.ok || result?.ok !== true) throw new Error(toSafeMessage(result?.error, "Studio could not complete the request. Try again."));
@@ -166,12 +169,12 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   type GenerateResult = { draft: Draft; video?: StudioVideo; message: string; note?: string };
   type RenderResult = { message: string; note?: string; video?: StudioVideo };
 
-  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string) {
+  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean) {
     return action("generate", async () => {
       setTopic(prompt);
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId });
+      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation });
       if (review || !result.video) {
-        edit(normalizeDraft(result.draft));
+        edit({ ...normalizeDraft(result.draft), custom_creation: customCreation });
         if (!review) {
           draftId.current = requestId;
           setEditorFeedback({ kind: "error", message: result.message, detail: result.note });
@@ -282,6 +285,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             const result = await request<{ message: string }>("/api/storage", { method: "POST" });
             setFeedback({ kind: "success", message: result.message });
           })} />
+        <R2AssetManager request={request} onAssets={rememberAssets} />
         <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
         <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
         <ProductionQueue
@@ -291,7 +295,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         />
       </main>
       <footer className="studio-footer"><span>LenxiQ Studio</span><PolicyLinks /></footer>
-      {draft && <SceneEditor draft={draft} change={setDraft} busy={busy} close={() => setDraft(null)}
+      {draft && <SceneEditor draft={draft} assets={r2Assets} change={setDraft} busy={busy} close={() => setDraft(null)}
         save={() => void saveDraft()} regenerate={() => void regenerate()} feedback={editorFeedback} />}
     </div>
   );

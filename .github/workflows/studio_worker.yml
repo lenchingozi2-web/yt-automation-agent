@@ -131,6 +131,10 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           STUDIO_RECOVERY_KEY: ${{ secrets.STUDIO_RECOVERY_KEY }}
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET_NAME: ${{ secrets.CLOUDFLARE_R2_BUCKET_NAME }}
           REPAIR_PACE_ID: ${{ inputs.repair_pace_id }}
           RETRY_NARRATION_ID: ${{ inputs.retry_narration_id }}
           THUMBNAIL_VIDEO_ID: ${{ inputs.thumbnail_video_id }}

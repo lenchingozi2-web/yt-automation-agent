@@ -1,0 +1,10 @@
+{
+  "Rules": [
+    {
+      "ID": "expire-renders-after-7-days",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "renders/" },
+      "Expiration": { "Days": 7 }
+    }
+  ]
+}

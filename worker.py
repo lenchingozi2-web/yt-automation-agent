@@ -420,11 +420,97 @@ def verify_render_geometry(path: Path, size: tuple[int, int] | None = None, seco
     return ("9:16" if height > width else "16:9"), duration
 
 
-def video_encoder():
+def video_encoder(custom_creation=False):
     # Better quality per bit without increasing the long-form size limit.
     # Preserve B-frame and timestamp behavior for frame-accurate stitching.
-    return ["-c:v", "libx264", "-threads", "2", "-preset", "medium", "-crf", "18",
+    return ["-c:v", "libx264", "-threads", "2", "-preset", "veryfast" if custom_creation else "medium", "-crf", "23" if custom_creation else "18",
             "-bf", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000"]
+
+
+def r2_download_asset(file_key: str, directory: Path) -> Path:
+    """Fetch a validated private R2 key to a deterministic per-job cache path."""
+    if (not isinstance(file_key, str) or not re.fullmatch(r"(?:custom-clips|audio-library|avatars|podcasts)/[A-Za-z0-9._/-]{1,240}", file_key)
+            or ".." in file_key.split("/") or "//" in file_key):
+        raise ValueError("The selected R2 asset key is invalid.")
+    account = os.getenv("CLOUDFLARE_R2_ACCOUNT_ID", "")
+    access = os.getenv("CLOUDFLARE_R2_ACCESS_KEY_ID", "")
+    secret = os.getenv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "")
+    bucket = os.getenv("CLOUDFLARE_R2_BUCKET_NAME", "")
+    if not all((account, access, secret, bucket)):
+        raise RuntimeError("Custom creation needs the R2 credentials configured in GitHub Actions.")
+    import boto3
+    import hashlib
+    target = directory / ("r2_asset_" + hashlib.sha256(file_key.encode()).hexdigest()[:20] + Path(file_key).suffix.lower())
+    if not target.exists():
+        client = boto3.client("s3", region_name="auto", endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
+                              aws_access_key_id=access, aws_secret_access_key=secret)
+        client.download_file(bucket, file_key, str(target))
+    return target
+
+
+def mark_r2_assets_used(client, keys: set[str]) -> None:
+    for key in keys:
+        try:
+            found = client.table("r2_assets").select("id,use_count").eq("file_key", key).limit(1).execute().data or []
+            if found:
+                client.table("r2_assets").update({"last_used_at": datetime.now(timezone.utc).isoformat(),
+                    "use_count": int(found[0].get("use_count") or 0) + 1}).eq("id", found[0]["id"]).execute()
+        except Exception as error:
+            print(f"[r2] Usage accounting unavailable for {key}: {type(error).__name__}", flush=True)
+
+
+def r2_store_render(db, video_id: str, path: Path) -> None:
+    """Mirror completed masters to R2 only after checking the tracked 9 GB ceiling."""
+    account, access, secret, bucket = (os.getenv(name, "") for name in (
+        "CLOUDFLARE_R2_ACCOUNT_ID", "CLOUDFLARE_R2_ACCESS_KEY_ID", "CLOUDFLARE_R2_SECRET_ACCESS_KEY", "CLOUDFLARE_R2_BUCKET_NAME"))
+    if not any((account, access, secret, bucket)):
+        return
+    if not all((account, access, secret, bucket)):
+        raise RuntimeError("R2 render storage credentials are incomplete.")
+    import boto3
+    s3 = boto3.client("s3", region_name="auto", endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
+                      aws_access_key_id=access, aws_secret_access_key=secret)
+    objects = []
+    token = None
+    while True:
+        page = s3.list_objects_v2(Bucket=bucket, ContinuationToken=token) if token else s3.list_objects_v2(Bucket=bucket)
+        objects.extend((item["Key"], int(item.get("Size") or 0)) for item in page.get("Contents", []) if item.get("Key"))
+        if not page.get("IsTruncated"): break
+        token = page.get("NextContinuationToken")
+    usage = sum(size for _, size in objects)
+    key = f"renders/{video_id}.mp4"
+    incoming = path.stat().st_size
+    current = next((size for item_key, size in objects if item_key == key), 0)
+    if usage - current + incoming > 9_663_676_416:
+        assets = db.table("r2_assets").select("id,file_key,folder,size_bytes,created_at,last_used_at,use_count,is_pinned,eviction_warning_at").limit(5000).execute().data or []
+        active = db.table("videos").select("id,scenes,script").in_("status", ["pending", "rendering"]).limit(500).execute().data or []
+        refs = set()
+        for job in active:
+            refs.add(f"renders/{job.get('id')}.mp4")
+            refs.update(re.findall(r"(?:avatars|audio-library|custom-clips|podcasts|renders)/[A-Za-z0-9._/-]+", json.dumps([job.get("scenes"), job.get("script")])) )
+        completed = db.table("videos").select("id").eq("status", "completed").limit(500).execute().data or []
+        completed_ids = {str(row.get("id")) for row in completed}
+        object_sizes = dict(objects)
+        eligible = [asset for asset in assets if not asset.get("is_pinned") and asset.get("folder") not in ("avatars", "audio-library")
+                    and asset.get("file_key") in object_sizes and asset.get("file_key") not in refs]
+        completed_renders = sorted((a for a in eligible if a.get("folder") == "renders" and Path(a["file_key"]).stem in completed_ids),
+                                   key=lambda a: a.get("created_at") or "")
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=48)).timestamp()
+        warned_clips = sorted((a for a in eligible if a.get("folder") == "custom-clips" and a.get("eviction_warning_at") and
+                               (datetime.fromisoformat(a["eviction_warning_at"].replace("Z", "+00:00")).timestamp() < cutoff)),
+                              key=lambda a: (a.get("last_used_at") or a.get("created_at") or "", int(a.get("use_count") or 0)))
+        other_clips = sorted((a for a in eligible if a.get("folder") == "custom-clips" and a not in warned_clips),
+                             key=lambda a: (a.get("last_used_at") or a.get("created_at") or "", int(a.get("use_count") or 0)))
+        for asset in completed_renders + warned_clips + other_clips:
+            if usage - current + incoming <= 8_589_934_592: break
+            s3.delete_object(Bucket=bucket, Key=asset["file_key"])
+            db.table("r2_assets").delete().eq("id", asset["id"]).execute()
+            usage -= object_sizes.get(asset["file_key"], int(asset.get("size_bytes") or 0))
+        if usage - current + incoming > 9_663_676_416:
+            raise RuntimeError("R2 storage is at the hard 9.0 GB cap; protected or active assets prevent render upload.")
+    s3.upload_file(str(path), bucket, key, ExtraArgs={"ContentType": "video/mp4"})
+    db.table("r2_assets").upsert({"file_key": key, "folder": "renders", "display_name": f"{video_id}.mp4",
+        "tags": [], "size_bytes": incoming, "status": "active", "is_pinned": False, "use_count": 0}, on_conflict="file_key").execute()
 
 
 def prepare_scene_audio(audio, path, duration, *, normalize=True, tempo=1):
@@ -453,7 +539,8 @@ def prepare_scene_audio(audio, path, duration, *, normalize=True, tempo=1):
 
 
 def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt: Path, directory: Path,
-                 *, duration: float | None = None, normalized_audio=False, size=None, bitrate=None, tempo=1, shot_frames=None) -> Path:
+                 *, duration: float | None = None, normalized_audio=False, size=None, bitrate=None, tempo=1, shot_frames=None,
+                 music: Path | None = None, avatar: Path | None = None, custom_creation=False) -> Path:
     output = directory / f"rendered_{int(scene['scene_number']):02d}.mp4"
     escaped = str(srt.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     width, height = size or video_size(scene)
@@ -475,7 +562,7 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
         if presenter:
             presenter_clip(source, pcm, elapsed_frames, length, height > width, phonemes=phonemes)
         elapsed_frames += length
-        still = source.suffix.lower() == ".png"
+        still = source.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
         input_options = ["-loop", "1", "-framerate", "30"] if still else ["-stream_loop", "-1"]
         command += [*input_options, "-i", str(source)]
         zoom = 1 if still or presenter else 1.03
@@ -487,16 +574,35 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
                        f"{motion}setsar=1,fps=30,trim=end_frame={length},setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
     labels = "".join(f"[v{i}]" for i in range(len(sources)))
     filters.append(labels + f"concat=n={len(sources)}:v=1:a=0[visuals]")
+    visual_label = "[visuals]"
+    avatar_input = None
+    if avatar:
+        avatar_input = len(sources)
+        image_avatar = avatar.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+        command += (["-loop", "1", "-framerate", "30"] if image_avatar else ["-stream_loop", "-1"]) + ["-i", str(avatar)]
+        filters += [f"[{avatar_input}:v:0]scale={max(2, width // 4)}:{max(2, height // 4)}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                    f"pad={max(2, width // 4)}:{max(2, height // 4)}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,trim=end_frame={frames},setpts=PTS-STARTPTS[avatarpip]",
+                    f"[visuals][avatarpip]overlay=W-w-40:H-h-40:eof_action=repeat[withavatar]"]
+        visual_label = "[withavatar]"
     font_size, margin_v = (64, 300) if height > width else (54, 100)
-    filters.append(f"[visuals]fps=30,tpad=stop_mode=clone:stop_duration=0.2,"
+    filters.append(f"{visual_label}fps=30,tpad=stop_mode=clone:stop_duration=0.2,"
                    f"trim=end_frame={frames},setpts=N/(30*TB),subtitles='" + escaped + "':force_style='"
                    f"PlayResX={width},PlayResY={height},FontName=DejaVu Sans,FontSize={font_size},"
                    "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=3,Shadow=1,"
                    f"Alignment=2,MarginV={margin_v},MarginL=80,MarginR=80'[vout]")
     bitrate_args = ["-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate * 2}k"] if bitrate else []
+    narration_input = len(sources) + (1 if avatar else 0)
+    music_input = None
+    if music:
+        music_input = narration_input
+        command += ["-stream_loop", "-1", "-i", str(music)]
+        narration_input += 1
+        filters += [f"[{music_input}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=-20dB[background]",
+                    f"[background][{narration_input}:a:0]sidechaincompress=threshold=0.025:ratio=12:attack=20:release=700[ducked]",
+                    f"[{narration_input}:a:0][ducked]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[aout]"]
     command += ["-i", str(pcm), "-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
-                "-map", "[vout]", "-map", f"{len(sources)}:a:0", "-frames:v", str(frames), "-r", "30", "-fps_mode", "cfr",
-                *video_encoder(), *bitrate_args, "-c:a", "aac", "-b:a", "160k", str(output)]
+                "-map", "[vout]", "-map", "[aout]" if music else f"{narration_input}:a:0", "-frames:v", str(frames), "-r", "30", "-fps_mode", "cfr",
+                *video_encoder(custom_creation), *bitrate_args, "-c:a", "aac", "-b:a", "160k", str(output)]
     run(command, timeout=max(300, int(duration * 20)))
     validate_audio(output, expected=duration)
     return output
@@ -862,7 +968,8 @@ def video_details(row: dict[str, Any]) -> tuple[list[dict[str, Any]], str, dict[
         for chunk in chunks:
             result.append({"scene_number": len(result) + 1, "narration": chunk,
                            "search_queries": queries, "format": ratio, "logical_scene": i + 1,
-                           "footage_override": item.get("footage_override") is True})
+                           "footage_override": item.get("footage_override") is True,
+                           **{key: item[key] for key in ("custom_image", "custom_clip", "avatar_full", "pixabay_fallback", "source_override") if key in item}})
     return result, ratio, merged
 
 
@@ -1060,7 +1167,10 @@ def upload_thumbnail(client, path: Path, video_id: str) -> str:
 def checkpoint_fingerprint(scenes, ratio, details):
     """Only immutable production inputs count; operational retry flags do not."""
     inputs = {"scenes": scenes, "ratio": ratio, "duration": details.get("duration_seconds"),
-              "revision": details.get("revision"), "headline": details.get("thumbnail_title") or details.get("title")}
+              "revision": details.get("revision"), "headline": details.get("thumbnail_title") or details.get("title"),
+              "custom_creation": details.get("custom_creation"), "audio_track_key": details.get("audio_track_key"),
+              "avatar_mode": details.get("avatar_mode"), "avatar_asset_key": details.get("avatar_asset_key"),
+              "podcast_source_key": details.get("podcast_source_key")}
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -1076,6 +1186,7 @@ def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
     save_fields(client, video, progress_note="Saving MP4 preview from completed render")
     storage_url, upload_master, preview_resolution = upload_mp4(
         client, final, video_id, timeline, checkpoint_master=checkpoint["master"])
+    r2_store_render(client, video_id, final)
     save_fields(client, video, status="completed", video_url=storage_url, storage_url=storage_url,
                 thumbnail_url=thumbnail_url, thumbnail_brand=BRAND_VERSION, upload_master=upload_master, preview_resolution=preview_resolution,
                 actual_duration_seconds=seconds, actual_format=ratio,
@@ -1204,11 +1315,17 @@ def process(video: dict[str, Any], supabase) -> None:
     if with_subscription is not None:
         save_fields(supabase, video, guard_snapshot=True, scenes=with_subscription)
     scenes, ratio, details = video_details(video)
+    custom_creation = details.get("custom_creation") is True
     fingerprint = checkpoint_fingerprint(scenes, ratio, details)
     saved_checkpoint = stored_metadata(video).get("render_checkpoint")
     if saved_checkpoint is not None or recovery_exists(video_id):
         resume_checkpoint(supabase, video, directory, fingerprint, saved_checkpoint)
         return
+    used_r2_keys: set[str] = set()
+    music_path = r2_download_asset(details["audio_track_key"], directory) if custom_creation and details.get("audio_track_key") else None
+    avatar_path = r2_download_asset(details["avatar_asset_key"], directory) if custom_creation and details.get("avatar_asset_key") else None
+    if music_path: used_r2_keys.add(str(details["audio_track_key"]))
+    if avatar_path: used_r2_keys.add(str(details["avatar_asset_key"]))
     revision = details.get("revision") or {}
     target_scene = revision.get("scene_number")
     mode = revision.get("mode")
@@ -1313,7 +1430,7 @@ def process(video: dict[str, Any], supabase) -> None:
     def collect_scene(clip, metadata):
         # Only the coordinator updates the ordered timeline and removes input files.
         for footage in metadata["raw"]:
-            if not parent:
+            if not parent and not footage.name.startswith("r2_asset_"):
                 footage.unlink(missing_ok=True)
                 footage.with_suffix(".pixabay").unlink(missing_ok=True)
         rendered.append(clip)
@@ -1378,6 +1495,33 @@ def process(video: dict[str, Any], supabase) -> None:
                     fallback_run = 0.0
                     scene_windows.append((frames / 30, False))
                     continue
+                source_override = scene.get("source_override")
+                asset_key = (scene.get("custom_image") if source_override == "custom_image" else
+                             scene.get("custom_clip") if source_override == "custom_clip" else None)
+                allow_pixabay = scene.get("pixabay_fallback") is True or source_override == "pixabay_fallback"
+                if custom_creation and source_override in ("custom_image", "custom_clip") and not asset_key and not allow_pixabay:
+                    raise ValueError(f"Scene {logical} needs a selected R2 image or clip, or you must enable Pixabay fallback.")
+                if custom_creation and (source_override == "avatar_full" or scene.get("avatar_full") or details.get("avatar_mode") == "full-scene"):
+                    source = avatar_path or directory / f"presenter_{number:02d}_{shot:02d}.mp4"
+                    if avatar_path:
+                        clip_ids.append("r2:" + str(details["avatar_asset_key"]))
+                    raw.append(source)
+                    lengths.append(frames)
+                    scene_windows.append((frames / 30, bool(avatar_path)))
+                    continue
+                if custom_creation and asset_key:
+                    try:
+                        source = r2_download_asset(str(asset_key), directory)
+                        used_r2_keys.add(str(asset_key))
+                        clip_ids.append("r2:" + str(asset_key))
+                        raw.append(source)
+                        lengths.append(frames)
+                        scene_windows.append((frames / 30, True))
+                        fallback_run = 0.0
+                        continue
+                    except Exception:
+                        if not allow_pixabay:
+                            raise
                 try:
                     match = fetch_broll({**scene, "spoken": spoken, "picture_size": size or video_size(scene), "video_title": details.get("title", "")}, directory, used_footage, recent_footage, catalog, shot, session=stock)
                 except TemporaryRenderError:
@@ -1408,7 +1552,10 @@ def process(video: dict[str, Any], supabase) -> None:
                         "subscription_presenter_seconds": cta_seconds,
                         "visual_windows": scene_windows}
             pipeline.submit(render_scene, metadata, scene, raw, audio, srt, directory, duration=seconds,
-                            normalized_audio=keep_audio, size=size, bitrate=bitrate, tempo=tempo, shot_frames=lengths)
+                            normalized_audio=keep_audio, size=size, bitrate=bitrate, tempo=tempo, shot_frames=lengths,
+                            music=music_path if custom_creation else None,
+                            avatar=avatar_path if custom_creation and details.get("avatar_mode") == "pip" else None,
+                            custom_creation=custom_creation)
         for result, metadata in pipeline.drain():
             collect_scene(result, metadata)
     print(f"[timing] footage and scene encoding: {time.monotonic()-phase_started:.1f}s", flush=True)
@@ -1465,6 +1612,18 @@ def process(video: dict[str, Any], supabase) -> None:
                             {str(clip) for entry in timeline for clip in entry.get("footage", [])})
     thumbnail_path = directory / "thumbnail.jpg"
     finish_checkpoint(supabase, video, final, checkpoint, thumbnail_path)
+    if used_r2_keys:
+        mark_r2_assets_used(supabase, used_r2_keys)
+    podcast_key = details.get("podcast_source_key")
+    if isinstance(podcast_key, str) and podcast_key.startswith("podcasts/"):
+        try:
+            import boto3
+            boto3.client("s3", region_name="auto", endpoint_url=f"https://{os.environ['CLOUDFLARE_R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                         aws_access_key_id=os.environ["CLOUDFLARE_R2_ACCESS_KEY_ID"], aws_secret_access_key=os.environ["CLOUDFLARE_R2_SECRET_ACCESS_KEY"]).delete_object(
+                             Bucket=os.environ["CLOUDFLARE_R2_BUCKET_NAME"], Key=podcast_key)
+            supabase.table("r2_assets").delete().eq("file_key", podcast_key).execute()
+        except Exception as error:
+            print(f"[r2] Ephemeral podcast cleanup failed: {type(error).__name__}", flush=True)
     print(f"[timing] checkpoint and saving: {time.monotonic()-phase_started:.1f}s", flush=True)
 
 

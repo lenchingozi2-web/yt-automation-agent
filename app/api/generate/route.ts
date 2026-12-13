@@ -44,7 +44,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, video: normalizeVideo(saved),
         message: "Video preparation queued from completed daily research.", note: dispatch.note }, { status: 202 });
     }
-    const draft = await researchedDraft(brief, seconds, format, await recentTitles(client), story);
+    const draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story), custom_creation: body.custom_creation === true };
     if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft });
     try {
       const saved = await safeInsertVideo(client, draft, userId, requestId);

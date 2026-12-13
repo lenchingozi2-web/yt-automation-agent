@@ -3,8 +3,8 @@ import type { Draft, Scene } from "@/src/lib/studio";
 import { MAX_VIDEO_SECONDS, MAX_VIDEO_SCENES } from "@/src/lib/studio-limits";
 import { Modal, Notice, type Feedback } from "./studio-shell";
 
-export function SceneEditor({ draft, change, busy, close, save, regenerate, feedback }: {
-  draft: Draft; change: (draft: Draft) => void; busy: string | null; close: () => void; save: () => void;
+export function SceneEditor({ draft, assets, change, busy, close, save, regenerate, feedback }: {
+  draft: Draft; assets: { file_key: string; folder: string; display_name: string }[]; change: (draft: Draft) => void; busy: string | null; close: () => void; save: () => void;
   regenerate: () => void; feedback: Feedback | null;
 }) {
   const working = busy === "save" || busy === "regenerate";
@@ -41,6 +41,12 @@ export function SceneEditor({ draft, change, busy, close, save, regenerate, feed
             onChange={(event) => update({ thumbnail_title: event.target.value })} /></label>
           <label className="editor-wide">Tags <small>Separated by commas</small><input value={draft.tags.join(",")}
             onChange={(event) => update({ tags: event.target.value.split(",") })} /></label>
+          {draft.custom_creation && <>
+            <label>Reusable avatar<select value={draft.avatar_mode || "off"} onChange={(event) => update({ avatar_mode: event.target.value as Draft["avatar_mode"] })}><option value="off">Off</option><option value="pip">PiP</option><option value="full-scene">Full-Scene</option></select></label>
+            <label>Reusable avatar asset<select value={draft.avatar_asset_key || ""} onChange={(event) => update({ avatar_asset_key: event.target.value || undefined })}><option value="">Use generated presenter when needed</option>{assets.filter((asset) => asset.folder === "avatars").map((asset) => <option key={asset.file_key} value={asset.file_key}>{asset.display_name}</option>)}</select></label>
+            <label>Audio library track<select value={draft.audio_track_key || ""} onChange={(event) => update({ audio_track_key: event.target.value || undefined })}><option value="">No background track</option>{assets.filter((asset) => asset.folder === "audio-library").map((asset) => <option key={asset.file_key} value={asset.file_key}>{asset.display_name}</option>)}</select><small>Pixabay fallback is available for scene visuals.</small></label>
+            <label>Podcast source audio<select value={draft.podcast_source_key || ""} onChange={(event) => update({ podcast_source_key: event.target.value || undefined })}><option value="">No uploaded podcast source</option>{assets.filter((asset) => asset.folder === "podcasts").map((asset) => <option key={asset.file_key} value={asset.file_key}>{asset.display_name}</option>)}</select><small>Selected source is removed from R2 when the render completes.</small></label>
+          </>}
         </fieldset>
         {!!draft.sources?.length && <details className="preview-sources">
           <summary>Research sources for the generated draft</summary>
@@ -63,6 +69,14 @@ export function SceneEditor({ draft, change, busy, close, save, regenerate, feed
             {scene.visual_notes !== undefined && <label>Visual directions <small>Not spoken aloud; review search terms below</small><textarea rows={2} value={scene.visual_notes} onChange={(event) => updateScene(index, { visual_notes: event.target.value })} /></label>}
             <label>Footage search terms <small>Separated by commas</small><input value={scene.search_queries.join(",")}
               onChange={(event) => updateScene(index, { search_queries: event.target.value.split(",") })} /></label>
+            {draft.custom_creation && <div className="scene-custom-assets">
+              <label>Scene source override<select value={scene.source_override || ""} onChange={(event) => updateScene(index, { source_override: (event.target.value || undefined) as Scene["source_override"] })}>
+                <option value="">Automatic source</option><option value="custom_image">Custom image (Ken Burns)</option><option value="custom_clip">Custom clip (loop/trim)</option><option value="avatar_full">Full-scene avatar</option><option value="pixabay_fallback">Pixabay fallback</option>
+              </select></label>
+              {(scene.source_override === "custom_image" || scene.custom_image) && <label>R2 image<select value={scene.custom_image || ""} onChange={(event) => updateScene(index, { custom_image: event.target.value || undefined })}><option value="">Choose an image…</option>{assets.filter((asset) => asset.folder === "custom-clips" && /\.(png|jpe?g|webp)$/i.test(asset.file_key)).map((asset) => <option key={asset.file_key} value={asset.file_key}>{asset.display_name}</option>)}</select></label>}
+              {(scene.source_override === "custom_clip" || scene.custom_clip) && <label>R2 clip<select value={scene.custom_clip || ""} onChange={(event) => updateScene(index, { custom_clip: event.target.value || undefined })}><option value="">Choose a clip…</option>{assets.filter((asset) => asset.folder === "custom-clips" && /\.(mp4|mov|webm|m4v)$/i.test(asset.file_key)).map((asset) => <option key={asset.file_key} value={asset.file_key}>{asset.display_name}</option>)}</select></label>}
+              <label className="checkbox"><input type="checkbox" checked={scene.pixabay_fallback === true} onChange={(event) => updateScene(index, { pixabay_fallback: event.target.checked })} /> Allow Pixabay if the custom source is unavailable</label>
+            </div>}
           </section>)}
           <button type="button" className="button button-secondary" disabled={draft.scenes.length >= MAX_VIDEO_SCENES} onClick={() => updateScenes([
             ...draft.scenes, { scene_number: draft.scenes.length + 1, narration: "", search_queries: ["cinematic b-roll"] },
