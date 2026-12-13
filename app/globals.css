@@ -143,6 +143,19 @@ h3 { font-weight: 620; }
 }
 .mode-switch button:hover, .format-switch button:hover, .filters button:hover { border-color: #67796f; }
 :where(.mode-switch, .format-switch, .filters) button[aria-pressed=true] { color: var(--accent); background: #302b20; border-color: #796746; }
+.duration-picker, .folder-picker { min-width: 0; border: 0; padding: 0; }
+.duration-picker legend, .folder-picker legend { margin-bottom: 7px; font-size: .86rem; font-weight: 580; }
+.duration-picker legend small { color: var(--muted); font-weight: 400; }
+.duration-chips, .folder-chips { display: flex; gap: 7px; overflow-x: auto; padding: 2px 1px 5px; scrollbar-width: thin; }
+.duration-chips button, .folder-chips button { flex: none; min-height: 42px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: var(--field); font-size: .82rem; font-weight: 600; white-space: nowrap; }
+.duration-chips button[aria-pressed=true], .folder-chips button[aria-pressed=true] { color: var(--accent); border-color: #796746; background: #302b20; }
+.studio-picker { position: relative; min-width: 0; }
+.studio-picker-trigger { display: flex; align-items: center; justify-content: space-between; gap: 9px; width: 100%; min-height: 46px; padding: 10px 13px; border: 1px solid var(--line); border-radius: 9px; color: var(--text); background: var(--field); text-align: left; }
+.studio-picker-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-picker-menu { position: absolute; z-index: 45; top: calc(100% + 6px); right: 0; left: 0; display: grid; gap: 3px; max-height: 260px; overflow-y: auto; padding: 6px; border: 1px solid #485950; border-radius: 11px; background: #171e1b; box-shadow: 0 15px 36px #000a; }
+.studio-picker-menu button { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 42px; padding: 8px 10px; border: 0; border-radius: 7px; color: var(--text); background: transparent; text-align: left; }
+.studio-picker-menu button:hover, .studio-picker-menu button[aria-selected=true] { color: var(--accent); background: #302b20; }
+.picker-required { position: absolute !important; width: 1px !important; height: 1px !important; opacity: 0 !important; pointer-events: none; }
 .composer form > label, .composer-settings label, .composer-settings legend, .editor-body label, .auth-form-panel label { font-size: .86rem; font-weight: 580; }
 .composer textarea { min-height: 110px; font-weight: 400; }
 .composer-settings { display: flex; align-items: end; flex-wrap: wrap; gap: 12px 20px; margin-block: 15px; }
@@ -360,6 +373,14 @@ h3 { font-weight: 620; }
 .r2-cleanup li > div, .r2-list li > div { flex: 1; min-width: 170px; }
 .r2-cleanup small, .r2-list small { display: block; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
 .r2-cleanup .button, .r2-list .button { min-height: 34px; padding: 5px 8px; font-size: .76rem; }
+.r2-setup { display: grid; gap: 10px; padding: 14px; margin-bottom: 13px; border: 1px solid #796746; border-radius: 11px; background: #2a2419; }
+.r2-setup p { color: var(--muted); font-size: .84rem; }
+.asset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 10px; }
+.asset-card { display: grid; gap: 7px; min-width: 0; padding: 11px; border: 1px solid var(--line); border-radius: 10px; background: #151c19; }
+.asset-card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .84rem; }
+.asset-card small { color: var(--muted); overflow-wrap: anywhere; font-size: .72rem; font-variant-numeric: tabular-nums; }
+.asset-card .asset-folder { color: var(--accent); font-size: .7rem; font-weight: 650; }
+.asset-card-actions { display: flex; flex-wrap: wrap; gap: 5px; }
 .danger { color: var(--red) !important; }
 .scene-custom-assets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: #101715; }
 .scene-custom-assets > p, .scene-custom-assets > .checkbox { grid-column: 1 / -1; }
@@ -382,4 +403,5 @@ h3 { font-weight: 620; }
   .mobile-bottom-nav span { display: inline-grid; place-items: center; min-width: 18px; min-height: 18px; margin-left: 4px; border-radius: 999px; color: #1d180e; background: var(--accent); font-size: .68rem; }
   .mobile-section { display: none; }
   .mobile-section.mobile-section-active { display: contents; }
+  .studio-footer { display: none; }
 }

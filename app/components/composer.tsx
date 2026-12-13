@@ -106,9 +106,9 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
             <button type="button" aria-pressed={format === "9:16"} onClick={() => { setFormat("9:16"); setFormatChosen(true); }}><Smartphone size={17} /> Portrait <small>9:16</small></button>
           </div>
         </fieldset>
-        <label>Approximate duration (up to 30 min)<select value={duration} onChange={(event) => { setDurationChosen(true); setDuration(Number(event.target.value)); }}>
-          {DURATIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select></label>
+        <fieldset className="duration-picker"><legend>Approximate duration <small>up to 30 min</small></legend><div className="duration-chips" role="group" aria-label="Approximate duration">
+          {DURATIONS.map(([value, label]) => <button type="button" key={value} aria-pressed={duration === value} onClick={() => { setDurationChosen(true); setDuration(value); }}>{label.replace(" seconds", "s").replace(" minute", "m").replace(" minutes", "m")}</button>)}
+        </div></fieldset>
         {duration === 0 && <label>Minutes<input type="number" min="1" max={MAX_VIDEO_MINUTES} step="any" value={custom} onChange={(event) => setCustom(event.target.value)} required /></label>}
       </div>
       {mode === "generate" && !durationChosen && durationFromBrief(prompt) && durationFromBrief(prompt) !== duration &&

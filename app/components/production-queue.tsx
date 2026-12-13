@@ -4,6 +4,7 @@ import { ArrowUpRight, Clapperboard, Download, Film, LoaderCircle, Megaphone, Pl
 import { canRetryYouTubeThumbnail, groupProductions, promotionAvailable, promotionPending, youtubePublishAction, youtubeStudioUrl, type Draft, type RevisionMode, type StudioVideo } from "@/src/lib/studio";
 import { communityPostFor, formatLagosPublishInput, formatYouTubeTime, parseLagosPublishTime, teaserDraft } from "@/src/lib/studio-growth";
 import { Modal, Notice, type Feedback } from "./studio-shell";
+import { StudioPicker } from "./studio-picker";
 
 const FILTERS = ["All", "In progress", "Ready", "Needs attention"] as const;
 type Filter = typeof FILTERS[number];
@@ -96,22 +97,10 @@ function RevisionForm({ video, busy, submit }: {
     </label>
     <div className="revision-fields">
       <label>Scene
-        <select value={scene} onChange={(event) => { const value = event.target.value;
-          const selected = video.scenes[Number(value) - 1];
-          setScene(value);
-          setNarration(selected?.narration || "");
-          setFootage(selected?.search_queries.join(", ") || ""); }}>
-          <option value="">From your instructions</option>
-          {video.scenes.map((item) => <option key={item.scene_number} value={item.scene_number}>Scene {item.scene_number}</option>)}
-        </select>
+        <StudioPicker value={scene} onChange={(value) => { const selected = video.scenes[Number(value) - 1]; setScene(value); setNarration(selected?.narration || ""); setFootage(selected?.search_queries.join(", ") || ""); }} options={[{ value: "", label: "From your instructions" }, ...video.scenes.map((item) => ({ value: String(item.scene_number), label: `Scene ${item.scene_number}` }))]} ariaLabel="Revision scene" />
       </label>
       <label>Change
-        <select value={mode} onChange={(event) => setMode(event.target.value as RevisionMode | "auto")}>
-          <option value="auto">From your instructions</option>
-          <option value="audio">Repair voice</option>
-          <option value="visual">Replace footage</option>
-          <option value="rewrite">Rewrite scene</option>
-        </select>
+        <StudioPicker value={mode} onChange={(value) => setMode(value as RevisionMode | "auto")} options={[{ value: "auto", label: "From your instructions" }, { value: "audio", label: "Repair voice" }, { value: "visual", label: "Replace footage" }, { value: "rewrite", label: "Rewrite scene" }]} ariaLabel="Revision type" />
       </label>
     </div>
     {original && <details>
@@ -177,10 +166,7 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
           : " Review its resolution before approving any upload."}
       </p>}
       {!!video.scene_times?.length && video.video_url && <label className="preview-scenes">Jump to scene
-        <select value="" onChange={(event) => { if (player.current && event.target.value) player.current.currentTime = Number(event.target.value); }}>
-          <option value="">Choose a scene</option>
-          {video.scene_times.map(({ scene_number, start }) => <option key={scene_number} value={start}>Scene {scene_number} · {Math.floor(start / 60)}:{String(Math.floor(start % 60)).padStart(2, "0")}</option>)}
-        </select>
+        <StudioPicker value="" onChange={(value) => { if (player.current && value) player.current.currentTime = Number(value); }} options={[{ value: "", label: "Choose a scene" }, ...video.scene_times.map(({ scene_number, start }) => ({ value: String(start), label: `Scene ${scene_number} · ${Math.floor(start / 60)}:${String(Math.floor(start % 60)).padStart(2, "0")}` }))]} ariaLabel="Jump to scene" />
       </label>}
       {!!video.sources?.length && <details className="preview-sources">
         <summary>Research sources</summary>
@@ -291,11 +277,7 @@ function PromotionDialog({ video, close, createShort, resolvePromotion, busy }: 
       <p className="review-note" role="status">{copyState || "Paste the draft into a YouTube Community post when the video is public."}</p>
       {!!teaserOptions.length && <>
         <label>Teaser start scene
-          <select value={teaserScene} onChange={(event) => setTeaserScene(Number(event.target.value))}>
-            {teaserOptions.map(({ scene }) => <option key={scene.scene_number} value={scene.scene_number}>
-              Scene {scene.scene_number}{scene.chapter_title ? " · " + scene.chapter_title : ""}
-            </option>)}
-          </select>
+          <StudioPicker value={String(teaserScene)} onChange={(value) => setTeaserScene(Number(value))} options={teaserOptions.map(({ scene }) => ({ value: String(scene.scene_number), label: `Scene ${scene.scene_number}${scene.chapter_title ? " · " + scene.chapter_title : ""}` }))} ariaLabel="Teaser start scene" />
         </label>
         <button type="button" className="button button-secondary" disabled={!selectedTeaser || busy}
           onClick={() => { if (selectedTeaser) { close(); createShort(selectedTeaser); } }}>Draft teaser Short</button>

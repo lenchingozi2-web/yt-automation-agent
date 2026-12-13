@@ -272,7 +272,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       <header className="studio-header">
         <div className="header-inner">
           <Brand />
-          <div className="studio-header-context"><span className="active-mode-pill">{modeLabel}</span><span className="header-storage-pill"><HardDrive size={14} /> 9.0 GB guardrail</span></div>
+          <div className="studio-header-context">{mobileSection === "create" && <span className="active-mode-pill">{modeLabel}</span>}<span className="header-storage-pill"><HardDrive size={14} /> 9.0 GB guardrail</span></div>
           <nav aria-label="Workspace">
             <a href="#compose">Create</a>
             <a href="#queue">Production queue</a>
