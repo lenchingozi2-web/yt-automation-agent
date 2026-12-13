@@ -8,11 +8,20 @@ export const R2_TARGET = 8_589_934_592;
 const PROTECTED = new Set(["avatars", "audio-library"]);
 export type R2Asset = { id: string; file_key: string; folder: string; display_name: string; tags: string[]; size_bytes: number; created_at: string; last_used_at: string | null; use_count: number; is_pinned: boolean; status: string; eviction_warning_at: string | null };
 
-export function r2Client() {
-  const account = process.env.CLOUDFLARE_R2_ACCOUNT_ID;
-  const accessKeyId = process.env.CLOUDFLARE_R2_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY;
-  const bucket = process.env.CLOUDFLARE_R2_BUCKET_NAME;
+type RuntimeEnv = Record<string, string | undefined>;
+let cloudflareEnvPromise: Promise<RuntimeEnv | null> | undefined;
+
+async function cloudflareEnv() {
+  cloudflareEnvPromise ??= import("cloudflare:workers").then(({ env }) => env as RuntimeEnv).catch(() => null);
+  return cloudflareEnvPromise;
+}
+
+export async function r2Client() {
+  const runtime = await cloudflareEnv();
+  const account = runtime?.CLOUDFLARE_R2_ACCOUNT_ID || process.env.CLOUDFLARE_R2_ACCOUNT_ID;
+  const accessKeyId = runtime?.CLOUDFLARE_R2_ACCESS_KEY_ID || process.env.CLOUDFLARE_R2_ACCESS_KEY_ID;
+  const secretAccessKey = runtime?.CLOUDFLARE_R2_SECRET_ACCESS_KEY || process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY;
+  const bucket = runtime?.CLOUDFLARE_R2_BUCKET_NAME || process.env.CLOUDFLARE_R2_BUCKET_NAME;
   if (!account || !accessKeyId || !secretAccessKey || !bucket) throw new StudioRequestError("R2 is not configured. Set the Cloudflare R2 account, bucket, and S3 credentials.", 503);
   return { client: new S3Client({ region: "auto", endpoint: `https://${account}.r2.cloudflarestorage.com`, credentials: { accessKeyId, secretAccessKey } }), bucket };
 }
@@ -54,7 +63,7 @@ async function removeAsset(client: S3Client, bucket: string, db: SupabaseClient,
 }
 
 export async function inventory(db: SupabaseClient) {
-  const { client, bucket } = r2Client();
+  const { client, bucket } = await r2Client();
   const [objects, assets] = await Promise.all([listObjects(client, bucket), rows(db)]);
   const byKey = new Map(assets.map((asset) => [asset.file_key, asset]));
   const tracked = objects.reduce((sum, object) => sum + object.size, 0);
@@ -80,7 +89,7 @@ export async function uploadAsset(db: SupabaseClient, folder: string, displayNam
     : folder === "avatars" ? type.startsWith("image/") || type.startsWith("video/")
     : type.startsWith("image/") || type.startsWith("video/");
   if (!validType) throw new StudioRequestError("This folder accepts only its matching image, video, or audio media type.", 415);
-  const { client, bucket } = r2Client();
+  const { client, bucket } = await r2Client();
   const [objects, assets, refs] = await Promise.all([listObjects(client, bucket), rows(db), referencedKeys(db)]);
   let used = objects.reduce((sum, object) => sum + object.size, 0);
   if (used + bytes.length > R2_CAP) {
@@ -132,7 +141,7 @@ export async function mutateAsset(db: SupabaseClient, action: string, id: string
     if (PROTECTED.has(asset.folder) || asset.is_pinned) throw new StudioRequestError("Protected or pinned assets cannot be deleted until unpinned; Tier 0 folders are always protected.", 409);
     const refs = await referencedKeys(db);
     if (refs.has(asset.file_key)) throw new StudioRequestError("This asset is referenced by a pending or rendering job.", 409);
-    const { client, bucket } = r2Client();
+    const { client, bucket } = await r2Client();
     await removeAsset(client, bucket, db, asset);
     return { ok: true, message: "Asset deleted from R2 and its inventory record removed." };
   }

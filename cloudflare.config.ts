@@ -14,6 +14,10 @@ export default defineConfig(({ isPreview }) => ({
     },
     env: {
       ASSETS: bindings.assets(),
+      CLOUDFLARE_R2_ACCOUNT_ID: bindings.secret(),
+      CLOUDFLARE_R2_ACCESS_KEY_ID: bindings.secret(),
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: bindings.secret(),
+      CLOUDFLARE_R2_BUCKET_NAME: bindings.secret(),
     },
   }),
 }));
