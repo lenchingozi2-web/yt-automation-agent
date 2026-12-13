@@ -55,6 +55,10 @@ function formattedDuration(video: StudioVideo) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+function workflowLabel(video: StudioVideo) {
+  return video.podcast_mode ? "Podcast Studio" : video.custom_creation ? "Custom Video" : "Auto Video";
+}
+
 function Thumbnail({ video }: { video: StudioVideo }) {
   return <div className="thumbnail">
     {video.thumbnail_url
@@ -377,7 +381,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
         return <li className="queue-row" key={id}>
           <Thumbnail video={playable || latest} />
           <div className="video-info">
-            <div className="video-meta"><span className={"status status-" + state.tone}>{state.label}</span><span>{latest.format}</span>{dateOf(latest.created_at) && <span>{dateOf(latest.created_at)}</span>}{latest.automation === "daily" && <span title="Created by the scheduled GitHub Actions producer">Scheduled automatically</span>}</div>
+            <div className="video-meta"><span className={"status status-" + state.tone}>{state.label}</span><span className="mode-badge">{workflowLabel(latest)}</span><span>{latest.format}</span>{dateOf(latest.created_at) && <span>{dateOf(latest.created_at)}</span>}{latest.automation === "daily" && <span title="Created by the scheduled GitHub Actions producer">Scheduled automatically</span>}</div>
             <h3>{latest.title}</h3>
             {latest.revision && <p>Scene {latest.revision.scene_number} revision{renderedIn && " · Rendered in " + renderedIn}</p>}
             {problem ? <p className="video-problem">{problem}</p> : progress ? <p role="status">{progress}</p>

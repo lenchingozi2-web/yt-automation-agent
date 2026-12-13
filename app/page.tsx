@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
-import { LoaderCircle, Newspaper, Plus } from "lucide-react";
+import { HardDrive, LoaderCircle, Newspaper, Plus } from "lucide-react";
 import { getSupabaseClient } from "@/src/lib/supabase";
 import { normalizeDraft, normalizeVideo, toSafeMessage, type Draft, type StudioVideo } from "@/src/lib/studio";
 import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
@@ -116,6 +116,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   const [draft, setDraft] = useState<Draft | null>(null);
   const [topic, setTopic] = useState("");
   const [editorFeedback, setEditorFeedback] = useState<Feedback | null>(null);
+  const [workflowMode, setWorkflowMode] = useState<"auto" | "custom" | "podcast">("auto");
   const [r2Assets, setR2Assets] = useState<{ file_key: string; folder: string; display_name: string }[]>([]);
   const rememberAssets = useCallback((assets: { file_key: string; folder: string; display_name: string }[]) => setR2Assets(assets), []);
   const actionLock = useRef(false);
@@ -132,6 +133,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     return result as T;
   }, []);
   const { data, storage, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo } = useWorkspace(user, request);
+  const modeLabel = workflowMode === "auto" ? "Auto Video" : workflowMode === "custom" ? "Custom Video" : "Podcast Studio";
 
 
   function edit(next: Draft) {
@@ -265,6 +267,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       <header className="studio-header">
         <div className="header-inner">
           <Brand />
+          <div className="studio-header-context"><span className="active-mode-pill">{modeLabel}</span><span className="header-storage-pill"><HardDrive size={14} /> 9.0 GB guardrail</span></div>
           <nav aria-label="Workspace">
             <a href="#compose">Create</a>
             <a href="#queue">Production queue</a>
@@ -289,7 +292,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             setFeedback({ kind: "success", message: result.message });
           })} />
         <R2AssetManager request={request} onAssets={rememberAssets} />
-        <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
+        <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
         <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
         <ProductionQueue
           videos={data?.videos ?? []} loading={!data && !error}
@@ -297,6 +300,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
           busy={busy} retry={retry} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} changePromotion={changePromotion} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); edit(next); }} reuse={(video) => { setTopic(""); edit(normalizeDraft(video)); }}
         />
       </main>
+      <nav className="mobile-bottom-nav" aria-label="Studio sections"><a href="#compose" className={workflowMode === "auto" ? "active" : ""}>Create</a><a href="#r2-title">Assets</a><a href="#queue">Queue{data?.videos.filter((video) => video.status === "pending" || video.status === "rendering").length ? <span>{data.videos.filter((video) => video.status === "pending" || video.status === "rendering").length}</span> : null}</a></nav>
       <footer className="studio-footer"><span>LenxiQ Studio</span><PolicyLinks /></footer>
       {draft && <SceneEditor draft={draft} assets={r2Assets} change={setDraft} busy={busy} close={() => setDraft(null)}
         save={() => void saveDraft()} regenerate={() => void regenerate()} feedback={editorFeedback} />}
