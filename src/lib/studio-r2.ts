@@ -1,5 +1,6 @@
 import { S3Client, ListObjectsV2Command, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { env as cloudflareRuntimeEnv } from "cloudflare:workers";
 import { StudioRequestError } from "@/src/lib/studio-server";
 
 export const R2_CAP = 9_663_676_416;
@@ -8,16 +9,8 @@ export const R2_TARGET = 8_589_934_592;
 const PROTECTED = new Set(["avatars", "audio-library"]);
 export type R2Asset = { id: string; file_key: string; folder: string; display_name: string; tags: string[]; size_bytes: number; created_at: string; last_used_at: string | null; use_count: number; is_pinned: boolean; status: string; eviction_warning_at: string | null };
 
-type RuntimeEnv = Record<string, string | undefined>;
-let cloudflareEnvPromise: Promise<RuntimeEnv | null> | undefined;
-
-async function cloudflareEnv() {
-  cloudflareEnvPromise ??= import("cloudflare:workers").then(({ env }) => env as RuntimeEnv).catch(() => null);
-  return cloudflareEnvPromise;
-}
-
 export async function r2Client() {
-  const runtime = await cloudflareEnv();
+  const runtime = cloudflareRuntimeEnv as Record<string, string | undefined>;
   const account = runtime?.CLOUDFLARE_R2_ACCOUNT_ID || process.env.CLOUDFLARE_R2_ACCOUNT_ID;
   const accessKeyId = runtime?.CLOUDFLARE_R2_ACCESS_KEY_ID || process.env.CLOUDFLARE_R2_ACCESS_KEY_ID;
   const secretAccessKey = runtime?.CLOUDFLARE_R2_SECRET_ACCESS_KEY || process.env.CLOUDFLARE_R2_SECRET_ACCESS_KEY;
