@@ -1301,8 +1301,13 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
     if not isinstance(source_key, str) or not source_key.startswith("podcasts/"):
         raise ValueError("Podcast Studio requires an uploaded source audio file in the podcasts folder.")
     audio = r2_download_asset(source_key, directory)
-    bundled_male = Path(__file__).resolve().parent / "brand" / "presenter_seated.webp"
-    bundled_female = Path(__file__).resolve().parent / "brand" / "presenter_female_seated.webp"
+    root = Path(__file__).resolve().parent
+    bundled_male = root / "public" / "assets" / "avatars" / "user_host_avatar.jpg"
+    if not bundled_male.is_file():
+        bundled_male = root / "brand" / "presenter_seated.webp"
+    bundled_female = root / "public" / "assets" / "avatars" / "female_co_presenter.jpg"
+    if not bundled_female.is_file():
+        bundled_female = root / "brand" / "presenter_female_seated.webp"
     try:
         male = r2_download_asset(details["podcast_host_a_asset_key"], directory) if isinstance(details.get("podcast_host_a_asset_key"), str) else bundled_male
     except Exception:

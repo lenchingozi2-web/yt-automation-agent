@@ -5,7 +5,7 @@ import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
 import { HardDrive, LoaderCircle, Newspaper, Plus } from "lucide-react";
 import { getSupabaseClient } from "@/src/lib/supabase";
-import { normalizeDraft, normalizeVideo, toSafeMessage, type Draft, type StudioVideo } from "@/src/lib/studio";
+import { DEFAULT_FEMALE_CO_HOST_AVATAR_KEY, DEFAULT_USER_HOST_AVATAR_KEY, normalizeDraft, normalizeVideo, toSafeMessage, type Draft, type StudioVideo } from "@/src/lib/studio";
 import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
 import { Brand, Notice, PolicyLinks, SignIn, type Feedback } from "./components/studio-shell";
 import { Composer } from "./components/composer";
@@ -147,6 +147,16 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   function importFull(next: Draft, notes: string[] = []) {
     edit(next);
     if (notes.length) setEditorFeedback({ kind: "success", message: "One complete video imported.", detail: notes.join(" ") });
+  }
+
+  function createPodcastFromAsset(asset: { file_key: string; display_name: string }) {
+    const title = asset.display_name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Podcast Studio episode";
+    setMobileSection("create");
+    edit({ title, description: "", tags: ["podcast"], format: "16:9", duration_seconds: 60,
+      custom_creation: true, podcast_mode: true, podcast_source_key: asset.file_key,
+      podcast_host_a_asset_key: DEFAULT_USER_HOST_AVATAR_KEY, podcast_host_b_asset_key: DEFAULT_FEMALE_CO_HOST_AVATAR_KEY,
+      avatar_mode: "off", scenes: [{ scene_number: 1, narration: "Uploaded podcast audio", search_queries: [] }] });
+    setEditorFeedback({ kind: "success", message: "Podcast ready to render.", detail: "Your uploaded audio is selected. Confirm the two hosts, then choose Save / Render Podcast." });
   }
 
   async function action(key: string, perform: () => Promise<void>, inEditor = false) {
@@ -298,7 +308,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             setFeedback({ kind: "success", message: result.message });
           })} />
         <div className={"mobile-section mobile-section-assets" + (mobileSection === "assets" ? " mobile-section-active" : "")}>
-          <R2AssetManager request={request} onAssets={rememberAssets} />
+          <R2AssetManager request={request} onAssets={rememberAssets} onCreatePodcast={createPodcastFromAsset} />
         </div>
         <div className={"mobile-section mobile-section-create" + (mobileSection === "create" ? " mobile-section-active" : "")}>
           <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />

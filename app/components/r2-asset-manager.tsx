@@ -7,7 +7,7 @@ type Snapshot = { used_bytes: number; cap_bytes: number; soft_threshold_bytes: n
 const gb = (bytes: number) => (bytes / 1_073_741_824).toFixed(2);
 const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 
-export function R2AssetManager({ request, onAssets }: { request: <T,>(path: string, init?: RequestInit) => Promise<T>; onAssets?: (assets: Asset[]) => void }) {
+export function R2AssetManager({ request, onAssets, onCreatePodcast }: { request: <T,>(path: string, init?: RequestInit) => Promise<T>; onAssets?: (assets: Asset[]) => void; onCreatePodcast?: (asset: Asset) => void }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [folder, setFolder] = useState("custom-clips");
   const [file, setFile] = useState<File | null>(null);
@@ -25,7 +25,8 @@ export function R2AssetManager({ request, onAssets }: { request: <T,>(path: stri
     setBusy(true); setMessage(""); setError("");
     try {
       const body = new FormData(); body.set("file", file); body.set("folder", folder); body.set("display_name", file.name);
-      await request("/api/r2-assets", { method: "POST", body }); setFile(null); setMessage("Uploaded to R2."); await refresh();
+      const result = await request<{ asset?: Asset }>("/api/r2-assets", { method: "POST", body }); const uploaded = result.asset; setFile(null); setMessage("Uploaded to R2. Your podcast is ready to create."); await refresh();
+      if (folder === "podcasts" && uploaded) onCreatePodcast?.(uploaded);
     } catch (e) { setError(e instanceof Error ? e.message : "Upload failed."); }
     finally { setBusy(false); }
   }
@@ -49,7 +50,7 @@ export function R2AssetManager({ request, onAssets }: { request: <T,>(path: stri
     </form>
     {snapshot && snapshot.used_bytes >= snapshot.soft_threshold_bytes && <p className="r2-notice">Soft threshold reached. Unpinned custom clips are marked for cleanup; Tier 0 assets are never auto-deleted.</p>}
     {!!warnings.length && <details className="r2-cleanup" open><summary>Scheduled for Cleanup ({warnings.length})</summary><ul>{warnings.map((asset) => <li key={asset.id}><div><strong>{asset.display_name}</strong><small>{asset.file_key} · {mb(asset.size_bytes)} MB</small></div><button type="button" className="button button-quiet" disabled={busy} onClick={() => void mutate(asset, "pin", true)}><Pin size={15} /> Pin to Keep</button><button type="button" className="button button-quiet danger" disabled={busy} onClick={() => void mutate(asset, "delete")}><Trash2 size={15} /> Delete Now</button></li>)}</ul></details>}
-    <div className="r2-list"><div className="section-heading"><div><strong>Asset library</strong><p className="storage-caption">{snapshot?.assets.length || 0} files · tap an asset to protect or remove it</p></div></div><div className="asset-grid">{snapshot?.assets.map((asset) => <article className="asset-card" key={asset.file_key}><span className="asset-folder">{asset.folder}</span><strong title={asset.display_name}>{asset.display_name}</strong><small>{mb(asset.size_bytes)} MB · {asset.status}</small>{asset.id && asset.status !== "untracked" && <div className="asset-card-actions">{asset.folder === "custom-clips" && <button type="button" className="button button-quiet" disabled={busy} onClick={() => void mutate(asset, "pin", !asset.is_pinned)}><Pin size={14} /> {asset.is_pinned ? "Unpin" : "Protect"}</button>}{!asset.is_pinned && !["avatars", "audio-library"].includes(asset.folder) && <button type="button" className="button button-quiet danger" disabled={busy} onClick={() => void mutate(asset, "delete")}><Trash2 size={14} /> Delete</button>}</div>}</article>)}</div>{!snapshot?.assets.length && <p className="queue-empty">No R2 assets yet. Upload a podcast source, avatar, audio track, or custom clip above.</p>}</div>
+    <div className="r2-list"><div className="section-heading"><div><strong>Asset library</strong><p className="storage-caption">{snapshot?.assets.length || 0} files · tap an asset to protect or remove it</p></div></div><div className="asset-grid">{snapshot?.assets.map((asset) => <article className="asset-card" key={asset.file_key}><span className="asset-folder">{asset.folder}</span><strong title={asset.display_name}>{asset.display_name}</strong><small>{mb(asset.size_bytes)} MB · {asset.status}</small>{asset.folder === "podcasts" && <button type="button" className="button button-primary" disabled={busy} onClick={() => onCreatePodcast?.(asset)}>Create Podcast Video <UploadCloud size={14} /></button>}{asset.id && asset.status !== "untracked" && <div className="asset-card-actions">{asset.folder === "custom-clips" && <button type="button" className="button button-quiet" disabled={busy} onClick={() => void mutate(asset, "pin", !asset.is_pinned)}><Pin size={14} /> {asset.is_pinned ? "Unpin" : "Protect"}</button>}{!asset.is_pinned && !["avatars", "audio-library"].includes(asset.folder) && <button type="button" className="button button-quiet danger" disabled={busy} onClick={() => void mutate(asset, "delete")}><Trash2 size={14} /> Delete</button>}</div>}</article>)}</div>{!snapshot?.assets.length && <p className="queue-empty">No R2 assets yet. Upload a podcast source, avatar, audio track, or custom clip above.</p>}</div>
     {message && <p className="r2-success" role="status">{message}</p>}{error && <p className="queue-warning" role="alert">{error}</p>}
   </section>;
 }

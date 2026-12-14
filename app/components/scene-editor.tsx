@@ -94,11 +94,11 @@ export function SceneEditor({ draft, assets, change, busy, close, save, regenera
       <footer className="dialog-footer editor-footer">
         <Notice feedback={feedback} />
         <div>
-          <button type="button" className="button button-secondary" disabled={working} onClick={regenerate}>
+          {!draft.podcast_mode && <button type="button" className="button button-secondary" disabled={working} onClick={regenerate}>
             {busy === "regenerate" ? <LoaderCircle className="spinner" size={17} /> : <RefreshCw size={17} />} Regenerate script
-          </button>
+          </button>}
           <button className="button button-primary" disabled={working || !draft.scenes.length || (draft.podcast_mode === true && !draft.podcast_source_key)}>
-            {busy === "save" ? <LoaderCircle className="spinner" size={17} /> : <Clapperboard size={17} />} {busy === "save" ? "Queuing…" : "Approve & render"}
+            {busy === "save" ? <LoaderCircle className="spinner" size={17} /> : <Clapperboard size={17} />} {busy === "save" ? "Queuing…" : draft.podcast_mode ? "Save / Render Podcast" : "Approve & render"}
           </button>
         </div>
       </footer>
