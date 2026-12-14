@@ -38,13 +38,15 @@ async function rows(db: SupabaseClient) {
 }
 
 async function referencedKeys(db: SupabaseClient) {
-  const active = await db.from("videos").select("id,scenes,script").in("status", ["pending", "rendering"]).limit(500);
+  // The production schema stores the canonical payload in scenes; older deployments
+  // do not expose a script column, so asking for it makes the entire R2 library fail.
+  const active = await db.from("videos").select("id,scenes").in("status", ["pending", "rendering"]).limit(500);
   if (active.error) throw new StudioRequestError("Active render references could not be verified, so R2 assets cannot be changed right now.", 503);
   const found = new Set<string>();
   const pattern = /(?:^|\/)(?:avatars|audio-library|custom-clips|podcasts|renders)\/[^\s"'<>]+/g;
   for (const row of active.data || []) {
     if (row.id) found.add(`renders/${row.id}.mp4`);
-    const text = JSON.stringify([row.scenes, row.script]);
+    const text = JSON.stringify(row.scenes);
     for (const match of text.match(pattern) || []) found.add(match.replace(/^\//, ""));
   }
   return found;
