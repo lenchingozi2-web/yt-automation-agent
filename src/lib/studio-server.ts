@@ -69,7 +69,8 @@ function scriptPayload(draft: Draft) {
     tags: draft.tags, sources: draft.sources, community_post: draft.community_post, custom_creation: draft.custom_creation === true,
     avatar_mode: draft.avatar_mode || "off", avatar_asset_key: draft.avatar_asset_key || null, audio_track_key: draft.audio_track_key || null,
     podcast_source_key: draft.podcast_source_key || null, podcast_mode: draft.podcast_mode === true,
-    podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", podcast_host_b_asset_key: draft.podcast_host_b_asset_key || null,
+    podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", podcast_host_a_asset_key: draft.podcast_host_a_asset_key || null,
+    podcast_host_b_asset_key: draft.podcast_host_b_asset_key || null, youtube_library: draft.youtube_library === true,
     video_url: "", youtube_url: "", error_message: "" } };
 }
 export async function checkPreviewCapacity(client: SupabaseClient) {
@@ -96,13 +97,15 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
     throw new StudioRequestError("A title and narration for every scene are required.", 400);
   }
   if (draft.scenes.length > MAX_VIDEO_SCENES) throw new StudioRequestError(`Maximum ${MAX_VIDEO_SCENES} scenes per video.`, 400);
-  if (!Number.isFinite(draft.duration_seconds) || draft.duration_seconds < MIN_VIDEO_SECONDS || draft.duration_seconds > MAX_VIDEO_SECONDS) {
+  if (!Number.isFinite(draft.duration_seconds) || draft.duration_seconds < MIN_VIDEO_SECONDS ||
+      (draft.podcast_mode !== true && draft.duration_seconds > MAX_VIDEO_SECONDS)) {
     throw new StudioRequestError(`Set a target duration between 1 and ${MAX_VIDEO_MINUTES} minutes.`, 400);
   }
   await checkPreviewCapacity(client);
   const packed = scriptPayload(draft);
   const metadata = { ...packed.metadata, custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
-    podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", podcast_host_b_asset_key: draft.podcast_host_b_asset_key || null,
+    podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", podcast_host_a_asset_key: draft.podcast_host_a_asset_key || null,
+    podcast_host_b_asset_key: draft.podcast_host_b_asset_key || null, youtube_library: draft.youtube_library === true,
     avatar_mode: draft.avatar_mode || "off", avatar_asset_key: draft.avatar_asset_key || null,
     audio_track_key: draft.audio_track_key || null, podcast_source_key: draft.podcast_source_key || null, ...(revision ? { revision } : {}) };
   // Actual production table uses scenes JSON and may have no metadata/script columns.

@@ -89,7 +89,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       <p className="workflow-help">{workflowMode === "auto" ? "Brief or script with Pixabay media, narration, and Kokoro where available." : workflowMode === "custom" ? "Use your R2 clips, images, avatar placement, and audio-library tracks." : "Upload a podcast track for two seated hosts with Hosts Only or Sparse Cutaways."}</p>
     </fieldset>
     <form onSubmit={submit}>
-      <label>{mode === "generate" ? "Video brief" : "Your full video content — paste everything once"}
+      <label>{mode === "generate" ? (podcastMode ? "Podcast title or topic" : "Video brief") : "Your full video content — paste everything once"}
         {mode === "generate"
           ? <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} minLength={3} maxLength={4000} required
               placeholder="Explain how medical students can use active recall. Include a practical example." />
@@ -106,10 +106,10 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
             <button type="button" aria-pressed={format === "9:16"} onClick={() => { setFormat("9:16"); setFormatChosen(true); }}><Smartphone size={17} /> Portrait <small>9:16</small></button>
           </div>
         </fieldset>
-        <fieldset className="duration-picker"><legend>Approximate duration <small>up to 30 min</small></legend><div className="duration-chips" role="group" aria-label="Approximate duration">
+        {!podcastMode && <fieldset className="duration-picker"><legend>Approximate duration <small>up to 30 min</small></legend><div className="duration-chips" role="group" aria-label="Approximate duration">
           {DURATIONS.map(([value, label]) => <button type="button" key={value} aria-pressed={duration === value} onClick={() => { setDurationChosen(true); setDuration(value); }}>{label.replace(" seconds", "s").replace(" minute", "m").replace(" minutes", "m")}</button>)}
-        </div></fieldset>
-        {duration === 0 && <label>Minutes<input type="number" min="1" max={MAX_VIDEO_MINUTES} step="any" value={custom} onChange={(event) => setCustom(event.target.value)} required /></label>}
+        </div></fieldset>}
+        {podcastMode ? <p className="workflow-help">Audio-driven · source length · no duration cap</p> : duration === 0 && <label>Minutes<input type="number" min="1" max={MAX_VIDEO_MINUTES} step="any" value={custom} onChange={(event) => setCustom(event.target.value)} required /></label>}
       </div>
       {mode === "generate" && !durationChosen && durationFromBrief(prompt) && durationFromBrief(prompt) !== duration &&
         <p className="text-sm text-[var(--muted)]">Using the duration in your brief. You can override it above.</p>}

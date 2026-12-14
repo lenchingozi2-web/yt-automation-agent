@@ -1208,7 +1208,9 @@ def checkpoint_fingerprint(scenes, ratio, details):
               "custom_creation": details.get("custom_creation"), "audio_track_key": details.get("audio_track_key"),
               "avatar_mode": details.get("avatar_mode"), "avatar_asset_key": details.get("avatar_asset_key"),
               "podcast_source_key": details.get("podcast_source_key"), "podcast_mode": details.get("podcast_mode"),
-              "podcast_cutaway_mode": details.get("podcast_cutaway_mode"), "podcast_host_b_asset_key": details.get("podcast_host_b_asset_key")}
+              "podcast_cutaway_mode": details.get("podcast_cutaway_mode"),
+              "podcast_host_a_asset_key": details.get("podcast_host_a_asset_key"),
+              "podcast_host_b_asset_key": details.get("podcast_host_b_asset_key")}
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -1299,10 +1301,16 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
     if not isinstance(source_key, str) or not source_key.startswith("podcasts/"):
         raise ValueError("Podcast Studio requires an uploaded source audio file in the podcasts folder.")
     audio = r2_download_asset(source_key, directory)
-    male = Path(__file__).resolve().parent / "brand" / "presenter_seated.webp"
-    female = (r2_download_asset(details["podcast_host_b_asset_key"], directory)
-              if isinstance(details.get("podcast_host_b_asset_key"), str) else
-              Path(__file__).resolve().parent / "brand" / "presenter_female_seated.webp")
+    bundled_male = Path(__file__).resolve().parent / "brand" / "presenter_seated.webp"
+    bundled_female = Path(__file__).resolve().parent / "brand" / "presenter_female_seated.webp"
+    try:
+        male = r2_download_asset(details["podcast_host_a_asset_key"], directory) if isinstance(details.get("podcast_host_a_asset_key"), str) else bundled_male
+    except Exception:
+        male = bundled_male
+    try:
+        female = r2_download_asset(details["podcast_host_b_asset_key"], directory) if isinstance(details.get("podcast_host_b_asset_key"), str) else bundled_female
+    except Exception:
+        female = bundled_female
     if not male.is_file() or not female.is_file():
         raise ValueError("Podcast Studio presenter artwork is unavailable.")
     save_fields(supabase, video, progress_note="Rendering Podcast Studio hosts")

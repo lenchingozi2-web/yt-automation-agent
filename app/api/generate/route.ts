@@ -32,8 +32,9 @@ export async function POST(request: Request) {
       const quota = await quotaOf(client);
       if (quota.used >= quota.limit) return NextResponse.json({ ok: false, error: "Daily production allowance reached. You can retry existing failed videos." }, { status: 429 });
     }
-    if (storyId && !validVideoDuration(body.duration)) throw new StudioRequestError("Select a video length between 1 and 30 minutes before drafting this story.", 400);
-    const seconds = Math.round(Math.max(60, Math.min(MAX_VIDEO_SECONDS, Number(body.duration) || 180)));
+    const podcastMode = body.podcast_mode === true;
+    if (storyId && !podcastMode && !validVideoDuration(body.duration)) throw new StudioRequestError("Select a video length between 1 and 30 minutes before drafting this story.", 400);
+    const seconds = podcastMode ? Math.max(60, Math.round(Number(body.duration) || 60)) : Math.round(Math.max(60, Math.min(MAX_VIDEO_SECONDS, Number(body.duration) || 180)));
     const format = body.format === "9:16" ? "9:16" : "16:9";
     const story = storyId ? await getResearchIdea(client, storyId) : undefined;
     const brief = story ? "Create a video script from this story. Naturally cite its references in the voiceover and append the exact URLs to the YouTube description." : prompt;
@@ -46,7 +47,7 @@ export async function POST(request: Request) {
     }
     const draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story),
       custom_creation: body.custom_creation === true || body.podcast_mode === true,
-      podcast_mode: body.podcast_mode === true,
+      podcast_mode: podcastMode,
       podcast_cutaway_mode: body.podcast_cutaway_mode === "sparse_cutaways" ? "sparse_cutaways" : "hosts_only" };
     if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft });
     try {

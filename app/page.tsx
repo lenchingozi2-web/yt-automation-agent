@@ -196,7 +196,8 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       if (!draft.title.trim() || !draft.scenes.length || draft.scenes.some((scene) => !scene.narration.trim())) {
         throw new Error("Add a title and narration for every scene.");
       }
-      if (!Number.isInteger(draft.duration_seconds) || draft.duration_seconds < 60 || draft.duration_seconds > MAX_VIDEO_SECONDS) {
+      if (!Number.isInteger(draft.duration_seconds) || draft.duration_seconds < 60 ||
+          (draft.podcast_mode !== true && draft.duration_seconds > MAX_VIDEO_SECONDS)) {
         throw new Error(`Set a target duration between 1 and ${MAX_VIDEO_MINUTES} minutes.`);
       }
       if (draft.podcast_mode === true && (!draft.podcast_source_key || !draft.podcast_source_key.startsWith("podcasts/"))) {
