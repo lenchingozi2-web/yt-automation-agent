@@ -10,7 +10,6 @@ from __future__ import annotations
 import math
 import subprocess
 import tempfile
-import time
 import wave
 from pathlib import Path
 
@@ -160,23 +159,15 @@ def render_podcast_studio(audio: Path, output: Path, *, male_source: Path, femal
         left = ImageOps.fit(left, (panel_w, panel_h), Image.Resampling.LANCZOS, centering=(0.5, 0.4))
         right = ImageOps.fit(right, (panel_w, panel_h), Image.Resampling.LANCZOS, centering=(0.5, 0.4))
         background = _studio_background(size, portrait)
-        encoder_deadline = time.monotonic() + max(300.0, duration * 30.0)
-        with subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
-                               "-s", f"{size[0]}x{size[1]}", "-r", str(FPS), "-i", "-", "-an",
-                               "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-                               str(picture)], stdin=subprocess.PIPE) as encoder:
-            assert encoder.stdin is not None
-            for frame, speaker in enumerate(speakers):
-                if time.monotonic() > encoder_deadline:
-                    encoder.kill()
-                    encoder.wait()
-                    raise TimeoutError("Podcast studio picture encoding exceeded its time limit")
-                energy = 0.18 + 0.82 * min(1.0, abs(math.sin(frame / 11.0))) if speaker >= 0 else 0.08
-                canvas = _studio_canvas(size, left, right, speaker, energy, portrait, frame, background)
-                encoder.stdin.write(canvas.tobytes())
-            encoder.stdin.close()
-            if encoder.wait() != 0:
-                raise RuntimeError("Podcast studio picture encoding failed")
+        # A still studio composition is intentional here: the uploaded podcast
+        # track is the source of truth, and avoiding a Python rawvideo pipe keeps
+        # long renders bounded and fast on GitHub's CPU runners.
+        still = tmpdir / "studio_frame.png"
+        _studio_canvas(size, left, right, 0, 0.72, portrait, 0, background).save(still, "PNG")
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-i", str(still),
+                        "-t", f"{duration:.3f}", "-r", str(FPS), "-an", "-c:v", "libx264",
+                        "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", str(picture)],
+                       check=True, timeout=max(180, round(duration * 4)))
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-xerror", "-i", str(picture), "-i", str(normalized),
                         "-map", "0:v:0", "-map", "1:a:0", "-r", str(FPS), "-c:v", "copy", "-c:a", "aac",
                         "-b:a", "160k", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-shortest", "-movflags", "+faststart",
