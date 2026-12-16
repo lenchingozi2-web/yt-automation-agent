@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import subprocess
 import tempfile
+import time
 import wave
 from pathlib import Path
 
@@ -81,12 +82,8 @@ def _host_frame(card: Image.Image, active: bool, energy: float, host: int, size:
     frame = card.copy()
     draw = ImageDraw.Draw(frame, "RGBA")
     width, height = size
-    # Restrained body rhythm: a slight vertical pulse only while that host is active.
-    if active:
-        pulse = 1.0 + min(0.012, 0.004 + energy * 0.008) * math.sin(energy * 8.0)
-        frame = frame.resize((round(width * pulse), round(height * pulse)), Image.Resampling.BICUBIC)
-        frame = ImageOps.fit(frame, size, Image.Resampling.LANCZOS, centering=(0.5, 0.4))
-        draw = ImageDraw.Draw(frame, "RGBA")
+    # Host cards are fitted once before the frame loop. Re-sampling a 960x700
+    # image for every 30-fps frame made long podcast jobs needlessly CPU-bound.
     # Approximate mouth region is deliberately soft and small; it is a cadence cue,
     # not a pasted talking-head mouth. Listener mouths remain closed.
     cx, cy = (width * 0.50, height * (0.43 if host == 0 else 0.39))
@@ -100,7 +97,7 @@ def _host_frame(card: Image.Image, active: bool, energy: float, host: int, size:
     return frame
 
 
-def _studio_canvas(size: tuple[int, int], left: Image.Image, right: Image.Image, active: int, energy: float, portrait: bool, frame: int) -> Image.Image:
+def _studio_background(size: tuple[int, int], portrait: bool) -> Image.Image:
     width, height = size
     canvas = Image.new("RGB", size, (43, 27, 30))
     draw = ImageDraw.Draw(canvas, "RGBA")
@@ -110,6 +107,18 @@ def _studio_canvas(size: tuple[int, int], left: Image.Image, right: Image.Image,
         draw.line((0, y, width, y), fill=color)
     draw.rectangle((0, round(height * 0.78), width, height), fill=(68, 39, 28, 255))
     draw.line((0, round(height * 0.78), width, round(height * 0.78)), fill=(255, 185, 84, 140), width=max(2, height // 220))
+    # This layer is static for the whole render; do not rebuild thousands of
+    # scanlines for every video frame.
+    for x in (round(width * .26), round(width * .74)) if not portrait else (round(width * .18), round(width * .82)):
+        draw.ellipse((x - 18, round(height * .73), x + 18, round(height * .73) + 36), fill=(20, 18, 20, 240))
+        draw.line((x, round(height * .73) + 34, x, round(height * .83)), fill=(20, 18, 20, 230), width=5)
+    return canvas
+
+
+def _studio_canvas(size: tuple[int, int], left: Image.Image, right: Image.Image, active: int, energy: float, portrait: bool, frame: int, background: Image.Image | None = None) -> Image.Image:
+    width, height = size
+    canvas = (background if background is not None else _studio_background(size, portrait)).copy()
+    draw = ImageDraw.Draw(canvas, "RGBA")
     panel_w = round(width * (0.82 if portrait else 0.46))
     panel_h = round(height * (0.43 if portrait else 0.73))
     if portrait:
@@ -126,10 +135,6 @@ def _studio_canvas(size: tuple[int, int], left: Image.Image, right: Image.Image,
         draw = ImageDraw.Draw(canvas, "RGBA")
         draw.rounded_rectangle((x + 14, y + h - 48, x + 190, y + h - 14), radius=10, fill=(18, 12, 16, 205))
         draw.text((x + 26, y + h - 40), label, fill=(255, 236, 194, 240))
-    # Decorative condenser mics and a small plant silhouette.
-    for x in (round(width * .26), round(width * .74)) if not portrait else (round(width * .18), round(width * .82)):
-        draw.ellipse((x - 18, round(height * .73), x + 18, round(height * .73) + 36), fill=(20, 18, 20, 240))
-        draw.line((x, round(height * .73) + 34, x, round(height * .83)), fill=(20, 18, 20, 230), width=5)
     return canvas.filter(ImageFilter.GaussianBlur(0.05))
 
 
@@ -150,14 +155,24 @@ def render_podcast_studio(audio: Path, output: Path, *, male_source: Path, femal
                         "-c:a", "pcm_s16le", str(normalized)], check=True, timeout=max(120, round(duration * 3)))
         left = _card(male_source, (960, 700))
         right = _card(female_source, (960, 700))
+        panel_w = round(size[0] * (0.82 if portrait else 0.46))
+        panel_h = round(size[1] * (0.43 if portrait else 0.73))
+        left = ImageOps.fit(left, (panel_w, panel_h), Image.Resampling.LANCZOS, centering=(0.5, 0.4))
+        right = ImageOps.fit(right, (panel_w, panel_h), Image.Resampling.LANCZOS, centering=(0.5, 0.4))
+        background = _studio_background(size, portrait)
+        encoder_deadline = time.monotonic() + max(300.0, duration * 30.0)
         with subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                                "-s", f"{size[0]}x{size[1]}", "-r", str(FPS), "-i", "-", "-an",
                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
                                str(picture)], stdin=subprocess.PIPE) as encoder:
             assert encoder.stdin is not None
             for frame, speaker in enumerate(speakers):
+                if time.monotonic() > encoder_deadline:
+                    encoder.kill()
+                    encoder.wait()
+                    raise TimeoutError("Podcast studio picture encoding exceeded its time limit")
                 energy = 0.18 + 0.82 * min(1.0, abs(math.sin(frame / 11.0))) if speaker >= 0 else 0.08
-                canvas = _studio_canvas(size, left, right, speaker, energy, portrait, frame)
+                canvas = _studio_canvas(size, left, right, speaker, energy, portrait, frame, background)
                 encoder.stdin.write(canvas.tobytes())
             encoder.stdin.close()
             if encoder.wait() != 0:
