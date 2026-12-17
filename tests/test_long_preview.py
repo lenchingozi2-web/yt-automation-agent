@@ -11,6 +11,18 @@ from studio_master import OBJECT_LIMIT
 from studio_audio import validate_audio
 
 class LongPreviewTests(unittest.TestCase):
+    def test_one_minute_review_has_a_safe_playable_budget(self):
+        picture, audio = preview_bitrates(60)
+        self.assertGreaterEqual(picture, 24)
+        self.assertLessEqual(audio, 96)
+        self.assertLess((picture + audio) * 1000 * 60 / 8, OBJECT_LIMIT)
+
+    def test_very_long_review_uses_low_bitrate_fallback_instead_of_failing(self):
+        picture, audio = preview_bitrates(7200)
+        self.assertGreaterEqual(picture, 12)
+        self.assertGreaterEqual(audio, 16)
+        self.assertLess((picture + audio) * 1000 * 7200 / 8, OBJECT_LIMIT)
+
     def test_budget_at_actual_failed_duration_and_maximum(self):
         for seconds in (1358, 1763, 1800):
             for fraction in (1, .82, .65):

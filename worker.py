@@ -1101,10 +1101,22 @@ def preview_bitrates(seconds: float, fraction: float = 1.0) -> tuple[int, int]:
     # Leave 4 MB below our conservative 48 MB ceiling; reserve additional
     # container/packet overhead instead of assuming the source audio is free.
     total = min(6500, int(min(44_000_000, OBJECT_LIMIT * .91) * 8 / seconds / 1000 * fraction))
-    audio = 96 if total >= 450 else 64 if total >= 180 else 48
-    video = min(6000, total - audio - max(12, int(total * .035)))
-    if video < 24:
-        raise ValueError("The requested duration cannot fit a playable review copy within the object limit.")
+    overhead = max(12, int(total * .035))
+    # Very long Podcast Studio sources still need a playable review.  Prefer
+    # good narration quality, then progressively spend the remaining budget on
+    # picture.  AAC at 16 kb/s and H.264 at 12 kb/s are intentionally the hard
+    # floor: this is a review copy, while the private multipart master remains
+    # full quality.
+    preferred_audio = 96 if total >= 450 else 64 if total >= 180 else 48 if total >= 100 else 32
+    audio = min(preferred_audio, max(16, total - overhead - 12))
+    video = min(6000, total - audio - overhead)
+    if video < 12:
+        # A final audio reduction can rescue durations close to the storage
+        # boundary without producing a silent or unplayable review.
+        audio = max(16, total - overhead - 12)
+        video = total - audio - overhead
+    if video < 12:
+        raise ValueError("The requested duration exceeds the maximum supported review-copy length for the object limit.")
     return video, audio
 
 
@@ -1120,7 +1132,9 @@ def storage_preview(path: Path, timeline=()) -> Path:
     if preview == path:
         preview = path.with_name("stream_review_copy.mp4")
     duration = sum(float(item["duration"]) for item in timeline) or None
-    for fraction in (1.0, .82, .65):
+    # The first attempts preserve useful quality.  The final attempts are a
+    # deterministic emergency ladder for long or unusually complex sources.
+    for fraction in (1.0, .82, .65, .50, .35):
         bitrate, audio = preview_bitrates(seconds, fraction)
         target_short_side = (1080 if bitrate >= 3500 else 720 if bitrate >= 1150 else
                              540 if bitrate >= 570 else 480 if bitrate >= 320 else
