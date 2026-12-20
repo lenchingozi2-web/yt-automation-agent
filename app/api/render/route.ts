@@ -30,6 +30,17 @@ export async function POST(request: Request) {
       const first = scenes[0];
       const meta = (first._studio && typeof first._studio === "object" ? first._studio : {}) as Record<string, unknown>;
       if (meta.discard_requested_at) throw new StudioRequestError("This production is being deleted.", 409);
+      if (body.action === "cancel") {
+        if (!["pending", "rendering"].includes(original.status)) {
+          throw new StudioRequestError("Only queued or rendering videos can be canceled.", 409);
+        }
+        first._studio = { ...meta, cancel_requested_at: new Date().toISOString(), progress_note: "Render canceled by user." };
+        const { data, error } = await client.from("videos").update({ status: "failed", error_message: "Render canceled by user.", scenes: packedScenes() })
+          .eq("id", id).eq("status", original.status).is("scenes->0->_studio->>discard_requested_at", null).select("*").maybeSingle();
+        if (error) throw error;
+        if (!data) throw new StudioRequestError("This render changed while you were viewing it. Refresh the queue.", 409);
+        return NextResponse.json({ ok: true, message: "Render canceled. You can now delete this production if you no longer need it.", video: normalizeVideo(data) }, { headers: { "Cache-Control": "no-store" } });
+      }
       if (publishing) {
         if (body.approved !== true) throw new StudioRequestError("Approve this version from the video preview before uploading.", 400);
         const video = normalizeVideo(original);

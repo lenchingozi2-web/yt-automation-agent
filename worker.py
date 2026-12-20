@@ -1291,6 +1291,15 @@ def prepare_selected_thumbnail(details: dict[str, Any], video: dict[str, Any], t
 
 def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
     """Resume just the saving stage; publish approval is always/reset to manual."""
+    current = client.table("videos").select("id,status,scenes").eq("id", video["id"]).limit(1).execute().data or []
+    if current:
+        current_row = current[0]
+        current_scenes = current_row.get("scenes")
+        if isinstance(current_scenes, str):
+            current_scenes = decode(current_scenes)
+        current_meta = current_scenes[0].get("_studio", {}) if isinstance(current_scenes, list) and current_scenes and isinstance(current_scenes[0], dict) else {}
+        if current_row.get("status") == "failed" or (isinstance(current_meta, dict) and current_meta.get("cancel_requested_at")):
+            raise RuntimeError("Render canceled by user.")
     video_id = str(video["id"])
     timeline = checkpoint["timeline"]
     seconds = checkpoint["seconds"]

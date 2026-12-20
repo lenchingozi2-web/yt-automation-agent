@@ -294,10 +294,11 @@ function PromotionDialog({ video, close, createShort, resolvePromotion, busy }: 
   </Modal>;
 }
 
-export function ProductionQueue({ videos, loading, error, refreshing, refresh, busy, retry, revise, retryThumbnail, deleteVideo, feedback, reuse, createShort, changePromotion }: {
+export function ProductionQueue({ videos, loading, error, refreshing, refresh, busy, retry, cancelRender, revise, retryThumbnail, deleteVideo, feedback, reuse, createShort, changePromotion }: {
   videos: StudioVideo[]; loading: boolean; error: string; refreshing: boolean; refresh: () => void;
   busy: string | null; retry: (video: StudioVideo, publish?: boolean, publishAt?: string) => Promise<boolean>; feedback: Feedback | null;
   retryThumbnail: (video: StudioVideo) => Promise<boolean>;
+  cancelRender: (video: StudioVideo) => Promise<boolean>;
   deleteVideo: (video: StudioVideo) => Promise<boolean>;
   revise: (video: StudioVideo, input: RevisionInput) => Promise<boolean>;
   reuse: (video: StudioVideo) => void;
@@ -385,6 +386,9 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
               </button>
               <button type="button" className="text-button" disabled={!!busy} onClick={() => void changePromotion(uploaded, "skip")}>Skip promotion</button>
             </>}
+            {(latest.status === "pending" || latest.status === "rendering") && <button className="button button-secondary" disabled={!!busy} onClick={() => void cancelRender(latest)}>
+              {busy === latest.id && <LoaderCircle className="spinner" size={16} />} <X size={15} /> Cancel render
+            </button>}
             {latest.status === "failed" && <button className="button button-secondary" disabled={!!busy} onClick={() => void retry(latest)}>
               {busy === latest.id && <LoaderCircle className="spinner" size={16} />} Retry {latest.revision ? "revision" : "render"}
             </button>}

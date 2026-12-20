@@ -249,6 +249,15 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     });
   }
 
+  async function cancelRender(video: StudioVideo) {
+    return action(video.id, async () => {
+      const result = await post<RenderResult>("/api/render", { id: video.id, action: "cancel" });
+      if (result.video) updateVideo(result.video);
+      setFeedback({ kind: "success", message: result.message });
+      void refresh(true);
+    });
+  }
+
   async function revise(video: StudioVideo, input: RevisionInput) {
     return action(video.id, async () => {
       const result = await post<RenderResult>("/api/revise", { id: video.id, ...input });
@@ -326,7 +335,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
           <ProductionQueue
             videos={data?.videos ?? []} loading={!data && !error}
             error={error} refreshing={refreshing} refresh={() => void refresh(true)}
-            busy={busy} retry={retry} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} changePromotion={changePromotion} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); edit(next); }} reuse={(video) => { setTopic(""); edit(normalizeDraft(video)); }}
+            busy={busy} retry={retry} cancelRender={cancelRender} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} changePromotion={changePromotion} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); edit(next); }} reuse={(video) => { setTopic(""); edit(normalizeDraft(video)); }}
           />
         </div>
       </main>
