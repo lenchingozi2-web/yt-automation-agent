@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 FPS = 30
 DEFAULT_CUTAWAY_SECONDS = 4.0
+_BACKGROUND_CACHE: dict[tuple[int, int], Image.Image] = {}
 
 
 class PodcastAvatarProvider(Protocol):
@@ -98,6 +99,9 @@ def _card(source: Path, size: tuple[int, int]) -> Image.Image:
 
 
 def _background(size: tuple[int, int]) -> Image.Image:
+    cached = _BACKGROUND_CACHE.get(size)
+    if cached is not None:
+        return cached.copy()
     width, height = size
     y = np.linspace(0, 1, height, dtype=np.float32)[:, None]
     x = np.linspace(-1, 1, width, dtype=np.float32)[None, :]
@@ -106,7 +110,9 @@ def _background(size: tuple[int, int]) -> Image.Image:
     pixels[:, :, 0] = np.clip((18 + 28 * (1 - y)) * vignette, 0, 255)
     pixels[:, :, 1] = np.clip((22 + 24 * (1 - y)) * vignette, 0, 255)
     pixels[:, :, 2] = np.clip((31 + 36 * (1 - y)) * vignette, 0, 255)
-    return Image.fromarray(pixels, "RGB")
+    result = Image.fromarray(pixels, "RGB")
+    _BACKGROUND_CACHE[size] = result
+    return result.copy()
 
 
 def render_podcast_thumbnail(host_a: Path, host_b: Path, output: Path, *, title: str = "Podcast Studio",
@@ -192,7 +198,7 @@ def _rounded_host(card: Image.Image, size: tuple[int, int], active: bool, energy
 
 def _studio_canvas(size: tuple[int, int], left: Image.Image, right: Image.Image, active: int,
                    energy: float, voiced: float, portrait: bool, frame: int, duration: float,
-                   title: str) -> Image.Image:
+                   title: str, host_panels: dict[tuple[int, int, int], Image.Image] | None = None) -> Image.Image:
     width, height = size
     canvas = _background(size).convert("RGBA")
     draw = ImageDraw.Draw(canvas, "RGBA")
@@ -212,7 +218,9 @@ def _studio_canvas(size: tuple[int, int], left: Image.Image, right: Image.Image,
                  (width - panel_w - round(width * .06), round(height * .14), panel_w, panel_h)]
     for index, (host, box) in enumerate(((left, boxes[0]), (right, boxes[1]))):
         x, y, w, h = box
-        rendered = _rounded_host(host, (w, h), active == index, energy, index, time_s)
+        energy_bucket = min(3, max(0, round(energy * 3)))
+        rendered = (host_panels[(index, int(active == index), energy_bucket)].copy()
+                    if host_panels is not None else _rounded_host(host, (w, h), active == index, energy, index, time_s))
         # Tiny camera drift keeps the frame alive without shaking the set.
         dx = round(math.sin(time_s * .43 + index) * 2) if active == index else 0
         canvas.alpha_composite(rendered, (x + dx, y))
@@ -262,6 +270,18 @@ def render_podcast_studio(audio: Path, output: Path, *, male_source: Path, femal
                         "-c:a", "pcm_s16le", str(normalized)], check=True, timeout=max(120, round(duration * 3)))
         left = _card(male_source, (960, 700))
         right = _card(female_source, (960, 700))
+        if portrait:
+            panel_w, panel_h = round(size[0] * .82), round(size[1] * .33)
+        else:
+            panel_w, panel_h = round(size[0] * .43), round(size[1] * .62)
+        host_panels: dict[tuple[int, int, int], Image.Image] = {}
+        # Resampling source artwork is expensive at 1080p. Quantized variants preserve
+        # the active-speaker cue while avoiding two full image transforms on every frame.
+        for host_index, source in enumerate((left, right)):
+            for is_active in (0, 1):
+                for energy_bucket in range(4):
+                    host_panels[(host_index, is_active, energy_bucket)] = _rounded_host(
+                        source, (panel_w, panel_h), bool(is_active), energy_bucket / 3, host_index, 0)
         with subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                                "-s", f"{size[0]}x{size[1]}", "-r", str(FPS), "-i", "-", "-an",
                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
@@ -269,7 +289,7 @@ def render_podcast_studio(audio: Path, output: Path, *, male_source: Path, femal
             assert encoder.stdin is not None
             for frame, speaker in enumerate(speakers):
                 energy = float(np.clip((raw_energy[frame] / max(1.0, np.percentile(raw_energy, 92))), 0.0, 1.0))
-                canvas = _studio_canvas(size, left, right, speaker, energy, float(voiced[frame]), portrait, frame, duration, title)
+                canvas = _studio_canvas(size, left, right, speaker, energy, float(voiced[frame]), portrait, frame, duration, title, host_panels)
                 encoder.stdin.write(canvas.tobytes())
             encoder.stdin.close()
             if encoder.wait() != 0:
