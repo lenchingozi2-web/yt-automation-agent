@@ -147,7 +147,7 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
   }
   return <Modal titleId="preview-title" close={close} className="preview-dialog">
     <header className="dialog-header">
-      <div><p>{video.revision ? "Scene " + video.revision.scene_number + " revision" : video.video_url ? (video.preview_resolution ? video.preview_resolution + "p preview" : "Video preview") : "YouTube upload"}</p>
+      <div><p>{video.revision ? "Scene " + video.revision.scene_number + " revision" : video.video_url ? (video.preview_resolution ? "Review proxy · " + video.preview_resolution + "p" : "Video preview") : "YouTube upload"}</p>
         <h2 id="preview-title">{video.title}</h2></div>
       <button className="icon-button" aria-label="Close preview" onClick={close}><X size={20} /></button>
     </header>
@@ -160,7 +160,7 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
         setPlayerVersion((version) => version + 1);
       }}>Retry playback</button> or use Download MP4.</div>}
       {video.video_url && video.preview_resolution && video.preview_resolution < 1080 && <p className="review-note" role="status">
-        <strong>Review copy: {video.preview_resolution}p.</strong> The browser preview is storage-compressed.
+        <strong>Review proxy: {video.preview_resolution}p.</strong> The browser preview is storage-compressed. Final render: {video.has_full_quality_master ? "1080p master" : "same as review proxy"}.
         {video.has_full_quality_master
           ? " The original-resolution master is stored separately for your approved YouTube upload. Downloading this review copy does not download the full-quality master."
           : " Review its resolution before approving any upload."}

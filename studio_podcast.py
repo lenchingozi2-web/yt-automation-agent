@@ -1,23 +1,33 @@
-"""Deterministic CPU podcast-studio compositor for two seated hosts.
+"""Audio-driven two-host Podcast Studio compositor.
 
-The uploaded track remains the source of truth. We use short energy windows and a
-stable alternating turn model so the active host gets mouth/body accents while the
-listener stays still and attentive. This intentionally avoids a GPU or hosted avatar
-service and is safe to run in GitHub Actions.
+The uploaded track remains the source of truth. The baseline renderer is deterministic,
+CPU-safe, and produces a cohesive broadcast frame at 1080p (or 1080x1920 portrait).
+Speaker diarization is intentionally optional: when no diarization track exists, the
+renderer uses voiced-energy turn-taking rather than pretending to identify speakers.
 """
 from __future__ import annotations
 
 import math
 import subprocess
 import tempfile
-import wave
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 FPS = 30
 DEFAULT_CUTAWAY_SECONDS = 4.0
+
+
+class PodcastAvatarProvider(Protocol):
+    """Optional external avatar/lip-sync adapter contract.
+
+    Providers are disabled by default. An external adapter can implement this contract
+    and return a rendered video with the same duration and output geometry.
+    """
+
+    def render(self, audio: Path, output: Path, host_a: Path, host_b: Path, ratio: str) -> Path: ...
 
 
 def _probe_seconds(path: Path) -> float:
@@ -30,121 +40,165 @@ def _probe_seconds(path: Path) -> float:
 
 def _audio_windows(path: Path, frames: int) -> tuple[np.ndarray, np.ndarray]:
     rate = 16000
-    channels = 1
     decoded = subprocess.check_output([
-        "ffmpeg", "-v", "error", "-i", str(path), "-f", "s16le", "-ar", str(rate), "-ac", str(channels), "-"
+        "ffmpeg", "-v", "error", "-i", str(path), "-f", "s16le", "-ar", str(rate), "-ac", "1", "-"
     ])
-    samples = np.frombuffer(decoded, dtype="<i2")
-    if channels > 1:
-        samples = samples.reshape(-1, channels).mean(axis=1)
-    else:
-        samples = samples.astype(np.float32)
+    samples = np.frombuffer(decoded, dtype="<i2").astype(np.float32)
     energy = np.zeros(frames, dtype=np.float32)
     for index in range(frames):
         left = round(index * rate / FPS)
         right = round((index + 1) * rate / FPS)
         chunk = samples[left:right]
-        energy[index] = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))) if chunk.size else 0.0
+        energy[index] = float(np.sqrt(np.mean(chunk ** 2))) if chunk.size else 0.0
     floor = max(80.0, float(np.percentile(energy, 30)))
     peak = max(floor + 1.0, float(np.percentile(energy, 92)))
     voiced = np.clip((energy - floor) / (peak - floor), 0.0, 1.0)
+    # Smooth the envelope so spotlight, breathing and mouth cues do not chatter.
+    kernel = np.ones(7, dtype=np.float32) / 7
+    voiced = np.convolve(voiced, kernel, mode="same").astype(np.float32)
     return voiced, energy
 
 
-def speaker_windows(path: Path, frames: int) -> list[int]:
-    """Return one host index per frame, switching at voiced phrase boundaries.
-
-    NotebookLM-style tracks do not expose diarization labels. The bounded turn model
-    alternates every 2.5–7 seconds, delaying a switch until speech is present, which
-    gives natural turn-taking without pretending to identify a speaker from a mixed
-    track.
-    """
-    voiced, _ = _audio_windows(path, frames)
+def _speaker_windows_from_voiced(voiced: np.ndarray) -> list[int]:
     speaker = 0
     result: list[int] = []
     next_switch = 4.0 * FPS
-    for frame in range(frames):
-        if frame >= next_switch and voiced[frame] > 0.22:
+    for frame, value in enumerate(voiced):
+        if frame >= next_switch and value > 0.22:
             speaker = 1 - speaker
-            # Phrase lengths vary but remain bounded for a predictable edit rhythm.
             next_switch = frame + (2.5 + 4.5 * (0.5 + 0.5 * math.sin(frame / 97))) * FPS
-        result.append(speaker if voiced[frame] > 0.08 else -1)
+        result.append(speaker if value > 0.08 else -1)
     return result
+
+
+def speaker_windows(path: Path, frames: int) -> list[int]:
+    """Return an energy-gated alternating cadence when diarization is unavailable."""
+    voiced, _ = _audio_windows(path, frames)
+    return _speaker_windows_from_voiced(voiced)
+
+
+def _font(size: int, bold: bool = False) -> ImageFont.ImageFont:
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    ]
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            return ImageFont.truetype(candidate, size)
+    return ImageFont.load_default()
 
 
 def _card(source: Path, size: tuple[int, int]) -> Image.Image:
     with Image.open(source) as image:
-        return ImageOps.fit(image.convert("RGB"), size, Image.Resampling.LANCZOS, centering=(0.5, 0.35))
+        image = ImageOps.fit(image.convert("RGB"), size, Image.Resampling.LANCZOS, centering=(0.5, 0.36))
+    # Match exposure and saturation so two source images belong to one broadcast.
+    image = ImageEnhance.Color(image).enhance(0.88)
+    image = ImageEnhance.Contrast(image).enhance(1.04)
+    return ImageEnhance.Brightness(image).enhance(0.98)
 
 
-def _host_frame(card: Image.Image, active: bool, energy: float, host: int, size: tuple[int, int]) -> Image.Image:
-    frame = card.copy()
-    draw = ImageDraw.Draw(frame, "RGBA")
+def _background(size: tuple[int, int]) -> Image.Image:
     width, height = size
-    # Host cards are fitted once before the frame loop. Re-sampling a 960x700
-    # image for every 30-fps frame made long podcast jobs needlessly CPU-bound.
-    # Approximate mouth region is deliberately soft and small; it is a cadence cue,
-    # not a pasted talking-head mouth. Listener mouths remain closed.
-    cx, cy = (width * 0.50, height * (0.43 if host == 0 else 0.39))
-    opening = (2.0 + 12.0 * energy) if active else 1.2
-    draw.ellipse((cx - 13, cy - opening, cx + 13, cy + opening), fill=(42, 18, 22, 155 if active else 50))
+    y = np.linspace(0, 1, height, dtype=np.float32)[:, None]
+    x = np.linspace(-1, 1, width, dtype=np.float32)[None, :]
+    vignette = np.clip(1 - 0.20 * (x * x + (y * 2 - 1) ** 2), 0.72, 1)
+    pixels = np.zeros((height, width, 3), dtype=np.uint8)
+    pixels[:, :, 0] = np.clip((18 + 28 * (1 - y)) * vignette, 0, 255)
+    pixels[:, :, 1] = np.clip((22 + 24 * (1 - y)) * vignette, 0, 255)
+    pixels[:, :, 2] = np.clip((31 + 36 * (1 - y)) * vignette, 0, 255)
+    return Image.fromarray(pixels, "RGB")
+
+
+def _rounded_host(card: Image.Image, size: tuple[int, int], active: bool, energy: float, host: int, time_s: float) -> Image.Image:
+    width, height = size
+    breath = 1.0 + (0.004 + 0.006 * energy) * math.sin(time_s * 1.7 + host * 0.8)
     if active:
-        draw.arc((cx - 18, cy - 9, cx + 18, cy + 12), 15, 165, fill=(255, 220, 210, 150), width=2)
-    # Active host edge light; the listener gets a quieter warm rim.
-    draw.rounded_rectangle((3, 3, width - 4, height - 4), radius=18,
-                           outline=(255, 209, 112, 190 if active else 55), width=4 if active else 2)
-    return frame
+        breath += 0.004 * energy
+    rendered = ImageOps.fit(card, (round(width * breath), round(height * breath)), Image.Resampling.LANCZOS, centering=(0.5, 0.36))
+    rendered = ImageOps.fit(rendered, (width - 16, height - 16), Image.Resampling.LANCZOS, centering=(0.5, 0.36))
+    panel = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    shadow_draw = ImageDraw.Draw(shadow)
+    shadow_draw.rounded_rectangle((8, 10, width - 2, height - 2), radius=26, fill=(0, 0, 0, 190))
+    panel.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(18)))
+    mask = Image.new("L", (width - 16, height - 16), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, width - 16, height - 16), radius=22, fill=255)
+    framed = Image.new("RGBA", (width - 16, height - 16), (0, 0, 0, 0))
+    framed.paste(rendered.convert("RGBA"), (0, 0), mask)
+    panel.alpha_composite(framed, (8, 8))
+    draw = ImageDraw.Draw(panel, "RGBA")
+    accent = (241, 192, 100, 235 if active else 95)
+    draw.rounded_rectangle((8, 8, width - 8, height - 8), radius=24, outline=accent, width=5 if active else 2)
+    # A restrained face-area cadence cue; real lip-sync providers can replace this layer.
+    cx, cy = width * 0.50, height * (0.43 if host == 0 else 0.40)
+    opening = 1.0 + (7.5 * energy if active else 0.5)
+    draw.ellipse((cx - 10, cy - opening, cx + 10, cy + opening), fill=(34, 15, 20, 105 if active else 28))
+    return panel
 
 
-def _studio_background(size: tuple[int, int], portrait: bool) -> Image.Image:
+def _studio_canvas(size: tuple[int, int], left: Image.Image, right: Image.Image, active: int,
+                   energy: float, voiced: float, portrait: bool, frame: int, duration: float,
+                   title: str) -> Image.Image:
     width, height = size
-    canvas = Image.new("RGB", size, (43, 27, 30))
+    canvas = _background(size).convert("RGBA")
     draw = ImageDraw.Draw(canvas, "RGBA")
-    # Warm acoustic wall and desk.
-    for y in range(height):
-        color = (55 + round(25 * y / max(1, height)), 35 + round(15 * y / max(1, height)), 38)
-        draw.line((0, y, width, y), fill=color)
-    draw.rectangle((0, round(height * 0.78), width, height), fill=(68, 39, 28, 255))
-    draw.line((0, round(height * 0.78), width, round(height * 0.78)), fill=(255, 185, 84, 140), width=max(2, height // 220))
-    # This layer is static for the whole render; do not rebuild thousands of
-    # scanlines for every video frame.
-    for x in (round(width * .26), round(width * .74)) if not portrait else (round(width * .18), round(width * .82)):
-        draw.ellipse((x - 18, round(height * .73), x + 18, round(height * .73) + 36), fill=(20, 18, 20, 240))
-        draw.line((x, round(height * .73) + 34, x, round(height * .83)), fill=(20, 18, 20, 230), width=5)
-    return canvas
-
-
-def _studio_canvas(size: tuple[int, int], left: Image.Image, right: Image.Image, active: int, energy: float, portrait: bool, frame: int, background: Image.Image | None = None) -> Image.Image:
-    width, height = size
-    canvas = (background if background is not None else _studio_background(size, portrait)).copy()
-    draw = ImageDraw.Draw(canvas, "RGBA")
-    panel_w = round(width * (0.82 if portrait else 0.46))
-    panel_h = round(height * (0.43 if portrait else 0.73))
+    time_s = frame / FPS
+    # Broadcast header and studio depth lines.
+    draw.rounded_rectangle((42, 34, width - 42, height - 34), radius=34, outline=(255, 220, 158, 42), width=2)
+    draw.ellipse((width * .50 - 300, height * .03, width * .50 + 300, height * .48), fill=(151, 74, 70, 22))
+    draw.line((0, height * .80, width, height * .80), fill=(238, 176, 93, 72), width=max(2, height // 500))
+    draw.rectangle((0, height * .80, width, height), fill=(8, 10, 17, 205))
     if portrait:
-        left_box = (round(width * .09), round(height * .08), panel_w, panel_h)
-        right_box = (round(width * .09), round(height * .51), panel_w, panel_h)
+        panel_w, panel_h = round(width * .82), round(height * .33)
+        boxes = [(round(width * .09), round(height * .12), panel_w, panel_h),
+                 (round(width * .09), round(height * .47), panel_w, panel_h)]
     else:
-        left_box = (round(width * .03), round(height * .10), panel_w, panel_h)
-        right_box = (width - panel_w - round(width * .03), round(height * .10), panel_w, panel_h)
-    for index, (host, box) in enumerate(((left, left_box), (right, right_box))):
+        panel_w, panel_h = round(width * .43), round(height * .62)
+        boxes = [(round(width * .06), round(height * .14), panel_w, panel_h),
+                 (width - panel_w - round(width * .06), round(height * .14), panel_w, panel_h)]
+    for index, (host, box) in enumerate(((left, boxes[0]), (right, boxes[1]))):
         x, y, w, h = box
-        rendered = _host_frame(host, active == index, energy, index, (w, h))
-        canvas.paste(rendered, (x, y))
-        label = "HOST A · MALE" if index == 0 else "HOST B · FEMALE"
+        rendered = _rounded_host(host, (w, h), active == index, energy, index, time_s)
+        # Tiny camera drift keeps the frame alive without shaking the set.
+        dx = round(math.sin(time_s * .43 + index) * 2) if active == index else 0
+        canvas.alpha_composite(rendered, (x + dx, y))
+        label = "HOST A · LENXIQ" if index == 0 else "HOST B · CO-PRESENTER"
         draw = ImageDraw.Draw(canvas, "RGBA")
-        draw.rounded_rectangle((x + 14, y + h - 48, x + 190, y + h - 14), radius=10, fill=(18, 12, 16, 205))
-        draw.text((x + 26, y + h - 40), label, fill=(255, 236, 194, 240))
-    return canvas.filter(ImageFilter.GaussianBlur(0.05))
+        draw.rounded_rectangle((x + 24, y + h - 56, x + 270, y + h - 20), radius=12, fill=(7, 10, 18, 220))
+        draw.text((x + 38, y + h - 50), label, font=_font(max(16, height // 65), True), fill=(255, 238, 201, 245))
+    # Active-speaker status and lower-third; kept in the safe lower margin.
+    active_name = "LenxiQ host" if active == 0 else "Female co-presenter" if active == 1 else "Both hosts"
+    draw.rounded_rectangle((54, height * .835, width - 54, height * .965), radius=18, fill=(13, 17, 28, 232), outline=(241, 192, 100, 120), width=2)
+    draw.rectangle((54, height * .835, 66, height * .965), fill=(241, 192, 100, 235))
+    draw.text((86, height * .855), title[:72], font=_font(max(18, height // 48), True), fill=(255, 244, 221, 250))
+    elapsed = min(duration, frame / FPS)
+    segment = f"{int(elapsed // 60):02d}:{int(elapsed % 60):02d}  ·  {active_name}"
+    draw.text((86, height * .915), segment, font=_font(max(14, height // 72)), fill=(191, 204, 221, 235))
+    # A quiet live meter confirms that motion follows the uploaded audio.
+    meter_x = width - 250
+    for i in range(12):
+        bar = 6 + round((8 + 24 * energy) * max(0, math.sin(time_s * 5 + i * .7)))
+        draw.rounded_rectangle((meter_x + i * 14, height * .91 - bar, meter_x + 8 + i * 14, height * .91 + bar), radius=4, fill=(117, 211, 185, 170 if voiced > .08 else 55))
+    return canvas.convert("RGB")
 
 
 def render_podcast_studio(audio: Path, output: Path, *, male_source: Path, female_source: Path,
-                          ratio: str = "16:9", cutaways: list[dict] | None = None) -> Path:
-    """Create a 30-fps two-host picture and mux normalized source audio."""
+                          ratio: str = "16:9", cutaways: list[dict] | None = None,
+                          title: str = "Podcast Studio", avatar_provider: PodcastAvatarProvider | None = None) -> Path:
+    """Create a cohesive 30-fps 1080p two-host picture and mux normalized source audio.
+
+    ``avatar_provider`` is an opt-in extension point. The worker leaves it unset unless
+    an external provider is explicitly configured, so the deterministic compositor is
+    always the non-breaking baseline.
+    """
     portrait = ratio == "9:16"
     size = (1080, 1920) if portrait else (1920, 1080)
     duration = _probe_seconds(audio)
+    if avatar_provider is not None:
+        return avatar_provider.render(audio, output, male_source, female_source, ratio)
     frames = max(1, round(duration * FPS))
-    speakers = speaker_windows(audio, frames)
+    voiced, raw_energy = _audio_windows(audio, frames)
+    speakers = _speaker_windows_from_voiced(voiced)
     with tempfile.TemporaryDirectory(prefix="podcast-studio-") as tmp:
         tmpdir = Path(tmp)
         normalized = tmpdir / "normalized.wav"
@@ -154,22 +208,20 @@ def render_podcast_studio(audio: Path, output: Path, *, male_source: Path, femal
                         "-c:a", "pcm_s16le", str(normalized)], check=True, timeout=max(120, round(duration * 3)))
         left = _card(male_source, (960, 700))
         right = _card(female_source, (960, 700))
-        panel_w = round(size[0] * (0.82 if portrait else 0.46))
-        panel_h = round(size[1] * (0.43 if portrait else 0.73))
-        left = ImageOps.fit(left, (panel_w, panel_h), Image.Resampling.LANCZOS, centering=(0.5, 0.4))
-        right = ImageOps.fit(right, (panel_w, panel_h), Image.Resampling.LANCZOS, centering=(0.5, 0.4))
-        background = _studio_background(size, portrait)
-        # A still studio composition is intentional here: the uploaded podcast
-        # track is the source of truth, and avoiding a Python rawvideo pipe keeps
-        # long renders bounded and fast on GitHub's CPU runners.
-        still = tmpdir / "studio_frame.png"
-        _studio_canvas(size, left, right, 0, 0.72, portrait, 0, background).save(still, "PNG")
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-i", str(still),
-                        "-t", f"{duration:.3f}", "-r", str(FPS), "-an", "-c:v", "libx264",
-                        "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", str(picture)],
-                       check=True, timeout=max(180, round(duration * 4)))
+        with subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                               "-s", f"{size[0]}x{size[1]}", "-r", str(FPS), "-i", "-", "-an",
+                               "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                               str(picture)], stdin=subprocess.PIPE) as encoder:
+            assert encoder.stdin is not None
+            for frame, speaker in enumerate(speakers):
+                energy = float(np.clip((raw_energy[frame] / max(1.0, np.percentile(raw_energy, 92))), 0.0, 1.0))
+                canvas = _studio_canvas(size, left, right, speaker, energy, float(voiced[frame]), portrait, frame, duration, title)
+                encoder.stdin.write(canvas.tobytes())
+            encoder.stdin.close()
+            if encoder.wait() != 0:
+                raise RuntimeError("Podcast studio picture encoding failed")
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-xerror", "-i", str(picture), "-i", str(normalized),
                         "-map", "0:v:0", "-map", "1:a:0", "-r", str(FPS), "-c:v", "copy", "-c:a", "aac",
-                        "-b:a", "160k", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-shortest", "-movflags", "+faststart",
-                        str(output)], check=True, timeout=max(180, round(duration * 10)))
+                        "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(output)],
+                       check=True, timeout=max(180, round(duration * 10)))
     return output

@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+import shlex
 from datetime import datetime, timedelta, timezone
 from contextlib import asynccontextmanager, contextmanager
 import os
@@ -855,6 +856,25 @@ def cleanup_podcast_source(client, video: dict[str, Any]) -> bool:
     return True
 
 
+class _ExternalPodcastAvatarProvider:
+    """Optional adapter for a configured neural avatar/lip-sync service."""
+    def __init__(self, command: str):
+        self.command = command
+
+    def render(self, audio: Path, output: Path, host_a: Path, host_b: Path, ratio: str) -> Path:
+        command = self.command.format(audio=shlex.quote(str(audio)), output=shlex.quote(str(output)),
+                                      host_a=shlex.quote(str(host_a)), host_b=shlex.quote(str(host_b)), ratio=shlex.quote(ratio))
+        subprocess.run(command, shell=True, check=True, timeout=max(600, round(ffprobe_duration(audio) * 20)))
+        if not output.is_file() or output.stat().st_size < 1024:
+            raise RuntimeError("Configured Podcast avatar provider did not produce a valid output video.")
+        return output
+
+
+def configured_podcast_avatar_provider():
+    command = os.getenv("STUDIO_PODCAST_AVATAR_COMMAND", "").strip()
+    return _ExternalPodcastAvatarProvider(command) if command else None
+
+
 def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
     details = stored_metadata(video)
     attempts = int(details.get("thumbnail_publish_attempts") or 0) + 1
@@ -1335,6 +1355,8 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
     save_fields(supabase, video, progress_note="Rendering Podcast Studio hosts")
     final = directory / "final_video.mp4"
     render_podcast_studio(audio, final, male_source=male, female_source=female, ratio=ratio,
+                          title=str(details.get("thumbnail_title") or details.get("title") or "Podcast Studio"),
+                          avatar_provider=configured_podcast_avatar_provider(),
                           cutaways=[] if details.get("podcast_cutaway_mode", "hosts_only") == "hosts_only" else None)
     actual_ratio, seconds = verify_render_geometry(final, video_size({"format": ratio}))
     timeline = [{"scene_number": 1, "start": 0.0, "duration": seconds, "captions": [], "footage": [],
