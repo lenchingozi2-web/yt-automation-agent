@@ -830,7 +830,12 @@ def cleanup_after_upload(client):
 
 
 def cleanup_podcast_source(client, video: dict[str, Any]) -> bool:
-    """Delete ephemeral podcast input only after the video row is completed."""
+    """Retain completed Podcast input so the source can be reused for revisions.
+
+    Podcast sources are user library assets, not temporary render files. The asset
+    manager already provides an explicit Delete action, so successful rendering must
+    not silently remove the source from the user's library.
+    """
     row = video
     try:
         current = client.table("videos").select("*").eq("id", video["id"]).limit(1).execute().data
@@ -846,14 +851,8 @@ def cleanup_podcast_source(client, video: dict[str, Any]) -> bool:
         return False
     if not isinstance(key, str) or not key.startswith("podcasts/"):
         return False
-    import boto3
-    account, access, secret, bucket = r2_credentials(required=True)
-    s3 = boto3.client("s3", region_name="auto", endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
-                      aws_access_key_id=access, aws_secret_access_key=secret)
-    s3.delete_object(Bucket=bucket, Key=key)
-    client.table("r2_assets").delete().eq("file_key", key).execute()
-    print(f"[r2] Deleted completed podcast source {key}", flush=True)
-    return True
+    print(f"[r2] Retaining completed podcast source for reuse: {key}", flush=True)
+    return False
 
 
 class _ExternalPodcastAvatarProvider:
