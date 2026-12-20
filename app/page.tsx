@@ -149,10 +149,15 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     if (notes.length) setEditorFeedback({ kind: "success", message: "One complete video imported.", detail: notes.join(" ") });
   }
 
+  function podcastDescription(title: string) {
+    const subject = title.trim() || "this episode";
+    return `In this LenxiQ Podcast episode, we explore ${subject}. Join LenxiQ and the co-presenter for an audio-driven discussion with clear explanations, practical context, and key takeaways for viewers.`;
+  }
+
   function createPodcastFromAsset(asset: { file_key: string; display_name: string }) {
     const title = asset.display_name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Podcast Studio episode";
     setMobileSection("create");
-    edit({ title, description: "", tags: ["podcast"], format: "16:9", duration_seconds: 60,
+    edit({ title, description: podcastDescription(title), tags: ["podcast"], format: "16:9", duration_seconds: 60,
       custom_creation: true, podcast_mode: true, podcast_source_key: asset.file_key,
       podcast_host_a_asset_key: DEFAULT_USER_HOST_AVATAR_KEY, podcast_host_b_asset_key: DEFAULT_FEMALE_CO_HOST_AVATAR_KEY,
       avatar_mode: "off", scenes: [{ scene_number: 1, narration: "Uploaded podcast audio", search_queries: [] }] });
@@ -205,6 +210,9 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     await action("save", async () => {
       if (!draft.title.trim() || !draft.scenes.length || draft.scenes.some((scene) => !scene.narration.trim())) {
         throw new Error("Add a title and narration for every scene.");
+      }
+      if (draft.podcast_mode === true && !draft.description.trim()) {
+        throw new Error("Add a Podcast description before rendering.");
       }
       if (!Number.isInteger(draft.duration_seconds) || draft.duration_seconds < 60 ||
           (draft.podcast_mode !== true && draft.duration_seconds > MAX_VIDEO_SECONDS)) {

@@ -96,6 +96,9 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
   if (!draft.title.trim() || draft.scenes.length < 1 || draft.scenes.some(scene => !scene.narration.trim())) {
     throw new StudioRequestError("A title and narration for every scene are required.", 400);
   }
+  if (draft.podcast_mode === true && !draft.description.trim()) {
+    throw new StudioRequestError("A Podcast description is required before rendering.", 400);
+  }
   if (draft.scenes.length > MAX_VIDEO_SCENES) throw new StudioRequestError(`Maximum ${MAX_VIDEO_SCENES} scenes per video.`, 400);
   if (!Number.isFinite(draft.duration_seconds) || draft.duration_seconds < MIN_VIDEO_SECONDS ||
       (draft.podcast_mode !== true && draft.duration_seconds > MAX_VIDEO_SECONDS)) {
