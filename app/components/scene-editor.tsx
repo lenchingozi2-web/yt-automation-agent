@@ -39,6 +39,7 @@ export function SceneEditor({ draft, assets, change, busy, close, save, regenera
           <label className="editor-wide">Description<textarea rows={3} maxLength={5000} value={draft.description} onChange={(event) => update({ description: event.target.value })} /></label>
           <label className="editor-wide">Thumbnail headline<input maxLength={90} value={draft.thumbnail_title ?? ""} placeholder={draft.title}
             onChange={(event) => update({ thumbnail_title: event.target.value })} /></label>
+          {draft.custom_creation && !draft.podcast_mode && <label className="editor-wide">Custom thumbnail image<StudioPicker value={draft.thumbnail_asset_key || ""} onChange={(value) => update({ thumbnail_asset_key: value || undefined })} options={[{ value: "", label: "Use LenxiQ branded thumbnail" }, ...assets.filter((asset) => asset.folder === "custom-clips" && /\.(png|jpe?g|webp)$/i.test(asset.file_key)).map((asset) => ({ value: asset.file_key, label: asset.display_name }))]} ariaLabel="Custom thumbnail image" /><small>Upload an image in Assets → Custom Clips, then select it here. The headline remains available for the branded fallback.</small></label>}
           <label className="editor-wide">Tags <small>Separated by commas</small><input value={draft.tags.join(",")}
             onChange={(event) => update({ tags: event.target.value.split(",") })} /></label>
           {draft.custom_creation && <>

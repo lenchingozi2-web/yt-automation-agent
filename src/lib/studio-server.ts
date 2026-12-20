@@ -66,7 +66,7 @@ const missingColumn = (error: unknown) => {
 function scriptPayload(draft: Draft) {
   return { ...draft, aspect_ratio: draft.format, duration: draft.duration_seconds, metadata: {
     aspect_ratio: draft.format, duration: draft.duration_seconds, description: draft.description,
-    tags: draft.tags, sources: draft.sources, community_post: draft.community_post, custom_creation: draft.custom_creation === true,
+    tags: draft.tags, sources: draft.sources, community_post: draft.community_post, thumbnail_asset_key: draft.thumbnail_asset_key || null, custom_creation: draft.custom_creation === true,
     avatar_mode: draft.avatar_mode || "off", avatar_asset_key: draft.avatar_asset_key || null, audio_track_key: draft.audio_track_key || null,
     podcast_source_key: draft.podcast_source_key || null, podcast_mode: draft.podcast_mode === true,
     podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", podcast_host_a_asset_key: draft.podcast_host_a_asset_key || null,

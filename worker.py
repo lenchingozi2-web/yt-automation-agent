@@ -41,7 +41,7 @@ from studio_publish import credential_version, has_approval, parse_timestamp, pu
 from studio_subscription import subscription_scenes, presenter_shot_plan
 from studio_revision import prepare_revision, extract_audio, footage_history, read_footage_ledger, save_footage_ledger, picture_track, stitch_revision
 from studio_pipeline import scene_pipeline, render_parallelism
-from studio_podcast import render_podcast_studio
+from studio_podcast import render_podcast_studio, render_podcast_thumbnail
 from studio_render_recovery import preserve_recovery, recovery_exists, restore_recovery, remove_recovery, recovery_dir
 from studio_retry import RENDER_STALE_SECONDS, REVISION_STALE_SECONDS, TemporaryRenderError, retry_io, transient
 
@@ -1241,10 +1241,52 @@ def checkpoint_fingerprint(scenes, ratio, details):
               "custom_creation": details.get("custom_creation"), "audio_track_key": details.get("audio_track_key"),
               "avatar_mode": details.get("avatar_mode"), "avatar_asset_key": details.get("avatar_asset_key"),
               "podcast_source_key": details.get("podcast_source_key"), "podcast_mode": details.get("podcast_mode"),
+              "thumbnail_asset_key": details.get("thumbnail_asset_key"),
               "podcast_cutaway_mode": details.get("podcast_cutaway_mode"),
               "podcast_host_a_asset_key": details.get("podcast_host_a_asset_key"),
               "podcast_host_b_asset_key": details.get("podcast_host_b_asset_key")}
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def podcast_thumbnail_hosts(details: dict[str, Any], directory: Path) -> tuple[Path, Path]:
+    root = Path(__file__).resolve().parent
+    bundled_male = root / "public" / "assets" / "avatars" / "user_host_avatar.jpg"
+    if not bundled_male.is_file():
+        bundled_male = root / "brand" / "presenter_seated.webp"
+    bundled_female = root / "public" / "assets" / "avatars" / "female_co_presenter.jpg"
+    if not bundled_female.is_file():
+        bundled_female = root / "brand" / "presenter_female_seated.webp"
+    try:
+        male = r2_download_asset(details["podcast_host_a_asset_key"], directory) if isinstance(details.get("podcast_host_a_asset_key"), str) else bundled_male
+    except Exception:
+        male = bundled_male
+    try:
+        female = r2_download_asset(details["podcast_host_b_asset_key"], directory) if isinstance(details.get("podcast_host_b_asset_key"), str) else bundled_female
+    except Exception:
+        female = bundled_female
+    if not male.is_file() or not female.is_file():
+        raise ValueError("Podcast Studio presenter artwork is unavailable.")
+    return male, female
+
+
+def prepare_selected_thumbnail(details: dict[str, Any], video: dict[str, Any], thumbnail_path: Path, ratio: str) -> str:
+    """Create the requested thumbnail and return its source kind for metadata."""
+    if details.get("podcast_mode") is True:
+        male, female = podcast_thumbnail_hosts(details, thumbnail_path.parent)
+        render_podcast_thumbnail(male, female, thumbnail_path,
+                                 title=str(details.get("thumbnail_title") or video.get("title") or "Podcast Studio"),
+                                 ratio=ratio)
+        return "podcast"
+    selected = details.get("thumbnail_asset_key")
+    if isinstance(selected, str) and selected:
+        source = r2_download_asset(selected, thumbnail_path.parent)
+        from PIL import Image
+        with Image.open(source) as image:
+            image.convert("RGB").save(thumbnail_path, format="JPEG", quality=94, optimize=True)
+        return "custom"
+    branded_thumbnail(details.get("thumbnail_title") or video.get("title") or "LenxiQ", thumbnail_path,
+                      ratio, title=video.get("title") or details.get("title"))
+    return "branded"
 
 
 def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
@@ -1253,7 +1295,8 @@ def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
     timeline = checkpoint["timeline"]
     seconds = checkpoint["seconds"]
     ratio = checkpoint["ratio"]
-    branded_thumbnail(checkpoint["headline"], thumbnail_path, ratio, title=video.get("title") or stored_metadata(video).get("title"))
+    details = stored_metadata(video)
+    thumbnail_kind = prepare_selected_thumbnail(details, video, thumbnail_path, ratio)
     verify_thumbnail(thumbnail_path, ratio)
     thumbnail_url = upload_thumbnail(client, thumbnail_path, video_id)
     save_fields(client, video, progress_note="Saving MP4 preview from completed render")
@@ -1261,7 +1304,7 @@ def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
         client, final, video_id, timeline, checkpoint_master=checkpoint["master"])
     r2_store_render(client, video_id, final)
     save_fields(client, video, status="completed", video_url=storage_url, storage_url=storage_url,
-                thumbnail_url=thumbnail_url, thumbnail_brand=BRAND_VERSION, upload_master=upload_master, preview_resolution=preview_resolution,
+                thumbnail_url=thumbnail_url, thumbnail_brand=BRAND_VERSION, thumbnail_kind=thumbnail_kind, upload_master=upload_master, preview_resolution=preview_resolution,
                 actual_duration_seconds=seconds, actual_format=ratio,
                 completed_at=datetime.now(timezone.utc).isoformat(), render_version="studio-v9", scene_timeline=timeline,
                 youtube_chapters=checkpoint["chapters"], narration_voice=checkpoint["voice"],

@@ -3,7 +3,7 @@ import { MAX_VIDEO_SECONDS } from "./studio-limits.ts";
 export type Scene = { scene_number: number; narration: string; search_queries: string[]; estimated_duration?: number; source_ids?: number[]; chapter_title?: string; visual_notes?: string; footage_override?: boolean; custom_image?: string; custom_clip?: string; avatar_full?: boolean; pixabay_fallback?: boolean; source_override?: "custom_image" | "custom_clip" | "avatar_full" | "pixabay_fallback" };
 export const DEFAULT_USER_HOST_AVATAR_KEY = "avatars/user_host_avatar.jpg";
 export const DEFAULT_FEMALE_CO_HOST_AVATAR_KEY = "avatars/female_co_presenter.jpg";
-export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; sources?: ResearchSource[]; community_post?: string; custom_creation?: boolean; podcast_mode?: boolean; podcast_cutaway_mode?: "hosts_only" | "sparse_cutaways"; podcast_host_a_asset_key?: string; podcast_host_b_asset_key?: string; youtube_library?: boolean; avatar_mode?: "off" | "pip" | "full-scene"; avatar_asset_key?: string; audio_track_key?: string; podcast_source_key?: string };
+export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; thumbnail_asset_key?: string; sources?: ResearchSource[]; community_post?: string; custom_creation?: boolean; podcast_mode?: boolean; podcast_cutaway_mode?: "hosts_only" | "sparse_cutaways"; podcast_host_a_asset_key?: string; podcast_host_b_asset_key?: string; youtube_library?: boolean; avatar_mode?: "off" | "pip" | "full-scene"; avatar_asset_key?: string; audio_track_key?: string; podcast_source_key?: string };
 export type ResearchSource = { id?: number; title: string; url: string; publisher: string };
 export const PUBMED_SOURCE = /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)\/$/;
 export const ERIC_SOURCE = /^https:\/\/eric\.ed\.gov\/\?id=(E[JD]\d+)$/;
@@ -154,6 +154,7 @@ export function normalizeDraft(value: unknown): Draft {
     format: ratio === "9:16" ? "9:16" : "16:9",
     duration_seconds: Math.round(duration ?? 180), scenes, sources, community_post: shortLine(source.community_post, 350),
     thumbnail_title: stringOf(source.thumbnail_title || nested.thumbnail_title || source.thumbnailTitle || source.title, "New story"),
+    thumbnail_asset_key: safeAssetKey(source.thumbnail_asset_key, "custom-clips") ? source.thumbnail_asset_key as string : undefined,
     custom_creation: source.custom_creation === true,
     avatar_mode: source.avatar_mode === "pip" || source.avatar_mode === "full-scene" ? source.avatar_mode : "off",
     avatar_asset_key: safeAssetKey(source.avatar_asset_key, "avatars") ? source.avatar_asset_key as string : undefined,

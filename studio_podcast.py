@@ -109,6 +109,60 @@ def _background(size: tuple[int, int]) -> Image.Image:
     return Image.fromarray(pixels, "RGB")
 
 
+def render_podcast_thumbnail(host_a: Path, host_b: Path, output: Path, *, title: str = "Podcast Studio",
+                             ratio: str = "16:9") -> Path:
+    """Render the Podcast-specific cover with both presenters and broadcast captions."""
+    portrait = ratio == "9:16"
+    size = (720, 1280) if portrait else (1280, 720)
+    canvas = _background(size).convert("RGBA")
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    width, height = size
+    draw.rounded_rectangle((28, 28, width - 28, height - 28), radius=28,
+                           outline=(241, 192, 100, 105), width=3)
+    draw.text((54, 48), "LENXIQ PODCAST STUDIO", font=_font(max(20, width // 38), True),
+              fill=(241, 192, 100, 245))
+    title_font = _font(max(25, width // 24), True)
+    # Keep the headline readable and bounded even when a generated title is long.
+    words = " ".join(str(title or "Podcast Studio").split())[:100]
+    lines: list[str] = []
+    current = ""
+    for word in words.split():
+        candidate = (current + " " + word).strip()
+        if draw.textbbox((0, 0), candidate, font=title_font)[2] > width - 108 and current:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    draw.multiline_text((54, 98), "\n".join(lines[:3]), font=title_font, spacing=5,
+                        fill=(255, 244, 221, 255))
+    if portrait:
+        card_w, card_h = width - 108, round(height * .34)
+        positions = [(54, round(height * .34)), (54, round(height * .62))]
+    else:
+        card_w, card_h = round(width * .42), round(height * .59)
+        positions = [(54, 205), (width - card_w - 54, 205)]
+    for index, source in enumerate((host_a, host_b)):
+        card = _card(source, (card_w, card_h))
+        x, y = positions[index]
+        frame = _rounded_host(card, (card_w, card_h), False, 0.0, index, 0)
+        canvas.alpha_composite(frame, (x, y))
+        label = "HOST A · LENXIQ" if index == 0 else "HOST B · CO-PRESENTER"
+        label_y = y + card_h - 58
+        draw = ImageDraw.Draw(canvas, "RGBA")
+        draw.rounded_rectangle((x + 18, label_y, x + min(card_w - 18, 310), label_y + 38),
+                               radius=10, fill=(7, 10, 18, 225))
+        draw.text((x + 30, label_y + 7), label, font=_font(max(15, width // 68), True),
+                  fill=(255, 238, 201, 250))
+    draw.rounded_rectangle((54, height - 82, width - 54, height - 42), radius=12,
+                           fill=(13, 17, 28, 230))
+    draw.text((72, height - 75), "Two voices · one conversation", font=_font(max(15, width // 70)),
+              fill=(191, 204, 221, 240))
+    canvas.convert("RGB").save(output, format="JPEG", quality=94, optimize=True)
+    return output
+
+
 def _rounded_host(card: Image.Image, size: tuple[int, int], active: bool, energy: float, host: int, time_s: float) -> Image.Image:
     width, height = size
     breath = 1.0 + (0.004 + 0.006 * energy) * math.sin(time_s * 1.7 + host * 0.8)
