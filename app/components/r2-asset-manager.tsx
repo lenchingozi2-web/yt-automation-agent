@@ -10,7 +10,7 @@ const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 export function R2AssetManager({ request, onAssets, onCreatePodcast }: { request: <T,>(path: string, init?: RequestInit) => Promise<T>; onAssets?: (assets: Asset[]) => void; onCreatePodcast?: (asset: Asset) => void }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [folder, setFolder] = useState("custom-clips");
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -21,12 +21,20 @@ export function R2AssetManager({ request, onAssets, onCreatePodcast }: { request
   }, [request, onAssets]);
   useEffect(() => { const timer = window.setTimeout(() => { void refresh(); }, 0); return () => window.clearTimeout(timer); }, [refresh]);
   async function upload(event: React.FormEvent) {
-    event.preventDefault(); if (!file) return;
+    event.preventDefault(); if (!files.length) return;
     setBusy(true); setMessage(""); setError("");
     try {
-      const body = new FormData(); body.set("file", file); body.set("folder", folder); body.set("display_name", file.name);
-      const result = await request<{ asset?: Asset }>("/api/r2-assets", { method: "POST", body }); const uploaded = result.asset; setFile(null); setMessage("Uploaded to R2. Your podcast is ready to create."); await refresh();
-      if (folder === "podcasts" && uploaded) onCreatePodcast?.(uploaded);
+      let uploadedCount = 0;
+      for (const [index, file] of files.entries()) {
+        setMessage(`Uploading ${index + 1} of ${files.length}: ${file.name}`);
+        const body = new FormData(); body.set("file", file); body.set("folder", folder); body.set("display_name", file.name);
+        const result = await request<{ asset?: Asset }>("/api/r2-assets", { method: "POST", body });
+        uploadedCount += 1;
+        if (folder === "podcasts" && result.asset) onCreatePodcast?.(result.asset);
+      }
+      setFiles([]);
+      setMessage(uploadedCount === 1 ? "Uploaded to R2. Your podcast is ready to create." : `${uploadedCount} files uploaded to R2.`);
+      await refresh();
     } catch (e) { setError(e instanceof Error ? e.message : "Upload failed."); }
     finally { setBusy(false); }
   }
@@ -44,10 +52,10 @@ export function R2AssetManager({ request, onAssets, onCreatePodcast }: { request
     {migrationMissing && <div className="r2-setup"><strong>R2 inventory setup needed</strong><p>The R2 bucket can still be configured, but Supabase needs the <code>r2_assets</code> inventory table before Studio can track pins, sizes, and cleanup safely.</p><button type="button" className="button button-secondary" onClick={() => void navigator.clipboard?.writeText(migrationSql)}>Copy r2_assets SQL</button></div>}
     <form className="r2-upload" onSubmit={(event) => void upload(event)}>
       <fieldset className="folder-picker"><legend>Asset folder</legend><div className="folder-chips" role="group" aria-label="Asset folder">
-        {[['custom-clips', 'Custom Clips'], ['avatars', 'Avatars'], ['audio-library', 'Audio Library'], ['podcasts', 'Podcasts']].map(([value, label]) => <button type="button" key={value} aria-pressed={folder === value} onClick={() => { setFolder(value); setFile(null); }}>{label}</button>)}
+        {[['custom-clips', 'Custom Clips'], ['avatars', 'Avatars'], ['audio-library', 'Audio Library'], ['podcasts', 'Podcasts']].map(([value, label]) => <button type="button" key={value} aria-pressed={folder === value} onClick={() => { setFolder(value); setFiles([]); }}>{label}</button>)}
       </div></fieldset>
-      <div className="upload-card"><span className="upload-card-label">{folder === "podcasts" ? "Podcast audio" : "Studio asset"}</span><label className="upload-picker" htmlFor="r2-file"><UploadCloud size={18} /><span>{file ? file.name : folder === "podcasts" ? "Choose MP3, WAV, or M4A" : "Choose image, audio, avatar, or clip"}</span><small>{file ? `${(file.size / 1_000_000).toFixed(1)} MB` : "Private upload to Cloudflare R2"}</small></label><input id="r2-file" className="visually-hidden" type="file" required accept={folder === "podcasts" ? "audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,.mp3,.wav,.m4a,.aac,.flac" : undefined} onChange={(event) => setFile(event.target.files?.[0] || null)} /></div>
-      <button className="button button-secondary" disabled={busy || !file}><UploadCloud size={16} /> {busy ? <LoaderCircle className="spinner" size={16} /> : "Upload asset"}</button>
+      <div className="upload-card"><span className="upload-card-label">{folder === "podcasts" ? "Podcast audio" : "Studio asset"}</span><label className="upload-picker" htmlFor="r2-file"><UploadCloud size={18} /><span>{files.length ? files.length === 1 ? files[0].name : `${files.length} files selected` : folder === "podcasts" ? "Choose MP3, WAV, or M4A" : "Choose image, audio, avatar, or clip"}</span><small>{files.length ? files.length === 1 ? `${(files[0].size / 1_000_000).toFixed(1)} MB` : `${(files.reduce((total, file) => total + file.size, 0) / 1_000_000).toFixed(1)} MB total` : folder === "custom-clips" ? "Select multiple images or videos for batch upload" : "Private upload to Cloudflare R2"}</small></label><input id="r2-file" className="visually-hidden" type="file" multiple={folder === "custom-clips"} required accept={folder === "podcasts" ? "audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,.mp3,.wav,.m4a,.aac,.flac" : undefined} onChange={(event) => setFiles(Array.from(event.target.files || []))} /></div>
+      <button className="button button-secondary" disabled={busy || !files.length}><UploadCloud size={16} /> {busy ? <LoaderCircle className="spinner" size={16} /> : files.length > 1 ? `Upload ${files.length} assets` : "Upload asset"}</button>
     </form>
     {snapshot && snapshot.used_bytes >= snapshot.soft_threshold_bytes && <p className="r2-notice">Soft threshold reached. Unpinned custom clips are marked for cleanup; Tier 0 assets are never auto-deleted.</p>}
     {!!warnings.length && <details className="r2-cleanup" open><summary>Scheduled for Cleanup ({warnings.length})</summary><ul>{warnings.map((asset) => <li key={asset.id}><div><strong>{asset.display_name}</strong><small>{asset.file_key} · {mb(asset.size_bytes)} MB</small></div><button type="button" className="button button-quiet" disabled={busy} onClick={() => void mutate(asset, "pin", true)}><Pin size={15} /> Pin to Keep</button><button type="button" className="button button-quiet danger" disabled={busy} onClick={() => void mutate(asset, "delete")}><Trash2 size={15} /> Delete Now</button></li>)}</ul></details>}
