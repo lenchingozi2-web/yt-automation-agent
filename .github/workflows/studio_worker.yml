@@ -22,7 +22,7 @@ on:
     types: [render_video]
   push:
     branches: [main]
-    paths: [worker.py, studio_podcast.py, studio_brand.py, studio_presenter.py, brand/presenter_seated.webp, brand/presenter_female_seated.webp, brand/presenter_seated_portrait.webp, brand/presenter-models.sha256, scripts/prepare_presenter.sh, requirements-presenter.txt, studio_maintenance.py, studio_audio.py, studio_kokoro.py, requirements-kokoro.txt, studio_revision.py, studio_retry.py, studio_publish.py, studio_master.py, studio_render_recovery.py, requirements.txt, studio_media.py, studio_pipeline.py, studio_thumbnail_art.py, studio_upload_probe.py, studio_subscription.py, src/lib/studio-dispatch.ts, .github/workflows/studio_worker.yml]
+    paths: [worker.py, studio_podcast.py, public/assets/podcast-sets/**, requirements-podcast.txt, studio_brand.py, studio_presenter.py, brand/presenter_seated.webp, brand/presenter_female_seated.webp, brand/presenter_seated_portrait.webp, brand/presenter-models.sha256, scripts/prepare_presenter.sh, requirements-presenter.txt, studio_maintenance.py, studio_audio.py, studio_kokoro.py, requirements-kokoro.txt, studio_revision.py, studio_retry.py, studio_publish.py, studio_master.py, studio_render_recovery.py, requirements.txt, studio_media.py, studio_pipeline.py, studio_thumbnail_art.py, studio_upload_probe.py, studio_subscription.py, src/lib/studio-dispatch.ts, .github/workflows/studio_worker.yml]
   schedule:
     # Immediate workflow dispatch remains the fast path; scheduled runs recover missed dispatches.
     - cron: '2-47/15 * * * *'
@@ -88,12 +88,22 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-kokoro.txt
+            requirements-podcast.txt
       - name: Install worker dependencies
         if: needs.probe.outputs.render == 'true'
         run: pip install -r requirements.txt
       - name: Install offline Kokoro CPU voice
         if: needs.probe.outputs.render == 'true'
         run: python3 -m pip install -r requirements-kokoro.txt
+      - name: Install CPU Podcast host background removal
+        if: needs.probe.outputs.render == 'true'
+        run: python3 -m pip install -r requirements-podcast.txt
+      - name: Restore cached CPU u2netp background-removal model
+        if: needs.probe.outputs.render == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.u2net
+          key: studio-podcast-u2netp-v1
       - name: Restore cached full-quality Kokoro voice model
         if: needs.probe.outputs.render == 'true'
         uses: actions/cache@v4

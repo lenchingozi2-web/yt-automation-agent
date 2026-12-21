@@ -1,0 +1,2 @@
+# CPU background removal for user-supplied Podcast Studio host photos.
+rembg[cpu]==2.0.67

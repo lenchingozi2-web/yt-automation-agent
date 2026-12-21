@@ -38,8 +38,14 @@ class PodcastStudioTests(unittest.TestCase):
             male = root / "male.webp"
             female = root / "female.webp"
             self._audio(audio, 0.6)
-            Image.new("RGB", (640, 480), (120, 80, 70)).save(male, "WEBP")
-            Image.new("RGB", (640, 480), (70, 90, 120)).save(female, "WEBP")
+            male_image = Image.new("RGBA", (640, 480), (120, 80, 70, 255))
+            female_image = Image.new("RGBA", (640, 480), (70, 90, 120, 255))
+            # A transparent edge marks these synthetic fixtures as already-cut-out
+            # sources; model inference is covered by the cached production assets.
+            male_image.putpixel((0, 0), (0, 0, 0, 0))
+            female_image.putpixel((0, 0), (0, 0, 0, 0))
+            male_image.save(male, "WEBP")
+            female_image.save(female, "WEBP")
             for ratio, size in (("16:9", (1920, 1080)), ("9:16", (1080, 1920))):
                 output = root / (ratio.replace(":", "_") + ".mp4")
                 render_podcast_studio(audio, output, male_source=male, female_source=female, ratio=ratio)
