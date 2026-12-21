@@ -1,8 +1,9 @@
-import { type FormEvent, useRef, useState } from "react";
+import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
 import { ArrowRight, Clapperboard, FileText, LoaderCircle, Monitor, Smartphone, Sparkles } from "lucide-react";
 import { durationFromBrief, type Draft } from "@/src/lib/studio";
 import { parseFullScript } from "@/src/lib/studio-import";
 import { MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
+import { DEFAULT_TEMPLATE, type ClipAudioMode, type CustomVideoTemplate, validateTemplate } from "@/src/lib/custom-video-templates";
 
 const DURATIONS = [[60, "1 minute"], [90, "90 seconds"], [180, "3 minutes"], [300, "5 minutes"], [480, "8 minutes"], [600, "10 minutes"], [720, "12 minutes"], [900, "15 minutes"], [1200, "20 minutes"], [1500, "25 minutes"], [1800, "30 minutes"], [0, "Custom"]] as const;
 
@@ -10,7 +11,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   id: string;
   busy: boolean;
   disabled: boolean;
-  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean) => Promise<boolean>;
+  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: CustomVideoTemplate, clipAudioMode?: ClipAudioMode) => Promise<boolean>;
   edit: (draft: Draft, notes?: string[]) => void;
   enrich: (draft: Draft, notes: string[]) => Promise<{draft: Draft; notes: string[]}>;
   onWorkflowModeChange?: (mode: "auto" | "custom" | "podcast") => void;
@@ -27,6 +28,9 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   const [script, setScript] = useState("");
   const [review, setReview] = useState(false);
   const [workflowMode, setWorkflowMode] = useState<"auto" | "custom" | "podcast">("auto");
+  const [template, setTemplate] = useState<CustomVideoTemplate>(DEFAULT_TEMPLATE);
+  const [templates, setTemplates] = useState<CustomVideoTemplate[]>([DEFAULT_TEMPLATE]);
+  const [clipAudioMode, setClipAudioMode] = useState<ClipAudioMode>(DEFAULT_TEMPLATE.clip_audio_mode);
   const customCreation = workflowMode !== "auto";
   const podcastMode = workflowMode === "podcast";
   function chooseWorkflow(next: "auto" | "custom" | "podcast") {
@@ -34,6 +38,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     onWorkflowModeChange?.(next);
   }
   const request = useRef<{ signature: string; id: string } | null>(null);
+  function importTemplate(event: ChangeEvent<HTMLInputElement>) { const file = event.target.files?.[0]; if (!file) return; void file.text().then((text) => { const next = validateTemplate(JSON.parse(text)); setTemplates((current) => [next, ...current.filter((item) => item.name !== next.name)]); setTemplate(next); setClipAudioMode(next.clip_audio_mode); }).catch(() => setPasteError("That template JSON could not be imported.")); event.target.value = ""; }
+  function exportTemplate() { const url = URL.createObjectURL(new Blob([JSON.stringify(template, null, 2)], { type: "application/json" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = template.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".json"; anchor.click(); URL.revokeObjectURL(url); }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -62,10 +68,10 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       return;
     }
     const needsReview = review || customCreation;
-    const signature = JSON.stringify([prompt.trim(), seconds, format, needsReview, customCreation, podcastMode]);
+    const signature = JSON.stringify([prompt.trim(), seconds, format, needsReview, customCreation, podcastMode, template.name, clipAudioMode]);
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() };
     const current = request.current;
-    void generate(prompt.trim(), seconds, format, needsReview, current.id, customCreation, podcastMode).then((completed) => {
+    void generate(prompt.trim(), seconds, customCreation ? template.aspect_ratio : format, needsReview, current.id, customCreation, podcastMode, template, clipAudioMode).then((completed) => {
       if (completed && request.current === current) request.current = null;
     });
   }
@@ -88,6 +94,10 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       </div>
       <p className="workflow-help">{workflowMode === "auto" ? "Brief or script with Pixabay media, narration, and Kokoro where available." : workflowMode === "custom" ? "Use your R2 clips, images, avatar placement, and audio-library tracks." : "Upload a podcast track for two inward-facing seated hosts, with speech-following dialogue motion. Hosts Only or Sparse Cutaways."}</p>
     </fieldset>
+    {workflowMode === "custom" && <>
+      <div className="template-strip"><div><span className="eyebrow">Template</span><strong>{template.name}</strong><small>{template.aspect_ratio} · {template.scene_layouts.length} scene layouts</small></div><select aria-label="Template" value={template.name} onChange={(event) => { const next = templates.find((item) => item.name === event.target.value) || DEFAULT_TEMPLATE; setTemplate(next); setClipAudioMode(next.clip_audio_mode); }}>{templates.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select><label className="template-file button button-secondary">Import<input type="file" accept="application/json,.json" onChange={importTemplate} /></label><button type="button" className="button button-quiet" onClick={exportTemplate}>Export</button></div>
+      <fieldset className="audio-mode-picker"><legend>Clip audio mode</legend><div className="duration-chips" role="group" aria-label="Clip audio mode">{([["keep_native", "Keep Native"], ["replace_tts", "Replace with AI Voice"], ["hybrid", "Hybrid"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={clipAudioMode === value} onClick={() => setClipAudioMode(value)}>{label}</button>)}</div><small>{clipAudioMode === "keep_native" ? "Use native clip audio when it exists." : clipAudioMode === "replace_tts" ? "Strip clip audio and use AI voice." : "Blend native audio with AI voice using short crossfades."}</small></fieldset>
+    </>}
     <form onSubmit={submit}>
       <label>{mode === "generate" ? (podcastMode ? "Podcast title or topic" : "Video brief") : "Your full video content — paste everything once"}
         {mode === "generate"
@@ -119,7 +129,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
           : <button type="button" className="text-button" disabled={disabled} onClick={() => edit({
               title: "New production", description: "", tags: [], format,
               duration_seconds: duration || Math.round(Number(custom) * 60) || 180,
-              custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off", scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
+              custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off", template, template_id: template.id, clip_audio_mode: clipAudioMode, scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
             })}>Start with a blank scene</button>}
         <button className="button button-primary" disabled={disabled || importing || (mode === "generate" ? prompt.trim().length < 3 : !script.trim())}>
           {importing ? "Preparing metadata and footage…" : busy ? "Generating script…" : mode === "paste" ? "Parse & review all scenes" : workflowMode === "podcast" ? "Prepare Podcast Studio" : workflowMode === "custom" ? "Create Custom Video" : review ? "Generate script" : "Create Auto Video"}

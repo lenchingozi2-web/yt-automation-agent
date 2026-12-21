@@ -188,12 +188,12 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   type GenerateResult = { draft: Draft; video?: StudioVideo; message: string; note?: string };
   type RenderResult = { message: string; note?: string; video?: StudioVideo };
 
-  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean) {
+  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"]) {
     return action("generate", async () => {
       setTopic(prompt);
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode });
+      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode });
       if (review || !result.video) {
-        edit({ ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode });
+        edit({ ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode });
         if (!review) {
           draftId.current = requestId;
           setEditorFeedback({ kind: "error", message: result.message, detail: result.note });

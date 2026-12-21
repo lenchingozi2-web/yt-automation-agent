@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "Ad-Style Promo 9:16",
+  "aspect_ratio": "9:16",
+  "fit_mode": "fill",
+  "avatar_placement": "pip",
+  "clip_audio_mode": "hybrid",
+  "music_volume": 0.18,
+  "watermark_enabled": true,
+  "scene_layouts": [
+    {"scene_number": 1, "key": "hook", "start": 0, "end": 3, "display_type": "zoom_punch", "motion": "slow_zoom_in", "transition_in": "cut", "caption_position": "center", "overlay_text_style": "bold hook headline"},
+    {"scene_number": 2, "key": "demo", "start": 3, "end": 12, "display_type": "fullscreen_clip", "motion": "none", "transition_in": "slide_left", "caption_position": "bottom", "overlay_text_style": "minimal lower-third"},
+    {"scene_number": 3, "key": "callout", "start": 12, "end": 20, "display_type": "clip_with_pip", "motion": "slow_zoom_in", "transition_in": "crossfade", "caption_position": "bottom", "overlay_text_style": "bold benefit callout card"},
+    {"scene_number": 4, "key": "cta", "start": 20, "end": 25, "display_type": "text_callout_card", "motion": "none", "transition_in": "zoom", "caption_position": "center", "overlay_text_style": "high-contrast CTA card"}
+  ]
+}

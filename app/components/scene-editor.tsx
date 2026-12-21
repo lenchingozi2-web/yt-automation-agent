@@ -3,6 +3,7 @@ import type { Draft, Scene } from "@/src/lib/studio";
 import { MAX_VIDEO_SECONDS, MAX_VIDEO_SCENES } from "@/src/lib/studio-limits";
 import { Modal, Notice, type Feedback } from "./studio-shell";
 import { StudioPicker } from "./studio-picker";
+import { DEFAULT_TEMPLATE, type DisplayType, type Motion, type TransitionIn } from "@/src/lib/custom-video-templates";
 
 export function SceneEditor({ draft, assets, change, busy, close, save, regenerate, feedback }: {
   draft: Draft; assets: { file_key: string; folder: string; display_name: string }[]; change: (draft: Draft) => void; busy: string | null; close: () => void; save: () => void;
@@ -23,6 +24,7 @@ export function SceneEditor({ draft, assets, change, busy, close, save, regenera
     updateScenes(next);
   }
   const safeClose = () => { if (!working) close(); };
+  const template = draft.template || DEFAULT_TEMPLATE;
 
   return <Modal titleId="editor-title" close={safeClose} className="editor-dialog">
     <header className="dialog-header">
@@ -63,6 +65,7 @@ export function SceneEditor({ draft, assets, change, busy, close, save, regenera
           <summary>Research sources for the generated draft</summary>
           <ul>{draft.sources.map((source) => <li key={source.url}><a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></li>)}</ul>
         </details>}
+        {draft.custom_creation && <section className="scene-layout-panel"><div className="scene-pills">{template.scene_layouts.map((layout, index) => <button type="button" key={layout.key} className="scene-pill" onClick={() => document.getElementById(`scene-${index}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}><strong>{layout.key}</strong><small>{layout.start}–{layout.end}s · {layout.display_type.replaceAll("_", " ")}</small></button>)}</div><button type="button" className="text-button" onClick={() => { const url = URL.createObjectURL(new Blob([JSON.stringify(template, null, 2)], { type: "application/json" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = template.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".json"; anchor.click(); URL.revokeObjectURL(url); }}>Save as Template</button></section>}
         <fieldset disabled={working} className="editor-scenes">
           <legend>Narration and footage</legend>
           {draft.scenes.map((scene, index) => <section className="scene" key={index} aria-labelledby={`scene-${index}`}>
@@ -80,6 +83,7 @@ export function SceneEditor({ draft, assets, change, busy, close, save, regenera
             {scene.visual_notes !== undefined && <label>Visual directions <small>Not spoken aloud; review search terms below</small><textarea rows={2} value={scene.visual_notes} onChange={(event) => updateScene(index, { visual_notes: event.target.value })} /></label>}
             <label>Footage search terms <small>Separated by commas</small><input value={scene.search_queries.join(",")}
               onChange={(event) => updateScene(index, { search_queries: event.target.value.split(",") })} /></label>
+            {draft.custom_creation && <div className="scene-layout-controls"><label>Display<StudioPicker value={template.scene_layouts[index]?.display_type || "fullscreen_clip"} onChange={(value) => { const layouts = [...template.scene_layouts]; layouts[index] = { ...(layouts[index] || DEFAULT_TEMPLATE.scene_layouts[0]), display_type: value as DisplayType }; update({ template: { ...template, scene_layouts: layouts } }); }} options={[{value:"zoom_punch",label:"Zoom punch"},{value:"fullscreen_clip",label:"Fullscreen clip"},{value:"clip_with_pip",label:"Clip + PiP"},{value:"text_callout_card",label:"Text callout card"}]} ariaLabel="Display type" /></label><label>Motion<StudioPicker value={template.scene_layouts[index]?.motion || "none"} onChange={(value) => { const layouts = [...template.scene_layouts]; layouts[index] = { ...(layouts[index] || DEFAULT_TEMPLATE.scene_layouts[0]), motion: value as Motion }; update({ template: { ...template, scene_layouts: layouts } }); }} options={[{value:"none",label:"None"},{value:"slow_zoom_in",label:"Slow zoom in"}]} ariaLabel="Motion" /></label><label>Transition<StudioPicker value={template.scene_layouts[index]?.transition_in || "cut"} onChange={(value) => { const layouts = [...template.scene_layouts]; layouts[index] = { ...(layouts[index] || DEFAULT_TEMPLATE.scene_layouts[0]), transition_in: value as TransitionIn }; update({ template: { ...template, scene_layouts: layouts } }); }} options={[{value:"cut",label:"Cut"},{value:"slide_left",label:"Slide left"},{value:"crossfade",label:"Crossfade"},{value:"zoom",label:"Zoom"}]} ariaLabel="Transition" /></label></div>}
             {draft.custom_creation && <div className="scene-custom-assets">
               <label>Scene source override<StudioPicker value={scene.source_override || ""} onChange={(value) => updateScene(index, { source_override: (value || undefined) as Scene["source_override"] })} options={[{ value: "", label: "Automatic source" }, { value: "custom_image", label: "Custom image (Ken Burns)" }, { value: "custom_clip", label: "Custom clip (loop/trim)" }, { value: "avatar_full", label: "Full-scene avatar" }, { value: "pixabay_fallback", label: "Pixabay fallback" }]} ariaLabel="Scene source override" /></label>
               {(scene.source_override === "custom_image" || scene.custom_image) && <label>R2 image<StudioPicker value={scene.custom_image || ""} onChange={(value) => updateScene(index, { custom_image: value || undefined })} options={[{ value: "", label: "Choose an image…" }, ...assets.filter((asset) => asset.folder === "custom-clips" && /\.(png|jpe?g|webp)$/i.test(asset.file_key)).map((asset) => ({ value: asset.file_key, label: asset.display_name }))]} ariaLabel="R2 image" /></label>}

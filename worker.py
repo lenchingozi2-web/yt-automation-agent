@@ -551,7 +551,8 @@ def prepare_scene_audio(audio, path, duration, *, normalize=True, tempo=1):
 
 def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt: Path, directory: Path,
                  *, duration: float | None = None, normalized_audio=False, size=None, bitrate=None, tempo=1, shot_frames=None,
-                 music: Path | None = None, avatar: Path | None = None, custom_creation=False) -> Path:
+                 music: Path | None = None, avatar: Path | None = None, custom_creation=False,
+                 clip_audio_mode: str = "replace_tts", layout: dict[str, Any] | None = None) -> Path:
     output = directory / f"rendered_{int(scene['scene_number']):02d}.mp4"
     escaped = str(srt.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     width, height = size or video_size(scene)
@@ -576,7 +577,8 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
         still = source.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
         input_options = ["-loop", "1", "-framerate", "30"] if still else ["-stream_loop", "-1"]
         command += [*input_options, "-i", str(source)]
-        zoom = 1 if still or presenter else 1.03
+        display_type = str((layout or {}).get("display_type") or "")
+        zoom = 1 if still or presenter else (1.12 if display_type == "zoom_punch" else 1.03)
         scaled_w, scaled_h = int(width * zoom) // 2 * 2, int(height * zoom) // 2 * 2
         motion = (f"zoompan=z='1+0.06*on/{max(1, length - 1)}':x='iw/2-iw/(2*zoom)':"
                   f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30," if still else "")
@@ -603,16 +605,45 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
                    f"Alignment=2,MarginV={margin_v},MarginL=80,MarginR=80'[vout]")
     bitrate_args = ["-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate * 2}k"] if bitrate else []
     narration_input = len(sources) + (1 if avatar else 0)
+    first_source = sources[0]
+    native_audio = bool(
+        clip_audio_mode in ("keep_native", "hybrid") and len(sources) == 1
+        and first_source.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp")
+        and not first_source.name.startswith("presenter_")
+        and any(track.get("codec_type") == "audio" for track in probe(first_source).get("streams", []))
+    )
     music_input = None
-    if music:
+    if music and not native_audio:
         music_input = narration_input
         command += ["-stream_loop", "-1", "-i", str(music)]
         narration_input += 1
         filters += [f"[{music_input}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=-20dB[background]",
                     f"[background][{narration_input}:a:0]sidechaincompress=threshold=0.025:ratio=12:attack=20:release=700[ducked]",
                     f"[{narration_input}:a:0][ducked]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[aout]"]
+    audio_label = "[aout]" if music and not native_audio else f"{narration_input}:a:0"
+    if native_audio:
+        pcm_input = narration_input + 1 if music else narration_input
+        filters.append("[0:a:0]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11[native]")
+        if clip_audio_mode == "hybrid":
+            filters.append(f"[native][{pcm_input}:a:0]amix=inputs=2:duration=first:normalize=0,afade=t=in:d=0.15,afade=t=out:st={max(0, duration - .15):.6f}:d=.15[voice]")
+        else:
+            filters.append("[native]anull[voice]")
+        audio_label = "[voice]"
+        if music:
+            music_input = narration_input
+            command += ["-stream_loop", "-1", "-i", str(music)]
+            filters.extend([
+                f"[{music_input}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=-20dB[background_native]",
+                f"[background_native][voice]sidechaincompress=threshold=0.025:ratio=12:attack=20:release=700[ducked_native]",
+                "[voice][ducked_native]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[aout_native]",
+            ])
+            audio_label = "[aout_native]"
+    video_label = "[vout]"
+    if str((layout or {}).get("display_type") or "") == "text_callout_card":
+        filters.append("[vout]drawbox=x=70:y=ih*0.38:w=iw-140:h=ih*0.24:color=black@0.68:t=fill[callout]")
+        video_label = "[callout]"
     command += ["-i", str(pcm), "-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
-                "-map", "[vout]", "-map", "[aout]" if music else f"{narration_input}:a:0", "-frames:v", str(frames), "-r", "30", "-fps_mode", "cfr",
+                "-map", video_label, "-map", audio_label, "-frames:v", str(frames), "-r", "30", "-fps_mode", "cfr",
                 *video_encoder(custom_creation), *bitrate_args, "-c:a", "aac", "-b:a", "160k", str(output)]
     run(command, timeout=max(300, int(duration * 20)))
     validate_audio(output, expected=duration)
@@ -1000,6 +1031,11 @@ def video_details(row: dict[str, Any]) -> tuple[list[dict[str, Any]], str, dict[
         if not math.isfinite(seconds) or seconds <= 0 or seconds > 1800:
             raise ValueError("The saved video duration is invalid.")
         merged["duration_seconds"] = seconds
+    template = merged.get("template") if isinstance(merged.get("template"), dict) else {}
+    scene_layouts = template.get("scene_layouts") if isinstance(template.get("scene_layouts"), list) else []
+    clip_audio_mode = str(merged.get("clip_audio_mode") or template.get("default_clip_audio_mode") or "replace_tts")
+    if clip_audio_mode not in ("keep_native", "replace_tts", "hybrid"):
+        clip_audio_mode = "replace_tts"
     result = []
     for i, raw in enumerate(scenes):
         item = raw if isinstance(raw, dict) else {"narration": str(raw)}
@@ -1022,8 +1058,10 @@ def video_details(row: dict[str, Any]) -> tuple[list[dict[str, Any]], str, dict[
         if current:
             chunks.append(" ".join(current))
         for chunk in chunks:
+            layout = scene_layouts[i] if i < len(scene_layouts) and isinstance(scene_layouts[i], dict) else None
             result.append({"scene_number": len(result) + 1, "narration": chunk,
                            "search_queries": queries, "format": ratio, "logical_scene": i + 1,
+                           "clip_audio_mode": clip_audio_mode, "layout": layout,
                            "footage_override": item.get("footage_override") is True,
                            **{key: item[key] for key in ("custom_image", "custom_clip", "avatar_full", "pixabay_fallback", "source_override") if key in item}})
     return result, ratio, merged
@@ -1728,7 +1766,9 @@ def process(video: dict[str, Any], supabase) -> None:
                             normalized_audio=keep_audio, size=size, bitrate=bitrate, tempo=tempo, shot_frames=lengths,
                             music=music_path if custom_creation else None,
                             avatar=avatar_path if custom_creation and details.get("avatar_mode") == "pip" else None,
-                            custom_creation=custom_creation)
+                            custom_creation=custom_creation,
+                            clip_audio_mode=scene.get("clip_audio_mode", details.get("clip_audio_mode", "replace_tts")),
+                            layout=scene.get("layout"))
         for result, metadata in pipeline.drain():
             collect_scene(result, metadata)
     print(f"[timing] footage and scene encoding: {time.monotonic()-phase_started:.1f}s", flush=True)
