@@ -228,7 +228,7 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
         {promotionAvailable(video) && <button type="button" className="button button-secondary" onClick={promote}>
           <Megaphone size={16} /> Promote this video
         </button>}
-        {video.video_url && <a className="button button-secondary" href={downloadUrl(video)} download><Download size={17} /> Download review MP4</a>}
+        {video.video_url && <a className="button button-secondary" href={downloadUrl(video)} download><Download size={17} /> Download MP4 to phone</a>}
         {youtubeEdit && <a className="button button-secondary" href={youtubeEdit} target="_blank" rel="noreferrer">YouTube Studio <ArrowUpRight size={17} /></a>}
         {editable && !!video.scenes.length && video.video_url && <button type="button" className="button button-secondary" disabled={busy} onClick={() => {
           setEditing(!editing); setAttempted(false); setConfirming(false); if (!editing) player.current?.pause();
@@ -377,6 +377,9 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
               <Play size={15} /> {playable.id !== latest.id ? "Preview previous version"
                 : playable.youtube_url || playable.publish_approved_at ? "Preview" : latest.revision ? "Review revision" : "Review video"}
             </button>}
+            {playable?.video_url && <a className="button button-secondary" href={downloadUrl(playable)} download>
+              <Download size={15} /> Download MP4
+            </a>}
             {latest.youtube_url && !playable && <button className="button button-secondary" onClick={() => setPreviewId(latest.id)}>
               YouTube details
             </button>}
