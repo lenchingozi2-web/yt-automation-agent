@@ -273,13 +273,17 @@ async def fetch_pixabay(scene: dict[str, Any], target: Path, used: set[str], rec
                             usable = (frame_coverage((width, height), output) >= .62
                                       and ffprobe_duration(target) > .5 and usable_footage(target))
                         if usable:
+                            silent = target.with_suffix(".silent.mp4")
+                            run(["ffmpeg", "-y", "-v", "error", "-i", str(target), "-map", "0:v:0", "-an", "-c:v", "copy", str(silent)], timeout=120)
+                            silent.replace(target)
                             return clip_id
-                    except (OSError, ValueError, StopIteration, httpx.HTTPError, subprocess.SubprocessError) as error:
+                    except (OSError, ValueError, StopIteration, httpx.HTTPError, subprocess.SubprocessError, RuntimeError) as error:
                         interrupted |= transient(error)
                         print(f"[b-roll] skipping unusable clip ({type(error).__name__})", flush=True)
                     finally:
                         if not usable:
                             target.unlink(missing_ok=True)
+                        target.with_suffix(".silent.mp4").unlink(missing_ok=True)
             return None
 
         async def photo(terms: list[str], groups: list, words: set, contextual_match: bool) -> str | None:
@@ -647,6 +651,9 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
                 *video_encoder(custom_creation), *bitrate_args, "-c:a", "aac", "-b:a", "160k", str(output)]
     run(command, timeout=max(300, int(duration * 20)))
     validate_audio(output, expected=duration)
+    mixed_pcm = output.with_suffix(".mixed.wav")
+    run(["ffmpeg", "-y", "-v", "error", "-i", str(output), "-map", "0:a:0", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mixed_pcm)], timeout=120)
+    mixed_pcm.replace(pcm)
     return output
 
 
@@ -670,7 +677,8 @@ def keyframe_options(durations):
     return ["-force_key_frames", ",".join(f"{offset:.6f}" for offset in offsets[:-1])] if durations else []
 
 
-def stitch(rendered: list[Path], directory: Path) -> Path:
+def stitch(rendered: list[Path], directory: Path, *, music: Path | None = None,
+           music_volume: float = 0.18, music_ducking: float = 12) -> Path:
     if not rendered:
         raise ValueError("Cannot join an empty video")
     final = directory / "final_video.mp4"
@@ -687,14 +695,28 @@ def stitch(rendered: list[Path], directory: Path) -> Path:
                 master.writeframes(pcm.readframes(pcm.getnframes()))
     concat.write_text("".join(f"file '{clip.resolve()}'\nduration {length:.6f}\n" for clip, length in zip(rendered, lengths)), encoding="utf-8")
     inputs = ["ffmpeg", "-y", "-v", "error", "-xerror", "-f", "concat", "-safe", "0", "-i", str(concat),
-              "-i", str(narration), "-map", "0:v:0", "-map", "1:a:0"]
+              "-i", str(narration)]
+    audio_map = "1:a:0"
+    audio_filter = []
+    if music:
+        music_volume = min(1, max(0, float(music_volume)))
+        music_ducking = min(24, max(1, float(music_ducking)))
+        inputs += ["-stream_loop", "-1", "-i", str(music)]
+        audio_filter = [f"[2:a:0]aresample=48000,aformat=channel_layouts=stereo,volume={music_volume:.3f}[musicbus]",
+                        f"[musicbus][1:a:0]sidechaincompress=threshold=0.025:ratio={music_ducking:.1f}:attack=20:release=700[duckedmusic]",
+                        "[1:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[finalbus]"]
+        audio_map = "[finalbus]"
+    inputs += ["-map", "0:v:0", "-map", audio_map]
     output = ["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(final)]
     picture_clock = [] if picture_track(rendered[0]).get("has_b_frames") else [
         "-bsf:v", "setts=pts=N*3000:dts=N*3000:duration=3000:time_base=1/90000",
         "-video_track_timescale", "90000",
     ]
     try:
-        run([*inputs, "-c:v", "copy", *picture_clock, *output], timeout=600)
+        command = [*inputs]
+        if audio_filter:
+            command += ["-filter_complex_threads", "1", "-filter_complex", ";".join(audio_filter)]
+        run([*command, "-c:v", "copy", *picture_clock, *output], timeout=600)
     except RuntimeError as error:
         if "non-monoton" not in str(error).lower():
             raise
@@ -1524,6 +1546,10 @@ def process(video: dict[str, Any], supabase) -> None:
         save_fields(supabase, video, guard_snapshot=True, scenes=with_subscription)
     scenes, ratio, details = video_details(video)
     custom_creation = details.get("custom_creation") is True
+    template = details.get("template") if isinstance(details.get("template"), dict) else {}
+    footage_fill_mode = str(details.get("footage_fill_mode") or template.get("footage_fill_mode") or "auto_fill_shortage")
+    if footage_fill_mode not in ("custom_only", "auto_fill_shortage", "augment_scenes"):
+        footage_fill_mode = "auto_fill_shortage"
     fingerprint = checkpoint_fingerprint(scenes, ratio, details)
     saved_checkpoint = stored_metadata(video).get("render_checkpoint")
     if saved_checkpoint is not None or recovery_exists(video_id):
@@ -1709,7 +1735,11 @@ def process(video: dict[str, Any], supabase) -> None:
                 source_override = scene.get("source_override")
                 asset_key = (scene.get("custom_image") if source_override == "custom_image" else
                              scene.get("custom_clip") if source_override == "custom_clip" else None)
-                allow_pixabay = scene.get("pixabay_fallback") is True or source_override == "pixabay_fallback"
+                use_augmented_cutaway = custom_creation and footage_fill_mode == "augment_scenes" and shot > 0
+                allow_pixabay = (scene.get("pixabay_fallback") is True or source_override == "pixabay_fallback" or
+                                 (custom_creation and footage_fill_mode != "custom_only"))
+                if custom_creation and footage_fill_mode == "custom_only" and not asset_key and source_override != "avatar_full" and not scene.get("avatar_full"):
+                    raise ValueError(f"Scene {logical} needs an uploaded custom clip or image because Pixabay filling is disabled.")
                 if custom_creation and source_override in ("custom_image", "custom_clip") and not asset_key and not allow_pixabay:
                     raise ValueError(f"Scene {logical} needs a selected R2 image or clip, or you must enable Pixabay fallback.")
                 if custom_creation and (source_override == "avatar_full" or scene.get("avatar_full") or details.get("avatar_mode") == "full-scene"):
@@ -1720,7 +1750,7 @@ def process(video: dict[str, Any], supabase) -> None:
                     lengths.append(frames)
                     scene_windows.append((frames / 30, bool(avatar_path)))
                     continue
-                if custom_creation and asset_key:
+                if custom_creation and asset_key and not use_augmented_cutaway:
                     try:
                         source = r2_download_asset(str(asset_key), directory)
                         used_r2_keys.add(str(asset_key))
@@ -1764,7 +1794,7 @@ def process(video: dict[str, Any], supabase) -> None:
                         "visual_windows": scene_windows}
             pipeline.submit(render_scene, metadata, scene, raw, audio, srt, directory, duration=seconds,
                             normalized_audio=keep_audio, size=size, bitrate=bitrate, tempo=tempo, shot_frames=lengths,
-                            music=music_path if custom_creation else None,
+                            music=None,
                             avatar=avatar_path if custom_creation and details.get("avatar_mode") == "pip" else None,
                             custom_creation=custom_creation,
                             clip_audio_mode=scene.get("clip_audio_mode", details.get("clip_audio_mode", "replace_tts")),
@@ -1785,7 +1815,8 @@ def process(video: dict[str, Any], supabase) -> None:
         entries = ([entry for entry in original_timeline if entry["scene_number"] < target_scene] +
                    replacement_timeline + [entry for entry in original_timeline if entry["scene_number"] > target_scene])
     else:
-        final = stitch(rendered, directory)
+        final = stitch(rendered, directory, music=music_path if custom_creation else None,
+                       music_volume=float(template.get("music_volume", 0.18)), music_ducking=float(template.get("music_ducking", 12)))
         entries = replacement_timeline
     cursor = 0
     timeline = []

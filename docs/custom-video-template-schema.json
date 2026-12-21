@@ -6,6 +6,8 @@
   "avatar_placement": "pip",
   "clip_audio_mode": "hybrid",
   "music_volume": 0.18,
+  "music_ducking": 12,
+  "footage_fill_mode": "auto_fill_shortage",
   "watermark_enabled": true,
   "scene_layouts": [
     {"scene_number": 1, "key": "hook", "start": 0, "end": 3, "display_type": "zoom_punch", "motion": "slow_zoom_in", "transition_in": "cut", "caption_position": "center", "overlay_text_style": "bold hook headline"},

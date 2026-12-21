@@ -462,7 +462,7 @@ export function briefingDraftResearch(briefing: BriefingEvidence, duration: numb
   return { evidence: packet.evidence, chapters };
 }
 
-export async function researchedDraft(brief: string, duration: number, format: Draft["format"], recent: string[], briefing?: BriefingEvidence) {
+export async function researchedDraft(brief: string, duration: number, format: Draft["format"], recent: string[], briefing?: BriefingEvidence, skipSourceVerification = false) {
   // A selected daily story must never discover sources or plan new research.
   // Custom prompts retain their existing on-demand research path.
   const prepared = briefing ? briefingDraftResearch(briefing, duration) : undefined;
@@ -727,6 +727,10 @@ export async function researchedDraft(brief: string, duration: number, format: D
         scenes: draft.scenes.length, spokenWords: draft.scenes.reduce((total, scene) => total + words(scene.narration), 0), briefing: !!briefing });
       trace(checkedClaims ? "Claim review requires another pass." : "Draft check: " + problem);
     }
+  }
+  if (skipSourceVerification && auditedDraft) {
+    trace("Custom Video source verification bypass enabled by the creator.");
+    return addViewerPrompt({ ...auditedDraft, community_post: auditedDraft.community_post || communityQuestion(auditedDraft.title) }, viewerPrompt);
   }
   if (lastStage === "audit_service") throw new Error("Studio could not finish the source check. No video was queued. Try again shortly.");
   if (lastStage === "format") throw new Error(structureIssue === "length"

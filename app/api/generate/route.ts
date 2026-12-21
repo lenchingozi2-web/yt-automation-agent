@@ -45,10 +45,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, video: normalizeVideo(saved),
         message: "Video preparation queued from completed daily research.", note: dispatch.note }, { status: 202 });
     }
-    const draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story),
+    const customCreation = body.custom_creation === true && !podcastMode;
+    const draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story, customCreation && body.skip_source_verification === true),
       custom_creation: body.custom_creation === true || body.podcast_mode === true,
       podcast_mode: podcastMode,
-      podcast_cutaway_mode: body.podcast_cutaway_mode === "sparse_cutaways" ? "sparse_cutaways" : "hosts_only" };
+      podcast_cutaway_mode: body.podcast_cutaway_mode === "sparse_cutaways" ? "sparse_cutaways" : "hosts_only",
+      template: customCreation && body.template && typeof body.template === "object" ? body.template : undefined,
+      clip_audio_mode: customCreation && ["keep_native", "replace_tts", "hybrid"].includes(String(body.clip_audio_mode)) ? body.clip_audio_mode : undefined,
+      footage_fill_mode: customCreation && ["custom_only", "auto_fill_shortage", "augment_scenes"].includes(String(body.footage_fill_mode)) ? body.footage_fill_mode : undefined };
     if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft });
     try {
       const saved = await safeInsertVideo(client, draft, userId, requestId);

@@ -72,6 +72,8 @@ function scriptPayload(draft: Draft) {
     podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", podcast_host_a_asset_key: draft.podcast_host_a_asset_key || null,
     podcast_host_b_asset_key: draft.podcast_host_b_asset_key || null, youtube_library: draft.youtube_library === true,
     template_id: draft.template_id || null, template: draft.template || null, clip_audio_mode: draft.clip_audio_mode || "hybrid",
+    footage_fill_mode: draft.footage_fill_mode || draft.template?.footage_fill_mode || "auto_fill_shortage",
+    music_volume: draft.template?.music_volume ?? 0.18, music_ducking: draft.template?.music_ducking ?? 12,
     video_url: "", youtube_url: "", error_message: "" } };
 }
 export async function checkPreviewCapacity(client: SupabaseClient) {
@@ -112,7 +114,9 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
     podcast_host_b_asset_key: draft.podcast_host_b_asset_key || null, youtube_library: draft.youtube_library === true,
     avatar_mode: draft.avatar_mode || "off", avatar_asset_key: draft.avatar_asset_key || null,
     audio_track_key: draft.audio_track_key || null, podcast_source_key: draft.podcast_source_key || null,
-    template_id: draft.template_id || null, template: draft.template || null, clip_audio_mode: draft.clip_audio_mode || "hybrid", ...(revision ? { revision } : {}) };
+    template_id: draft.template_id || null, template: draft.template || null, clip_audio_mode: draft.clip_audio_mode || "hybrid",
+    footage_fill_mode: draft.footage_fill_mode || draft.template?.footage_fill_mode || "auto_fill_shortage",
+    music_volume: draft.template?.music_volume ?? 0.18, music_ducking: draft.template?.music_ducking ?? 12, ...(revision ? { revision } : {}) };
   // Actual production table uses scenes JSON and may have no metadata/script columns.
   // Keep custom thumbnail, duration and YouTube metadata alongside the first scene.
   const enrichedScenes = draft.scenes.map((scene, index) => index === 0
