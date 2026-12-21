@@ -86,7 +86,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         <button type="button" aria-pressed={workflowMode === "custom"} onClick={() => chooseWorkflow("custom")}>Custom Video</button>
         <button type="button" aria-pressed={workflowMode === "podcast"} onClick={() => chooseWorkflow("podcast")}>Podcast Studio</button>
       </div>
-      <p className="workflow-help">{workflowMode === "auto" ? "Brief or script with Pixabay media, narration, and Kokoro where available." : workflowMode === "custom" ? "Use your R2 clips, images, avatar placement, and audio-library tracks." : "Upload a podcast track for two seated hosts with Hosts Only or Sparse Cutaways."}</p>
+      <p className="workflow-help">{workflowMode === "auto" ? "Brief or script with Pixabay media, narration, and Kokoro where available." : workflowMode === "custom" ? "Use your R2 clips, images, avatar placement, and audio-library tracks." : "Upload a podcast track for two inward-facing seated hosts, with speech-following dialogue motion. Hosts Only or Sparse Cutaways."}</p>
     </fieldset>
     <form onSubmit={submit}>
       <label>{mode === "generate" ? (podcastMode ? "Podcast title or topic" : "Video brief") : "Your full video content — paste everything once"}
