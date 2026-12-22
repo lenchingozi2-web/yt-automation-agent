@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
-import { HardDrive, LoaderCircle, Newspaper, Plus } from "lucide-react";
+import { LoaderCircle, Moon, Newspaper, Plus, Sun } from "lucide-react";
 import { getSupabaseClient } from "@/src/lib/supabase";
 import { DEFAULT_FEMALE_CO_HOST_AVATAR_KEY, DEFAULT_USER_HOST_AVATAR_KEY, normalizeDraft, normalizeVideo, toSafeMessage, type Draft, type StudioVideo } from "@/src/lib/studio";
 import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
@@ -18,7 +18,7 @@ type Quota = { used: number; limit: number };
 type QueueData = { videos: StudioVideo[]; quota: Quota; version?: string | null };
 type QueueResponse = QueueData | { unchanged: true; version: string };
 type InstallEvent = Event & { prompt: () => Promise<unknown> };
-type MobileSection = "create" | "assets" | "queue";
+type MobileSection = "overview" | "create" | "assets" | "queue";
 
 function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit) => Promise<T>) {
   const [data, setData] = useState<QueueData | null>(null);
@@ -118,7 +118,8 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   const [topic, setTopic] = useState("");
   const [editorFeedback, setEditorFeedback] = useState<Feedback | null>(null);
   const [workflowMode, setWorkflowMode] = useState<"auto" | "custom" | "podcast">("auto");
-  const [mobileSection, setMobileSection] = useState<MobileSection>("create");
+  const [mobileSection, setMobileSection] = useState<MobileSection>("overview");
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [r2Assets, setR2Assets] = useState<{ file_key: string; folder: string; display_name: string }[]>([]);
   const rememberAssets = useCallback((assets: { file_key: string; folder: string; display_name: string }[]) => setR2Assets(assets), []);
   const actionLock = useRef(false);
@@ -136,6 +137,24 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   }, []);
   const { data, storage, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo } = useWorkspace(user, request);
   const modeLabel = workflowMode === "auto" ? "Auto Video" : workflowMode === "custom" ? "Custom Video" : "Podcast Studio";
+  const sectionCopy: Record<MobileSection, { title: string; description: string }> = {
+    overview: { title: "Overview", description: "Your production status and studio resources." },
+    create: { title: "Create video", description: "Prepare a new video for review and rendering." },
+    queue: { title: "Production queue", description: "Review renders, manage drafts, and approve uploads." },
+    assets: { title: "Asset library", description: "Manage the media used in your productions." },
+  };
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem("lenxiq-studio-theme");
+    // Restore the user's persisted appearance preference after hydration.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (saved === "light" || saved === "dark") setTheme(saved);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem("lenxiq-studio-theme", theme);
+  }, [theme]);
 
 
   function edit(next: Draft) {
@@ -300,13 +319,14 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       <header className="studio-header">
         <div className="header-inner">
           <Brand />
-          <div className="studio-header-context">{mobileSection === "create" && <span className="active-mode-pill">{modeLabel}</span>}<span className="header-storage-pill"><HardDrive size={14} /> 9.0 GB guardrail</span></div>
-          <nav aria-label="Workspace">
-            <a href="#compose">Create</a>
-            <a href="#queue">Production queue</a>
-            <Link href="/briefing">Daily Briefing</Link>
+          <nav className="workspace-nav" aria-label="Workspace navigation">
+            <label className="workspace-menu"><span>Workspace</span><select aria-label="Choose workspace" value={mobileSection} onChange={(event) => setMobileSection(event.target.value as MobileSection)}>
+              <option value="overview">Overview</option><option value="create">Create video</option><option value="queue">Production queue</option><option value="assets">Asset library</option>
+            </select></label>
+            <Link href="/briefing" className="briefing-link"><Newspaper size={16} /> Daily Briefing</Link>
           </nav>
           <div className="account">
+            <button className="button button-quiet theme-toggle" type="button" onClick={() => setTheme(value => value === "dark" ? "light" : "dark")} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`} title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}<span>{theme === "dark" ? "Light" : "Dark"}</span></button>
             {install && <button className="button button-quiet install-button" onClick={install}>Install app</button>}
             <button className="button button-quiet" title={user.email} onClick={() => void action("sign-out", signOut)} disabled={busy === "sign-out"}>Sign out</button>
           </div>
@@ -314,36 +334,31 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       </header>
       <main className="workspace" id="workspace">
         <section className="workspace-heading">
-          <div><h1>Production Studio</h1><p>Create videos, watch the finished MP4, and approve each YouTube upload.</p></div>
-          <a className="button button-primary" href="#compose"><Plus size={17} /> New production</a>
+          <div><h1>{sectionCopy[mobileSection].title}</h1><p>{mobileSection === "create" ? `${sectionCopy.create.description} Current mode: ${modeLabel}.` : sectionCopy[mobileSection].description}</p></div>
+          {mobileSection !== "create" && <button type="button" className="button button-primary" onClick={() => setMobileSection("create")}><Plus size={17} /> New production</button>}
         </section>
-        <Link className="button button-secondary self-start min-[651px]:hidden" href="/briefing"><Newspaper size={16} /> Daily Briefing</Link>
-
-        <StudioOverview quota={data?.quota} storage={storage} storageLoading={storageLoading} error={!!error} busy={busy}
-          refreshStorage={() => void refreshStorage()} cleanup={() => void action("cleanup", async () => {
-            const result = await request<{ message: string }>("/api/storage", { method: "POST" });
-            setFeedback({ kind: "success", message: result.message });
-          })} />
-        <div className={"mobile-section mobile-section-assets" + (mobileSection === "assets" ? " mobile-section-active" : "")}>
-          <R2AssetManager request={request} onAssets={rememberAssets} onCreatePodcast={createPodcastFromAsset} />
-        </div>
-        <div className={"mobile-section mobile-section-create" + (mobileSection === "create" ? " mobile-section-active" : "")}>
-          <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
-        </div>
         <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
-        <div className={"mobile-section mobile-section-queue" + (mobileSection === "queue" ? " mobile-section-active" : "")}>
+        <section className="workspace-view" hidden={mobileSection !== "overview"}>
+          <StudioOverview quota={data?.quota} storage={storage} storageLoading={storageLoading} error={!!error} busy={busy}
+            refreshStorage={() => void refreshStorage()} cleanup={() => void action("cleanup", async () => {
+              const result = await request<{ message: string }>("/api/storage", { method: "POST" });
+              setFeedback({ kind: "success", message: result.message });
+            })} />
+        </section>
+        <section className="workspace-view" hidden={mobileSection !== "assets"}>
+          <R2AssetManager request={request} onAssets={rememberAssets} onCreatePodcast={createPodcastFromAsset} />
+        </section>
+        <section className="workspace-view" hidden={mobileSection !== "create"}>
+          <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
+        </section>
+        <section className="workspace-view" hidden={mobileSection !== "queue"}>
           <ProductionQueue
             videos={data?.videos ?? []} loading={!data && !error}
             error={error} refreshing={refreshing} refresh={() => void refresh(true)}
-            busy={busy} retry={retry} cancelRender={cancelRender} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} changePromotion={changePromotion} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); edit(next); }} reuse={(video) => { setTopic(""); edit(normalizeDraft(video)); }}
+            busy={busy} retry={retry} cancelRender={cancelRender} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} changePromotion={changePromotion} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); setMobileSection("create"); edit(next); }} reuse={(video) => { setTopic(""); setMobileSection("create"); edit(normalizeDraft(video)); }}
           />
-        </div>
+        </section>
       </main>
-      <nav className="mobile-bottom-nav" aria-label="Studio sections">
-        {(["create", "assets", "queue"] as const).map((section) => <button key={section} type="button" className={mobileSection === section ? "active" : ""} aria-current={mobileSection === section ? "page" : undefined} onClick={() => setMobileSection(section)}>
-          {section[0].toUpperCase() + section.slice(1)}{section === "queue" && data?.videos.filter((video) => video.status === "pending" || video.status === "rendering").length ? <span>{data.videos.filter((video) => video.status === "pending" || video.status === "rendering").length}</span> : null}
-        </button>)}
-      </nav>
       <footer className="studio-footer"><span>LenxiQ Studio</span><PolicyLinks /></footer>
       {draft && <SceneEditor draft={draft} assets={r2Assets} change={setDraft} busy={busy} close={() => setDraft(null)}
         save={() => void saveDraft()} regenerate={() => void regenerate()} feedback={editorFeedback} />}

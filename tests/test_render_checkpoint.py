@@ -21,6 +21,19 @@ def fixture():
     return row, cp
 
 class CheckpointTest(unittest.TestCase):
+    def test_background_audio_settings_invalidate_a_saved_render(self):
+        scenes, ratio, details = worker.video_details({
+            "title": "Music test", "scenes": [{"narration": "A complete scene.", "_studio": {
+                "custom_creation": True, "audio_track_key": "audio-library/theme.mp3",
+                "clip_audio_mode": "hybrid", "music_volume": 0.18, "music_ducking": 12,
+            }}],
+        })
+        original = worker.checkpoint_fingerprint(scenes, ratio, details)
+        for key, value in (("music_volume", 0.35), ("music_ducking", 6), ("clip_audio_mode", "replace_tts")):
+            changed = worker.checkpoint_fingerprint(scenes, ratio, {**details, key: value})
+            with self.subTest(setting=key):
+                self.assertNotEqual(original, changed)
+
     def test_unverified_briefing_cannot_enter_render_stage(self):
         row = {"id":"fixture", "title":"Unverified", "status":"rendering",
                "scenes":[{"narration":"Unverified claim.", "_studio":{"briefing_production":True,"script_verified":False}}]}

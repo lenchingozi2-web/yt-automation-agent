@@ -111,13 +111,13 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       {mode === "paste" && <p className="text-sm text-[var(--muted)]">One paste imports the title, narration, scenes, visual cues, description, tags, thumbnail text and duration. Up to 30 minutes of narration stays in ONE video with all scenes preserved. Your work is never published automatically.</p>}
       {mode === "paste" && pasteError && <p className="queue-warning" role="alert">{pasteError}</p>}
       <div className="composer-settings">
-        <fieldset>
+        {(workflowMode !== "custom" || mode === "paste") && <fieldset>
           <legend>Format</legend>
           <div className="format-switch">
             <button type="button" aria-pressed={format === "16:9"} onClick={() => { setFormat("16:9"); setFormatChosen(true); }}><Monitor size={17} /> Landscape <small>16:9</small></button>
             <button type="button" aria-pressed={format === "9:16"} onClick={() => { setFormat("9:16"); setFormatChosen(true); }}><Smartphone size={17} /> Portrait <small>9:16</small></button>
           </div>
-        </fieldset>
+        </fieldset>}
         {!podcastMode && <fieldset className="duration-picker"><legend>Approximate duration <small>up to 30 min</small></legend><div className="duration-chips" role="group" aria-label="Approximate duration">
           {DURATIONS.map(([value, label]) => <button type="button" key={value} aria-pressed={duration === value} onClick={() => { setDurationChosen(true); setDuration(value); }}>{label}</button>)}
         </div></fieldset>}

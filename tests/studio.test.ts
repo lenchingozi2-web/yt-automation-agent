@@ -4,6 +4,7 @@ import './studio-depth-draft.test.ts';
 import assert from 'node:assert/strict';
 import { promotionAvailable, promotionPending, canRetryYouTubeThumbnail, durationFromBrief, normalizeVideo, normalizeDraft, youtubePublishAction, youtubeStudioUrl } from '../src/lib/studio.ts';
 import { VIDEO_DURATION_OPTIONS, validVideoDuration, STUDIO_STORAGE_BUDGET_BYTES } from '../src/lib/studio-limits.ts';
+import { DEFAULT_TEMPLATE, validateTemplate } from '../src/lib/custom-video-templates.ts';
 import { alignedThumbnail, selectPackaging } from '../src/lib/studio-packaging.ts';
 import { freshBriefing, lagosDay, scheduledResearch } from '../src/lib/studio-schedule.ts';
 
@@ -35,6 +36,12 @@ test('custom creation settings survive normalization while unsafe R2 keys are dr
   assert.equal(draft.scenes[0].source_override, 'custom_image');
   assert.equal(draft.scenes[0].pixabay_fallback, true);
   assert.equal(draft.scenes[1].custom_image, undefined);
+});
+
+test('custom template preserves a deliberate zero background-music volume', () => {
+  const template = validateTemplate({ ...DEFAULT_TEMPLATE, music_volume: 0 });
+  assert.equal(template.music_volume, 0);
+  assert.equal(validateTemplate({ ...DEFAULT_TEMPLATE }).music_volume, 0.18);
 });
 
 test('packaging rewards complete topic-aligned thumbnail messages and rejects recent angles', () => {

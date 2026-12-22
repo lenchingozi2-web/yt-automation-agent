@@ -46,5 +46,9 @@ export function validateTemplate(value: unknown): CustomVideoTemplate {
     if (!Number.isFinite(Number(row.start)) || !Number.isFinite(Number(row.end)) || Number(row.end) <= Number(row.start)) throw new Error(`Scene layout ${index + 1} timing is invalid.`);
     return { scene_number: index + 1, key: typeof row.key === "string" ? row.key.slice(0, 32) : `scene-${index + 1}`, start: Number(row.start), end: Number(row.end), display_type: row.display_type as DisplayType, motion: row.motion as Motion, transition_in: row.transition_in as TransitionIn, caption_position: (row.caption_position === "bottom" ? "bottom" : "center") as "center" | "bottom", overlay_text_style: typeof row.overlay_text_style === "string" ? row.overlay_text_style.slice(0, 120) : "minimal" };
   });
-  return { name, aspect_ratio, fit_mode: input.fit_mode === "fit" ? "fit" : "fill", avatar_placement: input.avatar_placement === "off" || input.avatar_placement === "full-scene" ? input.avatar_placement : "pip", clip_audio_mode, music_volume: Math.min(1, Math.max(0, Number(input.music_volume) || 0.18)), music_ducking: Math.min(24, Math.max(1, Number(input.music_ducking) || 12)), footage_fill_mode, watermark_enabled: input.watermark_enabled !== false, scene_layouts };
+  const rawMusicVolume = Number(input.music_volume);
+  const music_volume = Number.isFinite(rawMusicVolume) ? Math.min(1, Math.max(0, rawMusicVolume)) : 0.18;
+  const rawMusicDucking = Number(input.music_ducking);
+  const music_ducking = Number.isFinite(rawMusicDucking) && rawMusicDucking !== 0 ? Math.min(24, Math.max(1, rawMusicDucking)) : 12;
+  return { name, aspect_ratio, fit_mode: input.fit_mode === "fit" ? "fit" : "fill", avatar_placement: input.avatar_placement === "off" || input.avatar_placement === "full-scene" ? input.avatar_placement : "pip", clip_audio_mode, music_volume, music_ducking, footage_fill_mode, watermark_enabled: input.watermark_enabled !== false, scene_layouts };
 }

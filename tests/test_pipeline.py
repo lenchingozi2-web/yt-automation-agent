@@ -558,6 +558,23 @@ class MediaRegression(unittest.TestCase):
             self.assertGreater(colors[1][2],colors[1][0]+100)
             self.assertIn(b'moov',final.read_bytes()[:10000])
 
+    def test_selected_background_track_is_mixed_into_the_final_custom_video(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            footage, voice, music, captions = (directory / name for name in
+                                               ("footage.mp4", "voice.wav", "music.wav", "voice.srt"))
+            ffmpeg("-f", "lavfi", "-i", "color=blue:s=320x180:r=30", "-t", "2",
+                   "-c:v", "libx264", footage)
+            ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "2", voice)
+            ffmpeg("-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000", "-t", "0.4", music)
+            write_srt([(0, 2, "Narration remains clear while music plays.")], captions)
+            scene = render_scene({"scene_number": 1, "format": "16:9"}, footage, voice,
+                                 captions, directory, duration=2)
+            final = stitch([scene], directory, music=music)
+            self.assertGreater(energy(final, 440), energy(final, 880) * 1.5)
+            self.assertGreater(energy(final, 880), 0)
+            validate_audio(final, expected=2)
+
     def test_neural_retry_rejects_partial_audio_and_preserves_timing(self):
         with TemporaryDirectory() as tmp:
             directory=Path(tmp)
