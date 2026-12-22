@@ -481,6 +481,20 @@ class MediaRegression(unittest.TestCase):
                 with wave.open(str(output), "rb") as pcm:
                     self.assertEqual(pcm.getnframes(), frames * 1600)
 
+    def test_decoded_scene_mix_is_trimmed_to_the_picture_frame_clock(self):
+        from worker import _extract_exact_scene_audio
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            mixed = directory / "mixed.mp4"
+            pcm = directory / "aligned.wav"
+            ffmpeg("-f", "lavfi", "-i", "color=blue:s=320x180:r=30",
+                   "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                   "-t", "1.2", "-c:v", "libx264", "-c:a", "aac", mixed)
+            _extract_exact_scene_audio(mixed, pcm, 48_000)
+            with wave.open(str(pcm), "rb") as audio:
+                self.assertEqual((audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getnframes()),
+                                 (2, 2, 48_000, 48_000))
+
     def test_narration_beats_stock_audio_and_survives_all_cuts(self):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)

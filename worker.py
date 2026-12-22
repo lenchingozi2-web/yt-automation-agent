@@ -553,6 +553,18 @@ def prepare_scene_audio(audio, path, duration, *, normalize=True, tempo=1):
     validate_audio(path, expected=duration)
 
 
+def _extract_exact_scene_audio(video: Path, output: Path, samples: int) -> Path:
+    """Keep the decoded scene mix on the exact sample clock used by its 30-fps picture."""
+    run(["ffmpeg", "-y", "-v", "error", "-xerror", "-i", str(video), "-map", "0:a:0",
+         "-af", f"aresample=48000,aformat=channel_layouts=stereo,apad=whole_len={samples},"
+               f"atrim=end_sample={samples},asetpts=N/SR/TB",
+         "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(output)], timeout=120)
+    with wave.open(str(output), "rb") as pcm:
+        if (pcm.getnchannels(), pcm.getsampwidth(), pcm.getframerate(), pcm.getnframes()) != (2, 2, 48000, samples):
+            raise ValueError("Rendered scene audio could not be aligned to its picture frame count.")
+    return output
+
+
 def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt: Path, directory: Path,
                  *, duration: float | None = None, normalized_audio=False, size=None, bitrate=None, tempo=1, shot_frames=None,
                  music: Path | None = None, avatar: Path | None = None, custom_creation=False,
@@ -564,12 +576,13 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     # The prepared PCM and encoded output are both validated below.
     if duration is None:
         duration = math.ceil(validate_audio(audio) * 30) / 30
+    frames = max(1, round(duration * 30))
+    duration = frames / 30
     pcm = output.with_suffix(".wav")
     prepare_scene_audio(audio, pcm, duration, normalize=not normalized_audio, tempo=tempo)
     sources = raw if isinstance(raw, list) else [raw]
     command = ["ffmpeg", "-y", "-v", "error"]
     filters = []
-    frames = round(duration * 30)
     elapsed_frames = 0
     phonemes = read_phonemes(audio, tempo) if any(source.name.startswith("presenter_") for source in sources) else []
     for i, source in enumerate(sources):
@@ -652,7 +665,7 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     run(command, timeout=max(300, int(duration * 20)))
     validate_audio(output, expected=duration)
     mixed_pcm = output.with_suffix(".mixed.wav")
-    run(["ffmpeg", "-y", "-v", "error", "-i", str(output), "-map", "0:a:0", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mixed_pcm)], timeout=120)
+    _extract_exact_scene_audio(output, mixed_pcm, frames * 1600)
     mixed_pcm.replace(pcm)
     return output
 
