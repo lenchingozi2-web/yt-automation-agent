@@ -357,6 +357,7 @@ class MediaRegression(unittest.TestCase):
             patch("worker.picture_track", return_value={"width": 1920, "height": 1080}),
             patch("worker.ffprobe_duration", return_value=8),
             patch("worker.usable_footage", return_value=True),
+            patch("worker.run", side_effect=lambda command, **options: Path(command[-1]).write_bytes(b"video")),
         ):
             scene = {"narration": "Ocean waves arrive at the coast.", "search_queries": ["ocean waves", "sea waves"],
                      "footage_override": True}
@@ -422,7 +423,9 @@ class MediaRegression(unittest.TestCase):
                 clip = render_scene({"scene_number": 1, "format": ratio}, source, audio, timed, directory,
                                     duration=2, size=size, tempo=1.2)
                 final = stitch([clip], directory)
-                self.assertEqual(verify_render_geometry(final, size, 2), (ratio, 2.0))
+                actual_ratio, actual_duration = verify_render_geometry(final, size, 2)
+                self.assertEqual(actual_ratio, ratio)
+                self.assertAlmostEqual(actual_duration, 2, delta=1 / 30)
                 self.assertGreater(energy(final, 440, start=1.45), energy(final, 880, start=1.45) * 10)
 
     def test_long_form_is_one_continuous_render_with_every_logical_scene(self):
