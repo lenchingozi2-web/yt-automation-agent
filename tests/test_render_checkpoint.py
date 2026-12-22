@@ -123,6 +123,8 @@ class CheckpointTest(unittest.TestCase):
 
     def test_failed_preview_keeps_checkpoint_then_success_clears_it(self):
         row,cp=fixture()
+        client=Mock()
+        client.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value.data=[]
         with tempfile.TemporaryDirectory() as tmp:
             final=Path(tmp)/"master.mp4"
             thumb=Path(tmp)/"thumbnail.jpg"
@@ -131,10 +133,10 @@ class CheckpointTest(unittest.TestCase):
                  patch("worker.upload_thumbnail",return_value="thumbnail"), \
                  patch("worker.upload_mp4",side_effect=[RuntimeError("failed save"),("preview",cp["master"],360)]) as upload:
                 with self.assertRaisesRegex(RuntimeError,"failed save"):
-                    worker.finish_checkpoint(Mock(),row,final,cp,thumb)
+                    worker.finish_checkpoint(client,row,final,cp,thumb)
                 self.assertFalse(any(call.kwargs.get("status")=="completed" for call in save.call_args_list))
                 self.assertEqual(row["scenes"][0]["_studio"]["render_checkpoint"],cp)
-                worker.finish_checkpoint(Mock(),row,final,cp,thumb)
+                worker.finish_checkpoint(client,row,final,cp,thumb)
                 completed=save.call_args.kwargs
                 self.assertEqual(completed["status"],"completed")
                 self.assertIsNone(completed["render_checkpoint"])
