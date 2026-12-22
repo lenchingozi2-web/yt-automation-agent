@@ -643,6 +643,24 @@ class MediaRegression(unittest.TestCase):
             validate_audio(final, expected=sum(frames) / 30)
             self.assertGreater(energy(final, 440, start=2), energy(final, 660, start=2) * 10)
 
+    def test_stitch_repairs_video_duration_mismatch_after_stream_copy(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            clip = directory / 'clip.mp4'
+            # Simulate a scene MP4 that carries extra timestamped frames beyond
+            # its PCM narration; stream copy would otherwise preserve the excess.
+            ffmpeg('-f', 'lavfi', '-i', 'color=blue:s=320x180:r=30', '-frames:v', 45,
+                   '-an', '-c:v', 'libx264', '-bf', '0', '-video_track_timescale', '90000', clip)
+            ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000',
+                   '-t', '1', '-ac', '2', clip.with_suffix('.wav'))
+            final = stitch([clip], directory)
+            import worker
+            media = worker.probe(final)
+            video = next(track for track in media['streams'] if track.get('codec_type') == 'video')
+            self.assertEqual(int(video['nb_frames']), 30)
+            self.assertAlmostEqual(float(video['duration']), 1, delta=1 / 30)
+            validate_audio(final, expected=1)
+
     def test_captions_break_at_clauses_and_pauses(self):
         marks = [(0,.3,'Here'),(.3,.5,'it'),(.5,.9,'is,'),(1,1.25,'one'),(1.26,1.6,'example.'),(2.1,2.4,'Done.')]
         self.assertEqual([cue[2] for cue in phrase_cues(marks, 2.5)], ['Here it is,', 'one example.', 'Done.'])

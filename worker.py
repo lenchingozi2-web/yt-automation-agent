@@ -677,6 +677,40 @@ def keyframe_options(durations):
     return ["-force_key_frames", ",".join(f"{offset:.6f}" for offset in offsets[:-1])] if durations else []
 
 
+def _rebuild_stitched_picture(rendered: list[Path], lengths: list[float], narration: Path,
+                              output: list[str], *, music: Path | None = None,
+                              music_volume: float = 0.18, music_ducking: float = 12) -> None:
+    """Re-encode scene pictures on one exact 30-fps clock while retaining the final audio mix."""
+    independent = ["ffmpeg", "-y", "-v", "error", "-xerror"]
+    filters = []
+    for index, (clip, length) in enumerate(zip(rendered, lengths)):
+        independent += ["-threads", "1", "-i", str(clip)]
+        filters.append(f"[{index}:v:0]fps=30,tpad=stop_mode=clone:stop_duration=0.2,"
+                       f"trim=end_frame={round(length * 30)},setpts=N/(30*TB),"
+                       f"setsar=1,format=yuv420p[v{index}]")
+    labels = "".join(f"[v{index}]" for index in range(len(rendered)))
+    filters.append(labels + f"concat=n={len(rendered)}:v=1:a=0,setpts=N/(30*TB)[picture]")
+    narration_index = len(rendered)
+    audio_map = f"{narration_index}:a:0"
+    if music:
+        music_volume = min(1, max(0, float(music_volume)))
+        music_ducking = min(24, max(1, float(music_ducking)))
+        independent += ["-i", str(narration), "-stream_loop", "-1", "-i", str(music)]
+        filters.extend([
+            f"[{narration_index + 1}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume={music_volume:.3f}[musicbus]",
+            f"[musicbus][{narration_index}:a:0]sidechaincompress=threshold=0.025:ratio={music_ducking:.1f}:attack=20:release=700[duckedmusic]",
+            f"[{narration_index}:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[finalbus]",
+        ])
+        audio_map = "[finalbus]"
+    else:
+        independent += ["-i", str(narration)]
+    frame_count = sum(round(length * 30) for length in lengths)
+    run([*independent, "-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
+         "-map", "[picture]", "-map", audio_map, "-r", "30", "-fps_mode", "cfr",
+         "-frames:v", str(frame_count), *video_encoder(), *keyframe_options(lengths), *output],
+        timeout=max(600, round(sum(lengths) * 5)))
+
+
 def stitch(rendered: list[Path], directory: Path, *, music: Path | None = None,
            music_volume: float = 0.18, music_ducking: float = 12) -> Path:
     if not rendered:
@@ -723,23 +757,28 @@ def stitch(rendered: list[Path], directory: Path, *, music: Path | None = None,
         # Mixed encoder timestamps can cross a cut. Rebuild the picture timestamps
         # from frame order while retaining the separate, sample-accurate narration.
         print("[stitch] rebuilding video timestamps from independent scene streams", flush=True)
-        independent = ["ffmpeg", "-y", "-v", "error", "-xerror"]
-        filters = []
-        for index, (clip, length) in enumerate(zip(rendered, lengths)):
-            independent += ["-threads", "1", "-i", str(clip)]
-            filters.append(f"[{index}:v:0]fps=30,tpad=stop_mode=clone:stop_duration=0.2,"
-                           f"trim=end_frame={round(length * 30)},setpts=N/(30*TB),"
-                           f"setsar=1,format=yuv420p[v{index}]")
-        labels = "".join(f"[v{index}]" for index in range(len(rendered)))
-        filters.append(labels + f"concat=n={len(rendered)}:v=1:a=0,setpts=N/(30*TB)[picture]")
-        run([*independent, "-i", str(narration), "-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
-             "-map", "[picture]", "-map", f"{len(rendered)}:a:0", "-r", "30", "-fps_mode", "cfr",
-             *video_encoder(), *keyframe_options(lengths), *output], timeout=max(600, round(sum(lengths) * 5)))
+        _rebuild_stitched_picture(rendered, lengths, narration, output, music=music,
+                                  music_volume=music_volume, music_ducking=music_ducking)
     validate_audio(final, expected=sum(lengths))
     media = probe(final)
     video = next((track for track in media.get("streams", []) if track.get("codec_type") == "video"), {})
-    if abs(float(video.get("duration", 0)) - sum(lengths)) > .12:
-        raise ValueError("The final picture and narration durations do not match")
+    picture_duration = float(video.get("duration", 0))
+    expected_duration = sum(lengths)
+    if abs(picture_duration - expected_duration) > .12:
+        # Stream-copy muxing can preserve a scene's container timestamp gap/overlap
+        # even when every scene has the correct frames. Rebuild once on the same
+        # 30-fps clock used to generate the audio PCM so the final streams align.
+        print(f"[stitch] normalizing picture clock ({picture_duration:.3f}s video, "
+              f"{expected_duration:.3f}s narration)", flush=True)
+        _rebuild_stitched_picture(rendered, lengths, narration, output, music=music,
+                                  music_volume=music_volume, music_ducking=music_ducking)
+        validate_audio(final, expected=expected_duration)
+        media = probe(final)
+        video = next((track for track in media.get("streams", []) if track.get("codec_type") == "video"), {})
+        picture_duration = float(video.get("duration", 0))
+        if abs(picture_duration - expected_duration) > .12:
+            raise ValueError(f"Final picture duration ({picture_duration:.3f}s) does not match "
+                             f"narration ({expected_duration:.3f}s) after timestamp repair")
     return final
 
 
