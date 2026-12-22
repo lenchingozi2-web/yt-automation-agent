@@ -328,6 +328,37 @@ class MediaRegression(unittest.TestCase):
             self.assertAlmostEqual(quiet_change / strong_change, 1, delta=.02)
             self.assertEqual(validate_audio(output), 4)
 
+    def test_uploaded_custom_assets_fill_scenes_before_pixabay(self):
+        from worker import assign_uploaded_assets
+        assets = [
+            {"file_key": "custom-clips/demo-a.mp4"},
+            {"file_key": "custom-clips/demo-b.jpg"},
+        ]
+        client = Mock()
+        client.table.return_value.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value.data = assets
+        scenes = [{"scene_number": number} for number in range(1, 4)]
+        self.assertEqual(assign_uploaded_assets(client, scenes, "auto_fill_shortage"), 2)
+        self.assertEqual(scenes[0]["custom_clip"], assets[0]["file_key"])
+        self.assertEqual(scenes[0]["source_override"], "custom_clip")
+        self.assertEqual(scenes[1]["custom_image"], assets[1]["file_key"])
+        self.assertEqual(scenes[1]["source_override"], "custom_image")
+        self.assertNotIn("custom_clip", scenes[2])
+        self.assertNotIn("custom_image", scenes[2])
+
+    def test_custom_only_reuses_uploaded_assets_when_scenes_outnumber_uploads(self):
+        from worker import assign_uploaded_assets
+        assets = [
+            {"file_key": "custom-clips/demo-a.mp4"},
+            {"file_key": "custom-clips/demo-b.jpg"},
+        ]
+        client = Mock()
+        client.table.return_value.select.return_value.eq.return_value.eq.return_value.order.return_value.limit.return_value.execute.return_value.data = assets
+        scenes = [{"scene_number": number} for number in range(1, 6)]
+        self.assertEqual(assign_uploaded_assets(client, scenes, "custom_only"), 5)
+        self.assertEqual([scene.get("custom_clip") or scene.get("custom_image") for scene in scenes],
+                         [assets[0]["file_key"], assets[1]["file_key"], assets[0]["file_key"],
+                          assets[1]["file_key"], assets[0]["file_key"]])
+
     def test_fresh_stock_beats_a_repeated_clip_across_search_terms(self):
         import httpx
         from worker import fetch_pixabay

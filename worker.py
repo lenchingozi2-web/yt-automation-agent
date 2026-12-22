@@ -446,6 +446,73 @@ def video_encoder(custom_creation=False):
             "-bf", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000"]
 
 
+def assign_uploaded_assets(client, scenes: list[dict[str, Any]], footage_fill_mode: str) -> int:
+    """Use active Studio uploads before Pixabay; custom-only reuses uploads across scenes."""
+    try:
+        result = (client.table("r2_assets").select("file_key").eq("folder", "custom-clips")
+                  .eq("status", "active").order("created_at").limit(5000).execute())
+        rows = result.data or []
+    except Exception as error:
+        print(f"[r2] Could not load uploaded scene assets ({type(error).__name__})", flush=True)
+        return 0
+    assets = []
+    for row in rows:
+        key = row.get("file_key") if isinstance(row, dict) else None
+        if (isinstance(key, str) and key.startswith("custom-clips/")
+                and re.fullmatch(r"custom-clips/[A-Za-z0-9._/-]{1,240}", key)
+                and ".." not in key.split("/") and "//" not in key):
+            assets.append(key)
+    if not assets:
+        return 0
+
+    image_exts = {".png", ".jpg", ".jpeg", ".webp"}
+
+    def is_image(key: str) -> bool:
+        return Path(key).suffix.lower() in image_exts
+
+    def choose(pool: list[str], source: str | None) -> str | None:
+        if source == "custom_image":
+            return next((key for key in pool if is_image(key)), None)
+        if source == "custom_clip":
+            return next((key for key in pool if not is_image(key)), None)
+        return pool[0] if pool else None
+
+    assigned_keys = {scene.get("custom_clip") or scene.get("custom_image") for scene in scenes
+                     if isinstance(scene, dict)}
+    available = [key for key in assets if key not in assigned_keys]
+    cycle_index = 0
+    assigned = 0
+    for scene in scenes:
+        if not isinstance(scene, dict):
+            continue
+        if scene.get("custom_clip") or scene.get("custom_image"):
+            continue
+        source = scene.get("source_override")
+        if source in ("avatar_full", "pixabay_fallback") or scene.get("avatar_full") or scene.get("pixabay_fallback"):
+            continue
+        key = choose(available, source)
+        if key is None and footage_fill_mode == "custom_only":
+            cycle = [asset for asset in assets if source not in ("custom_image", "custom_clip") or
+                     is_image(asset) == (source == "custom_image")]
+            if cycle:
+                key = cycle[cycle_index % len(cycle)]
+                cycle_index += 1
+        if key is None:
+            continue
+        if key in available:
+            available.remove(key)
+        scene.pop("custom_clip", None)
+        scene.pop("custom_image", None)
+        if is_image(key):
+            scene["custom_image"] = key
+            scene["source_override"] = "custom_image"
+        else:
+            scene["custom_clip"] = key
+            scene["source_override"] = "custom_clip"
+        assigned += 1
+    return assigned
+
+
 def r2_download_asset(file_key: str, directory: Path) -> Path:
     """Fetch a validated private R2 key to a deterministic per-job cache path."""
     if (not isinstance(file_key, str) or not re.fullmatch(r"(?:custom-clips|audio-library|avatars|podcasts)/[A-Za-z0-9._/-]{1,240}", file_key)
@@ -1602,6 +1669,10 @@ def process(video: dict[str, Any], supabase) -> None:
     footage_fill_mode = str(details.get("footage_fill_mode") or template.get("footage_fill_mode") or "auto_fill_shortage")
     if footage_fill_mode not in ("custom_only", "auto_fill_shortage", "augment_scenes"):
         footage_fill_mode = "auto_fill_shortage"
+    if custom_creation and details.get("podcast_mode") is not True and not details.get("revision"):
+        assigned_assets = assign_uploaded_assets(supabase, scenes, footage_fill_mode)
+        if assigned_assets:
+            print(f"[r2] assigned {assigned_assets} uploaded custom asset(s) to unassigned scenes", flush=True)
     fingerprint = checkpoint_fingerprint(scenes, ratio, details)
     saved_checkpoint = stored_metadata(video).get("render_checkpoint")
     if saved_checkpoint is not None or recovery_exists(video_id):
