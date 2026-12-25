@@ -346,7 +346,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
     <div className="queue-controls">
       <div className="filters" role="group" aria-label="Filter productions">
         {FILTERS.map((name) => <button key={name} aria-pressed={filter === name} onClick={() => { setFilter(name); setShown(PAGE_SIZE); }}>
-          {name}<span>{name === "All" ? records.length : records.filter(({ state }) => state.filter === name).length}</span>
+          {name === "Ready for Review" ? "Review" : name === "Attention" ? "Alerts" : name}<span>{name === "All" ? records.length : records.filter(({ state }) => state.filter === name).length}</span>
         </button>)}
       </div>
       <label className="queue-search"><Search size={17} /><input aria-label="Search recent videos" type="search" value={search}

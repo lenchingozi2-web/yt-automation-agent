@@ -10,24 +10,11 @@ export type StorageInfo = {
   retention: { published_preview_hours: number; published_thumbnail_days: number };
   immediate_dispatch_available: boolean;
 };
-
-type Props = {
-  quota?: { used: number; limit: number };
-  storage: StorageInfo | null;
-  storageLoading: boolean;
-  error: boolean;
-  busy: string | null;
-  refreshStorage: () => void;
-  cleanup: () => void;
-  request?: <T>(path: string, init?: RequestInit) => Promise<T>;
-};
+type Props = { quota?: { used: number; limit: number }; storage: StorageInfo | null; storageLoading: boolean; error: boolean; busy: string | null; refreshStorage: () => void; cleanup: () => void; request?: <T>(path: string, init?: RequestInit) => Promise<T> };
 type AiBudget = { monthly_committed_usd: number; remaining_safe_budget_usd: number; soft_warning_usd: number; estimated_remaining_videos?: { one_minute?: { eco_480p?: { count: number } }; ten_minute?: { eco_480p?: { count: number } } } };
-
 const WORKFLOW = "https://github.com/lenchingozi2-web/yt-automation-agent/actions/workflows/nightly_research.yml";
 const MIB = 1048576;
-const bucketLabel: Record<string, string> = {
-  renders: "Review videos", thumbnails: "Thumbnails", "studio-masters": "Private masters",
-};
+const bucketLabel: Record<string, string> = { renders: "Review videos", thumbnails: "Thumbnails", "studio-masters": "Private masters" };
 
 export function StudioOverview({ quota, storage, storageLoading, error, busy, refreshStorage, cleanup, request }: Props) {
   const [showStorage, setShowStorage] = useState(false);
@@ -36,43 +23,28 @@ export function StudioOverview({ quota, storage, storageLoading, error, busy, re
   const incomplete = storage?.buckets.some(bucket => !bucket.available || bucket.partial || bucket.error) ?? false;
   const budget = storage?.budget_bytes ?? STUDIO_STORAGE_BUDGET_BYTES;
   const percent = Math.max(0, Math.min(100, Math.round(bytes / budget * 100)));
-  const usedLabel = storageLoading && !storage ? "Checking…" : availableBuckets.length
-    ? (incomplete ? "≥ " : "") + (bytes / MIB).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MiB"
-    : "Unavailable";
+  const usedLabel = storageLoading && !storage ? "Checking…" : availableBuckets.length ? (incomplete ? "≥ " : "") + (bytes / MIB).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MiB" : "Unavailable";
   const [aiBudget, setAiBudget] = useState<AiBudget | null>(null);
   useEffect(() => { if (request) void request<AiBudget>("/api/ai-budget").then(setAiBudget).catch(() => setAiBudget(null)); }, [request]);
   const r2Bytes = storage?.buckets.find((bucket) => /r2|cloudflare/i.test(bucket.name))?.bytes ?? 0;
+  const spend = aiBudget?.monthly_committed_usd ?? 0;
 
-  return (
-    <section className="metrics" aria-label="Studio overview">
-      <article className="metric">
-        <div className="metric-label"><Workflow size={17} /> Daily research</div>
-        <strong>Topics for selection</strong>
-        <a href={WORKFLOW} target="_blank" rel="noreferrer">View runs on GitHub ↗</a>
-      </article>
-      <article className="metric">
-        <div className="metric-label"><Film size={17} /> Today’s production</div>
-        <strong>{quota ? `${quota.used} / ${quota.limit}` : error ? "Unavailable" : "—"}</strong>
-        <p>Resets at midnight WAT</p>
-      </article>
-      <article className={"metric resource-modal" + (aiBudget && aiBudget.monthly_committed_usd >= aiBudget.soft_warning_usd ? " metric-warning" : "")}><div className="metric-label"><Zap size={17} /> Modal AI Free Credit</div><strong>${(aiBudget?.monthly_committed_usd ?? 0).toFixed(2)} / $26.50</strong><div className="storage-track"><div className="storage-fill" style={{ width: `${Math.min(100, (aiBudget?.monthly_committed_usd ?? 0) / 26.5 * 100)}%` }} /></div><p>{aiBudget ? `$${aiBudget.remaining_safe_budget_usd.toFixed(2)} safe budget left · ~${aiBudget.estimated_remaining_videos?.one_minute?.eco_480p?.count ?? 0} 1-min / ${aiBudget.estimated_remaining_videos?.ten_minute?.eco_480p?.count ?? 0} 10-min Eco videos` : "Budget unavailable"}</p><small>$28 platform cap · $30 free credit</small></article>
-      <article className="metric metric-supabase"><div className="metric-label"><HardDrive size={17} /> Supabase Media</div><strong>{usedLabel} / 900 MiB</strong><div className="storage-track"><div className="storage-fill" style={{ width: `${percent}%` }} /></div><p>Review copies, thumbnails, and private masters</p><button type="button" className="text-button storage-toggle" aria-expanded={showStorage} aria-controls="storage-details" onClick={() => setShowStorage(value => !value)}>Storage details <ChevronDown aria-hidden="true" size={15} className={showStorage ? "storage-chevron-open" : ""} /></button></article>
-      <article className="metric"><div className="metric-label"><HardDrive size={17} /> Cloudflare R2 Storage</div><strong>{(r2Bytes / 1_000_000_000).toFixed(2)} / 9.00 GB</strong><div className="storage-track"><div className="storage-fill" style={{ width: `${Math.min(100, r2Bytes / 9_000_000_000 * 100)}%` }} /></div><p>Custom clips, avatars, audio, and podcast sources</p></article>
-      <section className="metric storage-details" id="storage-details" hidden={!showStorage} aria-label="Storage details">
-        {storage && <dl className="storage-breakdown">
-          {storage.buckets.map(bucket => <div key={bucket.name}><dt>{bucketLabel[bucket.name] || bucket.name}</dt><dd>{bucket.available ? `${(bucket.bytes / MIB).toFixed(1)} MiB · ${bucket.count} files${bucket.partial ? " (partial)" : ""}` : "Unavailable"}</dd></div>)}
-        </dl>}
+  return <section className="overview-compact" aria-label="Studio overview">
+    <div className="overview-summary">
+      <article className="summary-card"><div className="metric-label"><Workflow size={16} /> Daily research</div><strong>Topics</strong><a href={WORKFLOW} target="_blank" rel="noreferrer">Runs ↗</a></article>
+      <article className="summary-card"><div className="metric-label"><Film size={16} /> Today</div><strong>{quota ? `${quota.used} / ${quota.limit}` : error ? "Unavailable" : "—"}</strong><small>Resets 00:00 WAT</small></article>
+    </div>
+    <section className="resources-panel panel" aria-labelledby="resources-title">
+      <h2 id="resources-title">Resources</h2>
+      <article className={"resource-row" + (aiBudget && spend >= aiBudget.soft_warning_usd ? " metric-warning" : "")}><div className="resource-name"><Zap size={16} /><span><strong>Modal AI Credit</strong><small>{aiBudget ? `$${aiBudget.remaining_safe_budget_usd.toFixed(2)} left · ~${aiBudget.estimated_remaining_videos?.one_minute?.eco_480p?.count ?? 0} 1m / ${aiBudget.estimated_remaining_videos?.ten_minute?.eco_480p?.count ?? 0} 10m Eco` : "Loading budget…"}</small></span></div><div className="resource-value"><strong>${spend.toFixed(2)} / $26.50</strong><div className="storage-track"><div className="storage-fill" style={{ width: `${Math.min(100, spend / 26.5 * 100)}%` }} /></div><small>$28 platform / $30 credit</small></div></article>
+      <article className="resource-row"><div className="resource-name"><HardDrive size={16} /><span><strong>Supabase Media</strong><small>Review copies, thumbnails, and private masters</small></span></div><div className="resource-value"><strong>{usedLabel} / 900 MiB</strong><div className="storage-track"><div className="storage-fill" style={{ width: `${percent}%` }} /></div><button type="button" className="text-button storage-toggle" aria-expanded={showStorage} aria-controls="storage-details" onClick={() => setShowStorage(value => !value)}>Storage details <ChevronDown aria-hidden="true" size={14} className={showStorage ? "storage-chevron-open" : ""} /></button></div></article>
+      <article className="resource-row"><div className="resource-name"><HardDrive size={16} /><span><strong>Cloudflare R2</strong><small>Clips, avatars, audio, podcasts</small></span></div><div className="resource-value"><strong>{(r2Bytes / 1_000_000_000).toFixed(2)} / 9.00 GB</strong><div className="storage-track"><div className="storage-fill" style={{ width: `${Math.min(100, r2Bytes / 9_000_000_000 * 100)}%` }} /></div></div></article>
+      <section className="storage-details" id="storage-details" hidden={!showStorage} aria-label="Storage details">
+        {storage && <dl className="storage-breakdown">{storage.buckets.map(bucket => <div key={bucket.name}><dt>{bucketLabel[bucket.name] || bucket.name}</dt><dd>{bucket.available ? `${(bucket.bytes / MIB).toFixed(1)} MiB · ${bucket.count} files${bucket.partial ? " (partial)" : ""}` : "Unavailable"}</dd></div>)}</dl>}
         {incomplete && <p role="status">Some stored media could not be measured. Refresh to try again.</p>}
-        <p>Uploaded MP4s and hidden masters are removed automatically. Only the script remains for optional promotion until you finish or skip. Unuploaded videos and thumbnails needing a retry are kept.</p>
-        <div className="storage-actions">
-          <button type="button" className="button button-secondary" disabled={storageLoading} onClick={refreshStorage}>
-            {storageLoading ? "Checking storage…" : "Refresh usage"}
-          </button>
-          {storage?.immediate_dispatch_available && <button type="button" className="button button-secondary" disabled={!!busy} onClick={cleanup}>
-            {busy === "cleanup" ? "Starting cleanup…" : "Clean uploaded media"}
-          </button>}
-        </div>
+        <p>Uploaded MP4s and hidden masters are removed automatically. Unuploaded videos and thumbnails needing a retry are kept.</p>
+        <div className="storage-actions"><button type="button" className="button button-secondary" disabled={storageLoading} onClick={refreshStorage}>{storageLoading ? "Checking storage…" : "Refresh usage"}</button>{storage?.immediate_dispatch_available && <button type="button" className="button button-secondary" disabled={!!busy} onClick={cleanup}>{busy === "cleanup" ? "Starting cleanup…" : "Clean uploaded media"}</button>}</div>
       </section>
     </section>
-  );
+  </section>;
 }

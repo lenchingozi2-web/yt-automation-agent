@@ -336,7 +336,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         <span className="sidebar-credit">Modal AI · $26.50 cap</span>
       </aside>
       <main className="workspace" id="workspace">
-        <section className="workspace-heading">
+        <section className="workspace-heading" hidden={mobileSection === "create" || mobileSection === "queue"}>
           <div><h1>{sectionCopy[mobileSection].title}</h1><p>{mobileSection === "create" ? `${sectionCopy.create.description} Current mode: ${modeLabel}.` : sectionCopy[mobileSection].description}</p></div>
           {mobileSection !== "create" && <button type="button" className="button button-primary" onClick={() => setMobileSection("create")}><Plus size={17} /> New production</button>}
         </section>
@@ -363,7 +363,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
           />
         </section>
       </main>
-      <nav className="mobile-bottom-nav" aria-label="Studio navigation">{([["overview", BarChart3, "Overview"], ["create", Clapperboard, "Create"], ["queue", Film, "Queue"], ["briefing", Newspaper, "Briefings"], ["assets", FolderOpen, "Assets"]] as const).map(([value, Icon, label]) => <button type="button" key={value} className={mobileSection === value ? "active" : ""} onClick={() => setMobileSection(value)}><Icon size={19} /><span>{label}</span></button>)}</nav>
+      <nav className="mobile-bottom-nav" aria-label="Studio navigation">{([["create", Clapperboard, "Create"], ["queue", Film, "Queue"], ["briefing", Newspaper, "Briefing"], ["assets", FolderOpen, "Assets"], ["overview", BarChart3, "Overview"]] as const).map(([value, Icon, label]) => <button type="button" key={value} className={mobileSection === value ? "active" : ""} onClick={() => setMobileSection(value)}><Icon size={19} /><span>{label}</span></button>)}</nav>
       <footer className="studio-footer"><span>LenxiQ Studio</span><PolicyLinks /></footer>
       {draft && <SceneEditor draft={draft} assets={r2Assets} change={setDraft} busy={busy} close={() => setDraft(null)}
         save={() => void saveDraft()} regenerate={() => void regenerate()} feedback={editorFeedback} />}
