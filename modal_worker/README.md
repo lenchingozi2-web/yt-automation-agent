@@ -1,4 +1,4 @@
-# Optional Wan2.2 Modal engine (Phase 1)
+# Optional Wan2.2 Modal engine (Stage 5 operational reference)
 
 This directory is an **isolated prototype**. It does not replace or alter the current Auto Video, Custom Video, Podcast Studio, GitHub Actions worker, or Studio UI. The `/submit` and `/status` endpoint is not wired into Studio yet.
 
@@ -20,7 +20,7 @@ I also checked the three requested candidates. `quanhaol/Wan2.2-TI2V-5B-Turbo` i
 - The GPU class defaults to `L40S`; use `LENXIQ_WAN_GPU=H100` for a deployment default or `Cls.with_options(gpu="H100")` for the benchmark. `scaledown_window=25`, `max_containers=4`, `timeout=300`, `retries=0`, `volumes={"/models": MODEL_VOL}`, and `enable_memory_snapshot=True` are set. No region is pinned and `non_preemptible` is not enabled.
 - CPU Memory Snapshotting is enabled for imports only. GPU memory snapshots remain off: Modal documents them as Alpha, and they were not verified stable with this video pipeline. The model loads after snapshot restore; snapshots do not skip volume weight reads.
 - CPU HTTP routes use `@modal.asgi_app()` because `/submit` and `/status` are two routes on one FastAPI app. Modal docs specify `@modal.fastapi_endpoint` for a single endpoint. GPU work uses `@app.cls` / `@modal.method`, `render_chunk.spawn(...)`, and nonblocking `FunctionCall.from_id(...).get(timeout=0)` polling.
-- The current official Modal pricing page lists $0.000553/GPU-second for L40S and $0.001192/GPU-second for H100, plus separate CPU/memory charges. Starter includes $30/month compute credit, not an unlimited zero-cost GPU. Benchmark `estimated_usd` is GPU-list-price-only. The app ledger is an application-level estimate/preflight gate; Modal Starter does not provide an environment-level spend cap. The default seconds-per-clip assumptions remain explicitly unverified until measured.
+- The verified L40S timings are `eco_480p` (832x480) 16.6 GPU seconds per clip (maximum 10 clips per call), `hd_720p` (1280x704) 37.7 GPU seconds per clip (maximum 5 clips per call), and a 27-second cold start. The L40S rate is $0.000553/GPU-second with a 1.25x safety multiplier. The application safe cap is $26.50, the Modal platform cap is $28.00, and Starter compute credit is $30.00. The ledger records reservations and reconciles actual `gpu_seconds` and USD after completion; Modal Starter itself is not an environment-level spend cap.
 
 ## Owner setup and commands
 
@@ -89,4 +89,4 @@ The `download_weights` action accepts the optional `HF_TOKEN` secret. Copy the b
    unset LENXIQ_MODAL_AUTH_TOKEN HF_TOKEN
    ```
 
-The `r2_put_url` is expected to be a short-lived HTTPS presigned PUT URL generated later by the trusted Studio server. Do not expose R2 credentials to the browser or send them to this worker.
+The `r2_put_url` is expected to be a short-lived HTTPS presigned PUT URL generated later by the trusted Studio server. Do not expose R2 credentials to the browser or send them to this worker. Completed AI Cinema renders are copied into the separate 1080p master/review flow before `renders/ai-tmp/<video_id>/` is purged. If a render fails before both durable outputs validate, staging remains resumable; `studio_maintenance.py` removes orphaned staging objects after 24 hours while preserving active jobs. Never approve or upload a smoke job: run `python3 studio_ai_cinema_smoke.py --ai-cinema-smoke --live` only as an owner operation, and use the mocked unit test in CI.
