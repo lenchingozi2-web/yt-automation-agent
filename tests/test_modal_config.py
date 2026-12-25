@@ -38,6 +38,18 @@ class ModalConfigTests(unittest.TestCase):
         self.assertNotIn("huggingface_hub==0.36.0", pinned)
         self.assertNotIn("transformers==4.57.1", pinned)
 
+    def test_http_routes_do_not_defer_fastapi_request_annotation(self):
+        source = Path(__file__).parents[1] / "modal_worker" / "wan_engine.py"
+        module = ast.parse(source.read_text())
+        future_annotations = [
+            node
+            for node in module.body
+            if isinstance(node, ast.ImportFrom)
+            and node.module == "__future__"
+            and any(alias.name == "annotations" for alias in node.names)
+        ]
+        self.assertEqual(future_annotations, [])
+
 
 if __name__ == "__main__":
     unittest.main()

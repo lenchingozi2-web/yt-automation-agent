@@ -6,8 +6,6 @@ supports text-to-video for a chunk's first beat and image-to-video for each
 subsequent beat, using the previous generated clip's clean final frame in RAM.
 """
 
-from __future__ import annotations
-
 import hmac
 import os
 import re
