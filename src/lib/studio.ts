@@ -1,10 +1,14 @@
 import { MAX_VIDEO_SECONDS } from "./studio-limits.ts";
 import type { ClipAudioMode, CustomVideoTemplate, FootageFillMode } from "./custom-video-templates";
 
-export type Scene = { scene_number: number; narration: string; search_queries: string[]; estimated_duration?: number; source_ids?: number[]; chapter_title?: string; visual_notes?: string; footage_override?: boolean; custom_image?: string; custom_clip?: string; avatar_full?: boolean; pixabay_fallback?: boolean; source_override?: "custom_image" | "custom_clip" | "avatar_full" | "pixabay_fallback" };
+export type AiBeatSource = "ai_t2v" | "ai_i2v_chain" | "pixabay" | "ken_burns" | "custom";
+export type AiVideoTier = "eco_480p" | "hd_720p";
+export type AiCinemaStrategy = "hook_only" | "hybrid" | "full_cinema";
+export type AiBeat = { beat_index: number; source: AiBeatSource; prompt: string; duration_sec: number };
+export type Scene = { scene_number: number; narration: string; search_queries: string[]; estimated_duration?: number; source_ids?: number[]; chapter_title?: string; visual_notes?: string; footage_override?: boolean; custom_image?: string; custom_clip?: string; avatar_full?: boolean; pixabay_fallback?: boolean; source_override?: "custom_image" | "custom_clip" | "avatar_full" | "pixabay_fallback"; ai_beats?: AiBeat[] };
 export const DEFAULT_USER_HOST_AVATAR_KEY = "avatars/user_host_avatar.jpg";
 export const DEFAULT_FEMALE_CO_HOST_AVATAR_KEY = "avatars/female_co_presenter.jpg";
-export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; thumbnail_asset_key?: string; sources?: ResearchSource[]; community_post?: string; custom_creation?: boolean; podcast_mode?: boolean; podcast_cutaway_mode?: "hosts_only" | "sparse_cutaways"; podcast_host_a_asset_key?: string; podcast_host_b_asset_key?: string; youtube_library?: boolean; avatar_mode?: "off" | "pip" | "full-scene"; avatar_asset_key?: string; audio_track_key?: string; podcast_source_key?: string; template_id?: string; template?: CustomVideoTemplate; clip_audio_mode?: ClipAudioMode; footage_fill_mode?: FootageFillMode };
+export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; thumbnail_asset_key?: string; sources?: ResearchSource[]; community_post?: string; custom_creation?: boolean; podcast_mode?: boolean; ai_cinema_mode?: boolean; ai_video_tier?: AiVideoTier; ai_strategy?: AiCinemaStrategy; ai_style_bible?: string; ai_fallback_on_cap?: boolean; ai_include_presenter?: boolean; podcast_cutaway_mode?: "hosts_only" | "sparse_cutaways"; podcast_host_a_asset_key?: string; podcast_host_b_asset_key?: string; youtube_library?: boolean; avatar_mode?: "off" | "pip" | "full-scene"; avatar_asset_key?: string; audio_track_key?: string; podcast_source_key?: string; template_id?: string; template?: CustomVideoTemplate; clip_audio_mode?: ClipAudioMode; footage_fill_mode?: FootageFillMode };
 export type ResearchSource = { id?: number; title: string; url: string; publisher: string };
 export const PUBMED_SOURCE = /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)\/$/;
 export const ERIC_SOURCE = /^https:\/\/eric\.ed\.gov\/\?id=(E[JD]\d+)$/;
@@ -113,6 +117,19 @@ function shortLine(value: unknown, limit: number) {
 const stringOf = (v: unknown, fallback = "") => typeof v === "string" ? v : fallback;
 const safeAssetKey = (value: unknown, folder: string) => typeof value === "string" &&
   new RegExp(`^${folder}/[A-Za-z0-9._/-]{1,240}$`).test(value) && !value.includes("//") && !value.split("/").includes("..");
+function normalizeAiBeats(value: unknown): AiBeat[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const sources: AiBeatSource[] = ["ai_t2v", "ai_i2v_chain", "pixabay", "ken_burns", "custom"];
+  const beats = value.slice(0, 120).flatMap((entry): AiBeat[] => {
+    const beat = objectOf(entry);
+    if (!Number.isSafeInteger(beat.beat_index) || Number(beat.beat_index) < 0 ||
+        !sources.includes(beat.source as AiBeatSource) || typeof beat.prompt !== "string" ||
+        !Number.isFinite(beat.duration_sec) || Number(beat.duration_sec) <= 0 || Number(beat.duration_sec) > 30) return [];
+    return [{ beat_index: Number(beat.beat_index), source: beat.source as AiBeatSource,
+      prompt: beat.prompt.slice(0, 2400), duration_sec: Number(beat.duration_sec) }];
+  });
+  return beats.length ? beats : undefined;
+}
 export function normalizeDraft(value: unknown): Draft {
   const outer = objectOf(value);
   const packed = objectOf(outer.script);
@@ -135,7 +152,8 @@ export function normalizeDraft(value: unknown): Draft {
       ...(safeAssetKey(r.custom_clip, "custom-clips") ? { custom_clip: r.custom_clip as string } : {}),
       ...(r.avatar_full === true ? { avatar_full: true } : {}),
       ...(r.pixabay_fallback === true ? { pixabay_fallback: true } : {}),
-      ...(["custom_image", "custom_clip", "avatar_full", "pixabay_fallback"].includes(String(r.source_override)) ? { source_override: r.source_override as Scene["source_override"] } : {}) };
+      ...(["custom_image", "custom_clip", "avatar_full", "pixabay_fallback"].includes(String(r.source_override)) ? { source_override: r.source_override as Scene["source_override"] } : {}),
+      ...(normalizeAiBeats(r.ai_beats) ? { ai_beats: normalizeAiBeats(r.ai_beats) } : {}) };
   });
   const first = entries.length > 0 ? objectOf(entries[0]) : {};
   const ratio = [savedSettings.format, savedSettings.aspect_ratio, source.format, source.aspect_ratio,
@@ -157,6 +175,12 @@ export function normalizeDraft(value: unknown): Draft {
     thumbnail_title: stringOf(source.thumbnail_title || nested.thumbnail_title || source.thumbnailTitle || source.title, "New story"),
     thumbnail_asset_key: safeAssetKey(source.thumbnail_asset_key, "custom-clips") ? source.thumbnail_asset_key as string : undefined,
     custom_creation: source.custom_creation === true,
+    ai_cinema_mode: source.ai_cinema_mode === true,
+    ai_video_tier: source.ai_video_tier === "hd_720p" ? "hd_720p" : "eco_480p",
+    ai_strategy: source.ai_strategy === "hook_only" || source.ai_strategy === "full_cinema" ? source.ai_strategy : "hybrid",
+    ai_style_bible: stringOf(source.ai_style_bible).slice(0, 6000),
+    ai_fallback_on_cap: source.ai_fallback_on_cap !== false,
+    ai_include_presenter: source.ai_include_presenter === true,
     avatar_mode: source.avatar_mode === "pip" || source.avatar_mode === "full-scene" ? source.avatar_mode : "off",
     avatar_asset_key: safeAssetKey(source.avatar_asset_key, "avatars") ? source.avatar_asset_key as string : undefined,
     audio_track_key: safeAssetKey(source.audio_track_key, "audio-library") ? source.audio_track_key as string : undefined,

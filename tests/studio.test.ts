@@ -3,7 +3,7 @@ import './studio-depth.test.ts';
 import './studio-depth-draft.test.ts';
 import assert from 'node:assert/strict';
 import { promotionAvailable, promotionPending, canRetryYouTubeThumbnail, durationFromBrief, normalizeVideo, normalizeDraft, youtubePublishAction, youtubeStudioUrl } from '../src/lib/studio.ts';
-import { VIDEO_DURATION_OPTIONS, validVideoDuration, STUDIO_STORAGE_BUDGET_BYTES } from '../src/lib/studio-limits.ts';
+import { VIDEO_DURATION_OPTIONS, validVideoDuration, validAiCinemaDuration, MAX_AI_CINEMA_SECONDS, STUDIO_STORAGE_BUDGET_BYTES } from '../src/lib/studio-limits.ts';
 import { DEFAULT_TEMPLATE, validateTemplate } from '../src/lib/custom-video-templates.ts';
 import { alignedThumbnail, selectPackaging } from '../src/lib/studio-packaging.ts';
 import { freshBriefing, lagosDay, scheduledResearch } from '../src/lib/studio-schedule.ts';
@@ -93,6 +93,40 @@ test('saved settings beat database defaults and measured geometry describes the 
   assert.equal(normalizeDraft(row).format, '9:16');
   assert.equal(normalizeDraft(row).duration_seconds, 60);
   assert.equal(normalizeVideo({ ...row, actual_format: '16:9' }).format, '16:9');
+});
+
+test('AI Cinema settings and beat prompts round-trip through the first scene _studio JSON', () => {
+  const draft = normalizeDraft({ ai_cinema_mode: true, ai_video_tier: 'hd_720p', ai_strategy: 'full_cinema',
+    ai_style_bible: '35 mm lens, warm practical light, consistent laboratory palette.', ai_fallback_on_cap: false,
+    ai_include_presenter: true, duration_seconds: 300, scenes: [{ narration: 'Keep these words exactly.', ai_beats: [
+      { beat_index: 4, source: 'ai_i2v_chain', prompt: 'Camera move: a smooth push. Subject & action: a scientist studies a sample. Setting: a laboratory. Lighting: warm practicals. Style: cinematic documentary.', duration_sec: 5 },
+    ] }] });
+  const savedRow = { scenes: [{ ...draft.scenes[0], _studio: { ai_cinema_mode: draft.ai_cinema_mode,
+    ai_video_tier: draft.ai_video_tier, ai_strategy: draft.ai_strategy, ai_style_bible: draft.ai_style_bible,
+    ai_fallback_on_cap: draft.ai_fallback_on_cap, ai_include_presenter: draft.ai_include_presenter,
+    duration_seconds: draft.duration_seconds } }] };
+  const restored = normalizeVideo(savedRow);
+  assert.equal(restored.ai_cinema_mode, true);
+  assert.equal(restored.ai_video_tier, 'hd_720p');
+  assert.equal(restored.ai_strategy, 'full_cinema');
+  assert.equal(restored.ai_style_bible, draft.ai_style_bible);
+  assert.equal(restored.ai_fallback_on_cap, false);
+  assert.equal(restored.ai_include_presenter, true);
+  assert.deepEqual(restored.scenes[0].ai_beats, draft.scenes[0].ai_beats);
+});
+
+test('AI Cinema duration guard is 1–10 minutes while standard and Podcast limits remain unchanged', () => {
+  assert.equal(MAX_AI_CINEMA_SECONDS, 600);
+  for (const value of [60, 300, 600]) assert.equal(validAiCinemaDuration(value), true);
+  for (const value of [59, 601, 1800, '600']) assert.equal(validAiCinemaDuration(value), false);
+  assert.equal(validVideoDuration(1800), true);
+  const podcast = normalizeDraft({ podcast_mode: true, custom_creation: true, duration_seconds: 7200, scenes: [{ narration: 'Podcast audio.' }] });
+  assert.equal(podcast.duration_seconds, 7200);
+  assert.equal(podcast.ai_cinema_mode, false);
+  assert.equal(podcast.ai_fallback_on_cap, true);
+  const custom = normalizeDraft({ custom_creation: true, template_id: 'existing-template', scenes: [{ narration: 'Custom video.' }] });
+  assert.equal(custom.custom_creation, true);
+  assert.equal(custom.ai_cinema_mode, false);
 });
 
 test('only a confirmed upload with a saved failed thumbnail can retry', () => {

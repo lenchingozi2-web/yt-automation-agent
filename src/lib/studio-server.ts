@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { normalizeDraft, toSafeMessage, type Draft, type VideoRevision } from "@/src/lib/studio";
-import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS, STUDIO_STORAGE_BUDGET_BYTES } from "@/src/lib/studio-limits";
+import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS, STUDIO_STORAGE_BUDGET_BYTES, validAiCinemaDuration } from "@/src/lib/studio-limits";
 import { addViewerPrompt } from "./studio-growth";
 import { dispatchWorkflow } from "./studio-dispatch";
 
@@ -40,7 +40,10 @@ export async function studioClient(request: Request) {
 
 export function statusFor(error: unknown) {
   if (error instanceof StudioAuthError) return 401;
-  return error instanceof StudioRequestError ? error.status : 500;
+  if (error instanceof StudioRequestError) return error.status;
+  const value = error as { code?: string; status?: number } | null;
+  return ["MODAL_LEDGER_MIGRATION_REQUIRED", "MODAL_BUDGET_CONFIGURATION_MISSING"].includes(value?.code || "") &&
+    Number.isInteger(value?.status) && Number(value?.status) >= 400 && Number(value?.status) <= 599 ? Number(value?.status) : 500;
 }
 
 export async function requestObject(request: Request): Promise<Record<string, unknown>> {
@@ -67,6 +70,9 @@ function scriptPayload(draft: Draft) {
   return { ...draft, aspect_ratio: draft.format, duration: draft.duration_seconds, metadata: {
     aspect_ratio: draft.format, duration: draft.duration_seconds, description: draft.description,
     tags: draft.tags, sources: draft.sources, community_post: draft.community_post, thumbnail_asset_key: draft.thumbnail_asset_key || null, custom_creation: draft.custom_creation === true,
+    ...(draft.ai_cinema_mode === true ? { ai_cinema_mode: true, ai_video_tier: draft.ai_video_tier || "eco_480p",
+      ai_strategy: draft.ai_strategy || "hybrid", ai_style_bible: draft.ai_style_bible || "",
+      ai_fallback_on_cap: draft.ai_fallback_on_cap !== false, ai_include_presenter: draft.ai_include_presenter === true } : {}),
     avatar_mode: draft.avatar_mode || "off", avatar_asset_key: draft.avatar_asset_key || null, audio_track_key: draft.audio_track_key || null,
     podcast_source_key: draft.podcast_source_key || null, podcast_mode: draft.podcast_mode === true,
     podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", podcast_host_a_asset_key: draft.podcast_host_a_asset_key || null,
@@ -102,6 +108,10 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
   if (draft.podcast_mode === true && !draft.description.trim()) {
     throw new StudioRequestError("A Podcast description is required before rendering.", 400);
   }
+  if (draft.ai_cinema_mode === true && draft.custom_creation !== true && draft.podcast_mode !== true &&
+      !validAiCinemaDuration(draft.duration_seconds)) {
+    throw new StudioRequestError("AI Cinema supports durations from 1 to 10 minutes.", 400);
+  }
   if (draft.scenes.length > MAX_VIDEO_SCENES) throw new StudioRequestError(`Maximum ${MAX_VIDEO_SCENES} scenes per video.`, 400);
   if (!Number.isFinite(draft.duration_seconds) || draft.duration_seconds < MIN_VIDEO_SECONDS ||
       (draft.podcast_mode !== true && draft.duration_seconds > MAX_VIDEO_SECONDS)) {
@@ -110,6 +120,9 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
   await checkPreviewCapacity(client);
   const packed = scriptPayload(draft);
   const metadata = { ...packed.metadata, custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
+    ...(draft.ai_cinema_mode === true ? { ai_cinema_mode: true, ai_video_tier: draft.ai_video_tier || "eco_480p",
+      ai_strategy: draft.ai_strategy || "hybrid", ai_style_bible: draft.ai_style_bible || "",
+      ai_fallback_on_cap: draft.ai_fallback_on_cap !== false, ai_include_presenter: draft.ai_include_presenter === true } : {}),
     podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", podcast_host_a_asset_key: draft.podcast_host_a_asset_key || null,
     podcast_host_b_asset_key: draft.podcast_host_b_asset_key || null, youtube_library: draft.youtube_library === true,
     avatar_mode: draft.avatar_mode || "off", avatar_asset_key: draft.avatar_asset_key || null,

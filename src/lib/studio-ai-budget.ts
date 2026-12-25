@@ -11,36 +11,101 @@ export const RESERVATION_SAFETY_MULTIPLIER = 1.25;
 export const MODAL_VIDEO_FPS = 24;
 export const MODAL_BEAT_SECONDS = 5;
 export const MODAL_FRAMES_PER_BEAT = 121;
+export const MODAL_FRAME_DERIVED_CLIP_SECONDS = MODAL_FRAMES_PER_BEAT / MODAL_VIDEO_FPS;
+export const MODAL_L40S_GPU_RATE_USD_PER_SEC = 0.000553;
+export const MODAL_CONTAINER_COLD_START_SECONDS = 27;
+export const MODAL_L40S_SECONDS_PER_CLIP: Record<ModalQuality, number> = {
+  eco_480p: 16.6,
+  hd_720p: 37.7,
+};
+export const MODAL_MAX_CLIPS_PER_CHUNK: Record<ModalQuality, number> = {
+  eco_480p: 10,
+  hd_720p: 5,
+};
+export const MODAL_QUALITY_DIMENSIONS: Record<ModalQuality, { width: number; height: number; portrait?: { width: number; height: number } }> = {
+  eco_480p: { width: 832, height: 480 },
+  hd_720p: { width: 1280, height: 704, portrait: { width: 704, height: 1280 } },
+};
 
-export type ModalGpuType = "L40S" | "H100";
+export type ModalGpuType = "L40S";
 export type ModalQuality = "eco_480p" | "hd_720p";
 export type ModalCinemaMode = "hook_only" | "hybrid" | "full_cinema";
 
-/**
- * UNVERIFIED DEFAULTS for estimating GPU-only generation cost. The GPU rates
- * match the Modal public rate card inspected on 2026-12-25, but can change and
- * do not include CPU, memory, or other billed resources. Replace/calibrate in
- * Phase 2 using the owner's measured benchmark results.
- */
-export const UNVERIFIED_DEFAULT_GPU_RATES_USD_PER_SEC: Record<ModalGpuType, number> = {
-  L40S: 0.000553,
-  H100: 0.001192,
+export type ModalBeatForChunk = {
+  beat_index: number;
+  source?: string;
+  duration_sec?: number;
 };
 
+/** Map the number of generated clips to the supported L40S container count. */
+export function adaptiveModalContainerCount(aiClipCount: number): number {
+  if (!Number.isInteger(aiClipCount) || aiClipCount < 0) {
+    throw new RangeError("aiClipCount must be a non-negative integer.");
+  }
+  if (aiClipCount === 0) return 0;
+  if (aiClipCount <= 10) return 1;
+  if (aiClipCount <= 25) return 2;
+  if (aiClipCount <= 60) return 3;
+  return 4;
+}
+
 /**
- * UNVERIFIED GPU wall-time assumptions per five-second, 121-frame clip.
- * These are planning placeholders, not observed performance measurements.
+ * Split beats into render chunks without exceeding the quality's clip ceiling.
+ * Each ai_t2v seed and its consecutive ai_i2v_chain continuations form an
+ * indivisible group; an oversized group is rejected because it cannot be
+ * safely chunked without breaking visual continuity.
  */
-export const UNVERIFIED_DEFAULT_SEC_PER_CLIP: Record<ModalQuality, Record<ModalGpuType, number>> = {
-  eco_480p: { L40S: 75, H100: 45 },
-  hd_720p: { L40S: 240, H100: 150 },
-};
+export function chunkBeatsForModal<T extends ModalBeatForChunk>(
+  beats: readonly T[],
+  quality: ModalQuality,
+): T[][] {
+  if (quality !== "eco_480p" && quality !== "hd_720p") {
+    throw new TypeError("quality must be eco_480p or hd_720p.");
+  }
+  const maxClips = MODAL_MAX_CLIPS_PER_CHUNK[quality];
+  const groups: T[][] = [];
+  for (let index = 0; index < beats.length;) {
+    const beat = beats[index];
+    if (!Number.isInteger(beat.beat_index)) {
+      throw new TypeError("Each beat must have an integer beat_index.");
+    }
+    const group = [beat];
+    index += 1;
+    if (beat.source === "ai_t2v" || beat.source === "ai_i2v_chain") {
+      while (index < beats.length && beats[index].source === "ai_i2v_chain") {
+        if (!Number.isInteger(beats[index].beat_index)) {
+          throw new TypeError("Each beat must have an integer beat_index.");
+        }
+        group.push(beats[index]);
+        index += 1;
+      }
+    }
+    if (group.length > maxClips) {
+      throw new RangeError(`An ai_i2v_chain group of ${group.length} beats exceeds the ${quality} chunk limit of ${maxClips}.`);
+    }
+    groups.push(group);
+  }
+
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  for (const group of groups) {
+    if (current.length + group.length > maxClips) {
+      chunks.push(current);
+      current = [];
+    }
+    current.push(...group);
+  }
+  if (current.length) chunks.push(current);
+  return chunks;
+}
 
 export type ModalEstimateInput = {
   durationMinutes: number;
   quality: ModalQuality;
   mode: ModalCinemaMode;
   gpuType?: ModalGpuType;
+  aiBeatCount?: number;
+  format?: "16:9" | "9:16";
 };
 
 export type ModalVideoEstimate = {
@@ -54,6 +119,7 @@ export type ModalVideoEstimate = {
   frames_per_beat: number;
   total_beats: number;
   ai_beats: number;
+  containers: number;
   gpu_seconds: number;
   estimated_usd: number;
   reserved_usd: number;
@@ -82,6 +148,8 @@ export type ModalBudgetDecision = {
 export type MonthlyModalUsage = {
   month_key: string;
   total_usd: number;
+  pending_usd: number;
+  pending_rows: number;
   rows: number;
 };
 
@@ -139,31 +207,40 @@ export function estimateModalVideo(input: ModalEstimateInput): ModalVideoEstimat
     throw new TypeError("mode must be hook_only, hybrid, or full_cinema.");
   }
   const gpuType = input.gpuType ?? "L40S";
-  if (gpuType !== "L40S" && gpuType !== "H100") throw new TypeError("gpuType must be L40S or H100.");
+  if (gpuType !== "L40S") throw new TypeError("gpuType must be L40S.");
 
   const totalBeats = Math.ceil((input.durationMinutes * 60) / MODAL_BEAT_SECONDS);
-  const aiBeats = input.mode === "hook_only"
-    ? Math.min(totalBeats, 2)
-    : input.mode === "hybrid"
-      ? Math.ceil(totalBeats / 2)
-      : totalBeats;
-  const gpuSeconds = aiBeats * UNVERIFIED_DEFAULT_SEC_PER_CLIP[input.quality][gpuType];
-  const estimatedUsd = roundUsd(gpuSeconds * UNVERIFIED_DEFAULT_GPU_RATES_USD_PER_SEC[gpuType]);
+  const aiBeats = input.aiBeatCount === undefined
+    ? input.mode === "hook_only"
+      ? Math.min(totalBeats, 2)
+      : input.mode === "hybrid"
+        ? Math.ceil(totalBeats / 2)
+        : totalBeats
+    : input.aiBeatCount;
+  if (!Number.isInteger(aiBeats) || aiBeats < 0 || aiBeats > totalBeats) {
+    throw new RangeError("aiBeatCount must be an integer between zero and the video's beat count.");
+  }
+  const containers = adaptiveModalContainerCount(aiBeats);
+  const gpuSeconds = aiBeats * MODAL_L40S_SECONDS_PER_CLIP[input.quality] +
+    containers * MODAL_CONTAINER_COLD_START_SECONDS;
+  const estimatedUsd = roundUsd(gpuSeconds * MODAL_L40S_GPU_RATE_USD_PER_SEC);
   const reservedUsd = roundUsd(estimatedUsd * RESERVATION_SAFETY_MULTIPLIER);
-  const geometry = input.quality === "eco_480p"
-    ? { width: 832, height: 480 }
-    : { width: 1280, height: 704 };
+  const dimensions = MODAL_QUALITY_DIMENSIONS[input.quality];
+  const { width, height } = input.quality === "hd_720p" && input.format === "9:16" && dimensions.portrait
+    ? dimensions.portrait : dimensions;
 
   return {
     duration_minutes: input.durationMinutes,
     quality: input.quality,
     mode: input.mode,
     gpu_type: gpuType,
-    ...geometry,
+    width,
+    height,
     fps: MODAL_VIDEO_FPS,
     frames_per_beat: MODAL_FRAMES_PER_BEAT,
     total_beats: totalBeats,
     ai_beats: aiBeats,
+    containers,
     gpu_seconds: gpuSeconds,
     estimated_usd: estimatedUsd,
     reserved_usd: reservedUsd,
@@ -227,6 +304,14 @@ export function monthlySpendFromRows(rows: ModalLedgerRow[]): number {
   return roundUsd([...unique.values()].reduce((sum, amount) => sum + amount, anonymousTotal));
 }
 
+export function monthlyPendingFromRows(rows: ModalLedgerRow[]): number {
+  return monthlySpendFromRows(rows.filter(row => row.status === "reserved" || row.status === "pending"));
+}
+
+export function monthlyPendingRowsFromRows(rows: ModalLedgerRow[]): number {
+  return rows.filter(row => row.status === "reserved" || row.status === "pending").length;
+}
+
 function createModalAdminClient(): SupabaseClient {
   if (typeof window !== "undefined") throw new Error("Modal budget admin access is server-only.");
   const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "";
@@ -267,7 +352,8 @@ export async function getMonthlyModalUsage(
     rows.push(...page);
     if (page.length < 1000) break;
   }
-  return { month_key: monthKey, total_usd: monthlySpendFromRows(rows), rows: rows.length };
+  return { month_key: monthKey, total_usd: monthlySpendFromRows(rows), pending_usd: monthlyPendingFromRows(rows),
+    pending_rows: monthlyPendingRowsFromRows(rows), rows: rows.length };
 }
 
 export type ModalBudgetGateInput = ModalEstimateInput & {
@@ -300,10 +386,8 @@ export async function evaluateModalBudgetGate(
   const monthKey = utcModalMonthKey(now);
   const usage = await getMonthlyModalUsage(client, now);
   const decision = decideModalBudget(usage.total_usd, estimate.reserved_usd, input.ai_fallback_on_cap);
-  if (!decision.allowed) {
-    return { ...decision, month_key: monthKey, estimate, duplicate_reservation: false };
-  }
-
+  // The RPC is authoritative and must see retries even when the preflight sum
+  // already reaches the cap; it can recognize an existing idempotent request.
   const result = await client.rpc("reserve_modal_usage", {
     p_month_key: monthKey,
     p_request_id: input.requestId,
