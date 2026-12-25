@@ -1,0 +1,74 @@
+name: Modal manual operations
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Select one owner-run Modal operation
+        required: true
+        type: choice
+        options:
+          - setup_secret
+          - download_weights
+          - deploy
+          - benchmark
+          - benchmark_h100
+
+permissions:
+  contents: read
+
+jobs:
+  modal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      LENXIQ_MODAL_AUTH_TOKEN: ${{ secrets.LENXIQ_MODAL_AUTH_TOKEN }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install pinned Modal CLI
+        run: python -m pip install --disable-pip-version-check modal==1.7.1
+
+      - name: Verify Modal credentials are configured
+        run: |
+          set +x
+          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
+            echo "::error::Set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET in GitHub Actions Secrets."
+            exit 1
+          fi
+
+      - name: Create or update authenticated worker secret
+        if: inputs.action == 'setup_secret'
+        run: |
+          set +x
+          if [ -z "$LENXIQ_MODAL_AUTH_TOKEN" ]; then
+            echo "::error::Set LENXIQ_MODAL_AUTH_TOKEN in GitHub Actions Secrets."
+            exit 1
+          fi
+          modal secret create --force lenxiq-worker-auth \
+            "LENXIQ_MODAL_AUTH_TOKEN=$LENXIQ_MODAL_AUTH_TOKEN"
+          unset LENXIQ_MODAL_AUTH_TOKEN
+
+      - name: Download and verify Wan weights
+        if: inputs.action == 'download_weights'
+        run: modal run modal_worker/download_weights.py
+
+      - name: Deploy Modal HTTP and GPU app
+        if: inputs.action == 'deploy'
+        run: modal deploy modal_worker/wan_engine.py
+
+      - name: Benchmark L40S
+        if: inputs.action == 'benchmark'
+        run: modal run modal_worker/benchmark.py
+
+      - name: Benchmark L40S and H100
+        if: inputs.action == 'benchmark_h100'
+        run: modal run modal_worker/benchmark.py --include-h100

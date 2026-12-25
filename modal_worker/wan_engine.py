@@ -1,0 +1,390 @@
+"""Optional Modal HTTP/GPU service for distilled Wan 2.2 TI2V beats.
+
+This module is intentionally isolated from the existing Studio worker and all
+Auto/Custom/Podcast render paths. The selected Diffusers-format Turbo model
+supports text-to-video for a chunk's first beat and image-to-video for each
+subsequent beat, using the previous generated clip's clean final frame in RAM.
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import modal
+
+APP_NAME = "lenxiq-wan22-engine"
+VOLUME_NAME = "lenxiq-wan22-weights"
+MODEL_DIR = Path("/models/wan22-ti2v-5b-turbo")
+HF_REPO_ID = "yetter-ai/Wan2.2-TI2V-5B-Turbo-Diffusers"
+HF_REVISION = "15f1944bf867c08e18dcf0a79e41a6176e590edc"
+DEFAULT_GPU = os.getenv("LENXIQ_WAN_GPU", "L40S").strip().upper() or "L40S"
+ALLOWED_GPUS = {"L40S", "H100"}
+FPS = 24
+DEFAULT_FRAMES = 121
+MAX_JOBS_PER_CHUNK = 12
+MAX_PROMPT_CHARS = 4000
+
+app = modal.App(APP_NAME)
+MODEL_VOL = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
+AUTH_SECRET = modal.Secret.from_name("lenxiq-worker-auth", required_keys=["LENXIQ_MODAL_AUTH_TOKEN"])
+
+# Python 3.12 is the pinned CUDA inference image; the owner's local Modal CLI
+# can use the installed CPython 3.14.10 independently.
+GPU_IMAGE = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("ffmpeg")
+    .pip_install(
+        "torch==2.8.0",
+        "torchvision==0.23.0",
+        "diffusers==0.40.0",
+        "transformers==4.57.1",
+        "accelerate==1.12.0",
+        "huggingface_hub==0.36.0",
+        "safetensors==0.6.2",
+        "sentencepiece==0.2.1",
+        "ftfy==6.3.1",
+        "regex==2025.11.3",
+        "numpy==2.3.5",
+        "Pillow==12.3.0",
+        "httpx==0.28.1",
+    )
+)
+API_IMAGE = modal.Image.debian_slim(python_version="3.12").pip_install("fastapi==0.129.0")
+
+
+def _validate_job(job: object) -> dict[str, Any]:
+    if not isinstance(job, dict):
+        raise ValueError("Every render job must be a JSON object.")
+    beat_id = job.get("beat_id")
+    prompt = job.get("prompt")
+    if not isinstance(beat_id, str) or not beat_id.strip() or len(beat_id) > 160:
+        raise ValueError("Each render job needs a beat_id of at most 160 characters.")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
+        raise ValueError(f"Each prompt must contain 1–{MAX_PROMPT_CHARS} characters.")
+
+    width, height = job.get("width", 1280), job.get("height", 704)
+    frames, fps = job.get("frames", DEFAULT_FRAMES), job.get("fps", FPS)
+    if type(width) is not int or type(height) is not int or min(width, height) < 32:
+        raise ValueError("Video dimensions must be positive integers of at least 32 pixels.")
+    # TI2V-5B has a 16x spatial VAE and 2x patchification: both sides must
+    # be multiples of 32. Reject instead of silently resizing a billable job.
+    if width % 32 or height % 32:
+        raise ValueError("Wan2.2-TI2V-5B width and height must be multiples of 32.")
+    if width * height > 1280 * 704:
+        raise ValueError("This worker is capped at the model's 1280×704 trained area.")
+    if type(frames) is not int or not 5 <= frames <= 121 or (frames - 1) % 4:
+        raise ValueError("Frame count must be 4k+1 and between 5 and 121 frames.")
+    if type(fps) is not int or fps != FPS:
+        raise ValueError("Wan2.2-TI2V-5B output is fixed at 24 fps.")
+    dry_run = job.get("dry_run", False)
+    if type(dry_run) is not bool:
+        raise ValueError("dry_run must be a boolean.")
+    put_url = job.get("r2_put_url")
+    if not dry_run and not isinstance(put_url, str):
+        raise ValueError("A non-dry-run render needs an R2 presigned r2_put_url.")
+    if isinstance(put_url, str):
+        parsed = urlsplit(put_url)
+        if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+            raise ValueError("r2_put_url must be an HTTPS presigned URL.")
+    headers = job.get("r2_put_headers", {})
+    if not isinstance(headers, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in headers.items()):
+        raise ValueError("r2_put_headers must be a string-to-string object.")
+
+    return {
+        **job,
+        "beat_id": beat_id.strip(),
+        "prompt": prompt.strip(),
+        "width": width,
+        "height": height,
+        "frames": frames,
+        "fps": fps,
+        "dry_run": dry_run,
+        "r2_put_headers": headers,
+    }
+
+
+def _uint8_frame(frame: Any) -> Any:
+    import numpy as np
+
+    array = np.asarray(frame)
+    if array.ndim != 3 or array.shape[2] != 3:
+        raise ValueError("Wan returned a frame that is not RGB.")
+    if array.dtype != np.uint8:
+        if array.size and float(array.max()) <= 1.0:
+            array = np.rint(np.clip(array, 0.0, 1.0) * 255.0)
+        else:
+            array = np.rint(np.clip(array, 0.0, 255.0))
+        array = array.astype(np.uint8)
+    return np.ascontiguousarray(array)
+
+
+def _encode_h264(frames: list[Any], path: Path, width: int, height: int, fps: int) -> None:
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s:v", f"{width}x{height}", "-r", str(fps),
+        "-i", "pipe:0", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-frames:v", str(len(frames)), str(path),
+    ]
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    assert process.stdin is not None
+    try:
+        for frame in frames:
+            process.stdin.write(frame.tobytes())
+        process.stdin.close()
+        stderr = process.stderr.read() if process.stderr else b""
+        code = process.wait(timeout=120)
+    except Exception:
+        process.kill()
+        process.wait()
+        raise
+    if code != 0:
+        raise RuntimeError("H.264 encoding failed: " + stderr.decode("utf-8", errors="replace")[-800:])
+
+
+def _upload_r2(job: dict[str, Any], path: Path) -> None:
+    import httpx
+
+    headers = {"Content-Type": "video/mp4", **job["r2_put_headers"]}
+    timeout = httpx.Timeout(180.0, connect=15.0)
+    # A presigned URL is a bearer capability. Do not log it and do not follow
+    # redirects, which could disclose the URL or turn a PUT into another host.
+    with path.open("rb") as video_file:
+        response = httpx.put(
+            job["r2_put_url"],
+            content=video_file,
+            headers=headers,
+            timeout=timeout,
+            follow_redirects=False,
+        )
+    response.raise_for_status()
+
+
+@app.cls(
+    image=GPU_IMAGE,
+    gpu=DEFAULT_GPU,
+    volumes={"/models": MODEL_VOL},
+    cpu=4,
+    memory=32768,
+    scaledown_window=25,
+    max_containers=4,
+    timeout=300,
+    startup_timeout=600,
+    retries=0,
+    enable_memory_snapshot=True,
+)
+class Wan22Engine:
+    """One warm Wan model; sequentially render a scene's short beat list."""
+
+    @modal.enter(snap=True)
+    def prepare_cpu_snapshot(self) -> None:
+        # Import-only CPU snapshot. Modal GPU memory snapshots remain disabled:
+        # the official feature is Alpha and was not verified stable for Wan.
+        import torch  # noqa: F401
+        import diffusers  # noqa: F401
+
+    @modal.enter(snap=False)
+    def load_model(self) -> None:
+        import torch
+        from diffusers import UniPCMultistepScheduler, WanImageToVideoPipeline, WanPipeline
+
+        if DEFAULT_GPU not in ALLOWED_GPUS:
+            raise RuntimeError("LENXIQ_WAN_GPU must be L40S or H100.")
+        MODEL_VOL.reload()
+        marker = MODEL_DIR / ".lenxiq-weights.json"
+        if not marker.is_file():
+            raise RuntimeError("Wan model Volume is empty. Run modal_worker/download_weights.py first.")
+        if not (MODEL_DIR / "transformer/diffusion_pytorch_model-00001-of-00002.safetensors").is_file():
+            raise RuntimeError("Wan transformer shards are missing. Re-run the weight downloader.")
+
+        self.device = "cuda"
+        self.t2v = WanPipeline.from_pretrained(
+            str(MODEL_DIR),
+            torch_dtype=torch.bfloat16,
+            local_files_only=True,
+        )
+        scheduler = UniPCMultistepScheduler.from_config(self.t2v.scheduler.config, flow_shift=5.0)
+        self.t2v.scheduler = scheduler
+        # Share the loaded 5B transformer, VAE, tokenizer and text encoder rather
+        # than keeping duplicate T2V/I2V weights resident on the GPU.
+        self.i2v = WanImageToVideoPipeline(
+            tokenizer=self.t2v.tokenizer,
+            text_encoder=self.t2v.text_encoder,
+            vae=self.t2v.vae,
+            scheduler=scheduler,
+            image_processor=None,
+            image_encoder=None,
+            transformer=self.t2v.transformer,
+            transformer_2=None,
+            boundary_ratio=None,
+            expand_timesteps=True,
+        )
+        self.t2v.to(self.device)
+        self.i2v.to(self.device)
+        self.torch = torch
+
+    @modal.method()
+    def render_chunk(self, jobs: list[dict]) -> list[dict]:
+        import numpy as np
+        from PIL import Image
+
+        if not isinstance(jobs, list) or not jobs or len(jobs) > MAX_JOBS_PER_CHUNK:
+            raise ValueError(f"jobs must contain between 1 and {MAX_JOBS_PER_CHUNK} beats.")
+        validated = [_validate_job(job) for job in jobs]
+        results: list[dict] = []
+        previous_last_frame = None
+
+        for index, job in enumerate(validated):
+            started = time.perf_counter()
+            gpu_seconds = 0.0
+            peak_vram_gb = 0.0
+            width, height = job["width"], job["height"]
+            frame_count = job["frames"]
+            local_mp4: Path | None = None
+            frames: list[Any] = []
+            try:
+                self.torch.cuda.reset_peak_memory_stats()
+                start_event = self.torch.cuda.Event(enable_timing=True)
+                end_event = self.torch.cuda.Event(enable_timing=True)
+                start_event.record()
+                generator = self.torch.Generator(device=self.device).manual_seed(
+                    int(job.get("seed", 0))
+                )
+                parameters = {
+                    "prompt": job["prompt"],
+                    "height": height,
+                    "width": width,
+                    "num_frames": frame_count,
+                    "num_inference_steps": 4,
+                    "guidance_scale": 1.0,
+                    "generator": generator,
+                    "output_type": "np",
+                }
+                if previous_last_frame is None:
+                    output = self.t2v(**parameters)
+                else:
+                    output = self.i2v(image=previous_last_frame, **parameters)
+                self.torch.cuda.synchronize()
+                end_event.record()
+                self.torch.cuda.synchronize()
+                gpu_seconds = float(start_event.elapsed_time(end_event)) / 1000.0
+                peak_vram_gb = float(self.torch.cuda.max_memory_reserved()) / (1024**3)
+
+                raw_frames = output.frames[0]
+                frames = [_uint8_frame(frame) for frame in raw_frames]
+                if not frames:
+                    raise RuntimeError("Wan returned no frames.")
+                actual_height, actual_width = frames[-1].shape[:2]
+                if (actual_width, actual_height) != (width, height):
+                    raise RuntimeError(
+                        f"Wan returned {actual_width}x{actual_height}; requested {width}x{height}."
+                    )
+                frame_count = len(frames)
+                # Preserve the last decoded, clean RGB frame in process RAM for
+                # the next I2V beat; the temporary MP4 is never a conditioning input.
+                previous_last_frame = Image.fromarray(np.array(frames[-1], copy=True), mode="RGB")
+
+                handle = tempfile.NamedTemporaryFile(prefix="lenxiq-wan-", suffix=".mp4", delete=False)
+                local_mp4 = Path(handle.name)
+                handle.close()
+                _encode_h264(frames, local_mp4, width, height, job["fps"])
+                status = "dry_run" if job["dry_run"] else "uploaded"
+                if not job["dry_run"]:
+                    _upload_r2(job, local_mp4)
+
+                results.append({
+                    "beat_id": job["beat_id"],
+                    "status": status,
+                    "gpu_seconds": round(gpu_seconds, 3),
+                    "width": width,
+                    "height": height,
+                    "frames": frame_count,
+                    "error": None,
+                    "peak_vram_gb": round(peak_vram_gb, 3),
+                })
+            except Exception as error:
+                with self.torch.cuda.device(self.device):
+                    self.torch.cuda.empty_cache()
+                results.append({
+                    "beat_id": job["beat_id"],
+                    "status": "failed",
+                    "gpu_seconds": round(gpu_seconds, 3),
+                    "width": width,
+                    "height": height,
+                    "frames": frame_count,
+                    "error": f"{type(error).__name__}: {error}"[:1000],
+                    "peak_vram_gb": round(peak_vram_gb, 3),
+                })
+            finally:
+                if local_mp4 is not None:
+                    local_mp4.unlink(missing_ok=True)
+                del frames
+                if index + 1 < len(validated):
+                    # Retain only the PIL conditioning frame between beats.
+                    self.torch.cuda.empty_cache()
+
+        return results
+
+
+@app.function(
+    image=API_IMAGE,
+    secrets=[AUTH_SECRET],
+    cpu=0.25,
+    memory=256,
+    scaledown_window=15,
+    timeout=30,
+    retries=0,
+)
+@modal.asgi_app()
+def modal_http_app():
+    from fastapi import FastAPI, HTTPException, Request
+
+    web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    def authorize(request: Request) -> None:
+        expected = os.environ.get("LENXIQ_MODAL_AUTH_TOKEN", "")
+        supplied = request.headers.get("authorization", "")
+        bearer = supplied[7:] if supplied.lower().startswith("bearer ") else ""
+        if not expected or not bearer or not hmac.compare_digest(bearer, expected):
+            raise HTTPException(status_code=401, detail="Unauthorized")
+
+    @web.post("/submit")
+    async def submit(request: Request) -> dict[str, str]:
+        authorize(request)
+        try:
+            body = await request.json()
+        except Exception as error:
+            raise HTTPException(status_code=400, detail="Expected a JSON body.") from error
+        jobs = body.get("jobs") if isinstance(body, dict) else None
+        if not isinstance(jobs, list) or not jobs or len(jobs) > MAX_JOBS_PER_CHUNK:
+            raise HTTPException(status_code=400, detail=f"jobs must contain 1–{MAX_JOBS_PER_CHUNK} beats.")
+        try:
+            for job in jobs:
+                _validate_job(job)
+            call = Wan22Engine().render_chunk.spawn(jobs)
+        except Exception as error:
+            raise HTTPException(status_code=400, detail=f"Could not submit Wan render: {type(error).__name__}.") from error
+        return {"call_id": call.object_id}
+
+    @web.get("/status")
+    async def status(request: Request, call_id: str = "") -> dict[str, Any]:
+        authorize(request)
+        if not re.fullmatch(r"fc-[A-Za-z0-9]+", call_id):
+            raise HTTPException(status_code=400, detail="call_id is invalid.")
+        try:
+            call = modal.FunctionCall.from_id(call_id)
+            results = call.get(timeout=0)
+            return {"status": "completed", "results": results}
+        except TimeoutError:
+            return {"status": "running"}
+        except Exception as error:
+            return {"status": "failed", "error": f"{type(error).__name__}: {error}"[:1000]}
+
+    return web
