@@ -16,6 +16,7 @@ import {
   chunkBeatsForModal,
   decideModalBudget,
   estimateModalVideo,
+  getMonthlyModalUsage,
   monthlyPendingFromRows,
   monthlyPendingRowsFromRows,
   monthlySpendFromRows,
@@ -192,4 +193,24 @@ test("pending reservations report their reserved amounts and row count separatel
 test("UTC month key follows the UTC billing boundary", () => {
   assert.equal(utcModalMonthKey(new Date("2027-01-01T00:00:00.000Z")), "2027-01");
   assert.equal(utcModalMonthKey(new Date("2026-12-31T23:59:59.999Z")), "2026-12");
+});
+
+
+test("empty monthly ledger reports zero spend instead of an unavailable budget", async () => {
+  const client = {
+    from() {
+      return {
+        select() { return this; },
+        eq() { return this; },
+        order() { return this; },
+        async range() { return { data: [], error: null }; },
+      };
+    },
+  } as never;
+  const usage = await getMonthlyModalUsage(client, new Date("2026-12-25T12:00:00.000Z"));
+  assert.equal(usage.total_usd, 0);
+  assert.equal(usage.pending_usd, 0);
+  assert.equal(usage.rows, 0);
+  const remaining = Math.min(MODAL_APP_HARD_CAP_USD, 28) - usage.total_usd;
+  assert.equal(remaining, 26.5);
 });

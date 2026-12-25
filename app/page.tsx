@@ -132,7 +132,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       headers: { Authorization: "Bearer " + data.session.access_token, ...(init.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}) },
     });
     const result = await response.json().catch(() => null) as { ok?: unknown; error?: unknown } | null;
-    if (!response.ok || result?.ok !== true) throw new Error(toSafeMessage(result?.error, "Studio could not complete the request. Try again."));
+    if (!response.ok || (result && "ok" in result && result.ok === false)) throw new Error(toSafeMessage(result?.error, "Studio could not complete the request. Try again."));
     return result as T;
   }, []);
   const { data, storage, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo } = useWorkspace(user, request);
@@ -321,10 +321,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         <div className="header-inner">
           <Brand />
           <nav className="workspace-nav" aria-label="Workspace navigation">
-            <label className="workspace-menu"><span>Workspace</span><select aria-label="Choose workspace" value={mobileSection} onChange={(event) => setMobileSection(event.target.value as MobileSection)}>
-              <option value="overview">Overview</option><option value="create">Create video</option><option value="queue">Production queue</option><option value="briefing">Daily Briefing</option><option value="assets">Asset library</option>
-            </select></label>
-            <Link href="/briefing" className="briefing-link"><Newspaper size={16} /> Daily Briefing</Link>
+            {([['create', 'Create'], ['queue', 'Queue'], ['briefing', 'Briefing'], ['assets', 'Assets'], ['overview', 'Overview']] as const).map(([value, label]) => <button type="button" key={value} className={mobileSection === value ? "active" : ""} onClick={() => setMobileSection(value)}>{label}</button>)}
           </nav>
           <div className="account">
             <button className="button button-quiet theme-toggle" type="button" onClick={() => setTheme(value => value === "dark" ? "light" : "dark")} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`} title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}>{theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}<span>{theme === "dark" ? "Light" : "Dark"}</span></button>
@@ -333,6 +330,11 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
           </div>
         </div>
       </header>
+      <aside className="studio-sidebar" aria-label="Studio navigation">
+        <Brand />
+        <nav>{([['create', 'Create'], ['queue', 'Queue'], ['briefing', 'Briefing'], ['assets', 'Assets'], ['overview', 'Overview']] as const).map(([value, label]) => <button type="button" key={value} className={mobileSection === value ? "active" : ""} onClick={() => setMobileSection(value)}>{label}</button>)}</nav>
+        <span className="sidebar-credit">Modal AI · $26.50 cap</span>
+      </aside>
       <main className="workspace" id="workspace">
         <section className="workspace-heading">
           <div><h1>{sectionCopy[mobileSection].title}</h1><p>{mobileSection === "create" ? `${sectionCopy.create.description} Current mode: ${modeLabel}.` : sectionCopy[mobileSection].description}</p></div>
