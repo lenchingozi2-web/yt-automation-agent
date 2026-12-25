@@ -340,7 +340,6 @@ class Wan22Engine:
     memory=256,
     scaledown_window=15,
     timeout=30,
-    retries=0,
 )
 @modal.asgi_app()
 def modal_http_app():
