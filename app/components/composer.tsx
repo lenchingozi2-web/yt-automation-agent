@@ -1,5 +1,5 @@
 import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
-import { ArrowRight, Clapperboard, FileText, LoaderCircle, Monitor, Smartphone, Sparkles, WandSparkles } from "lucide-react";
+import { Clapperboard, FileText, Monitor, Smartphone, Sparkles, WandSparkles } from "lucide-react";
 import { durationFromBrief, type Draft } from "@/src/lib/studio";
 import { parseFullScript } from "@/src/lib/studio-import";
 import { MAX_AI_CINEMA_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
@@ -148,10 +148,6 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
               duration_seconds: duration || Math.round(Number(custom) * 60) || 180,
               custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off", template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
             })}>Start with a blank scene</button>}
-        <button className="button button-primary" disabled={disabled || importing || (mode === "generate" ? prompt.trim().length < 3 : !script.trim())}>
-          {importing ? "Preparing metadata and footage…" : busy ? "Generating script…" : mode === "paste" ? "Parse & review all scenes" : workflowMode === "podcast" ? "Prepare Podcast Studio" : workflowMode === "custom" ? "Create Custom Video" : workflowMode === "cinema" ? "Queue AI Cinema" : review ? "Generate script" : "Create Auto Video"}
-          {busy || importing ? <LoaderCircle className="spinner" size={17} /> : <ArrowRight size={17} />}
-        </button>
       </div>
       {cinemaMode && (() => { const estimate = estimateModalVideo({ durationMinutes: Math.max(1, Math.ceil((duration || 180) / 60)), quality: aiTier, mode: aiStrategy, format }); const remaining = Math.max(0, MODAL_APP_HARD_CAP_USD - estimate.reserved_usd); return <div className={"sticky-action-bar" + (estimate.reserved_usd >= MODAL_SOFT_WARNING_USD ? " is-warning" : "")}><span><strong>Est. ~${estimate.estimated_usd.toFixed(2)}</strong> · ${remaining.toFixed(2)} left{estimate.reserved_usd >= MODAL_SOFT_WARNING_USD && <small> Near the safe cap</small>}</span><button className="button button-primary" type="submit" disabled={disabled || busy}>{busy ? "Queueing…" : "Generate / Queue"}</button></div>; })()}
     </form>
