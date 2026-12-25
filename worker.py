@@ -1186,6 +1186,9 @@ def video_details(row: dict[str, Any]) -> tuple[list[dict[str, Any]], str, dict[
         if isinstance(queries, str):
             queries = queries.split(",")
         queries = [str(q).strip() for q in queries if str(q).strip()] if isinstance(queries, list) else []
+        ai_beats = item.get("ai_beats", [])
+        if not isinstance(ai_beats, list):
+            ai_beats = []
         chunks, current = [], []
         for sentence in re.split(r"(?<=[.!?])\s+", narration):
             words = sentence.split()
@@ -1204,6 +1207,7 @@ def video_details(row: dict[str, Any]) -> tuple[list[dict[str, Any]], str, dict[
                            "search_queries": queries, "format": ratio, "logical_scene": i + 1,
                            "clip_audio_mode": clip_audio_mode, "layout": layout,
                            "footage_override": item.get("footage_override") is True,
+                           "ai_beats": ai_beats,
                            **{key: item[key] for key in ("custom_image", "custom_clip", "avatar_full", "pixabay_fallback", "source_override") if key in item}})
     return result, ratio, merged
 
@@ -1494,6 +1498,12 @@ def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
     storage_url, upload_master, preview_resolution = upload_mp4(
         client, final, video_id, timeline, checkpoint_master=checkpoint["master"])
     r2_store_render(client, video_id, final)
+    if details.get("ai_cinema_mode") is True:
+        try:
+            from studio_modal_video import purge_staging
+            purge_staging(video_id)
+        except Exception as error:
+            print(f"[ai-cinema] staging purge deferred ({type(error).__name__})", flush=True)
     save_fields(client, video, status="completed", video_url=storage_url, storage_url=storage_url,
                 thumbnail_url=thumbnail_url, thumbnail_brand=BRAND_VERSION, thumbnail_kind=thumbnail_kind, upload_master=upload_master, preview_resolution=preview_resolution,
                 actual_duration_seconds=seconds, actual_format=ratio,
@@ -1780,6 +1790,29 @@ def process(video: dict[str, Any], supabase) -> None:
                                                        os.getenv("SUPABASE_VIDEO_BUCKET", "renders"))
             bitrate = min(bitrate, storage_cap) if storage_cap is not None else bitrate
             print(f"[storage] final scene bitrate ceiling: {bitrate} kb/s; voice unchanged", flush=True)
+    ai_sources: dict[int, list[Path]] = {}
+    if details.get("ai_cinema_mode") is True and (not parent or mode != "audio"):
+        from studio_modal_video import ModalBudgetCapReached, download_staged, render_ai_beats
+        ai_seen: set[int] = set()
+        for scene in selected:
+            if int(scene["logical_scene"]) in ai_seen:
+                continue
+            ai_seen.add(int(scene["logical_scene"]))
+            requested = scene.get("ai_beats") or []
+            if not requested:
+                continue
+            try:
+                keys = render_ai_beats(video_id, requested, str(details.get("ai_video_tier") or "eco_480p"),
+                                       scene_number=int(scene["logical_scene"]), portrait=ratio == "9:16", db=supabase)
+                ai_sources[int(scene["logical_scene"])] = [
+                    download_staged(key, directory / f"ai_{scene['logical_scene']:03d}_{index:02d}.mp4")
+                    for index, key in sorted(keys.items())
+                ]
+            except ModalBudgetCapReached:
+                if details.get("ai_fallback_on_cap") is False:
+                    raise
+                save_fields(supabase, video, progress_note="Modal cap reached; remaining AI beats use stock fallback")
+                break
     ledger = None if mode == "audio" else read_footage_ledger(supabase)
     recent_footage = set() if mode == "audio" else footage_history(supabase, video_id)
     recent_footage.update(ledger or {})
@@ -1861,6 +1894,15 @@ def process(video: dict[str, Any], supabase) -> None:
                 source_override = scene.get("source_override")
                 asset_key = (scene.get("custom_image") if source_override == "custom_image" else
                              scene.get("custom_clip") if source_override == "custom_clip" else None)
+                scene_ai = ai_sources.get(int(logical), [])
+                if scene_ai and shot < len(scene_ai):
+                    source = scene_ai[shot]
+                    clip_ids.append("ai:" + source.name)
+                    raw.append(source)
+                    lengths.append(frames)
+                    scene_windows.append((frames / 30, True))
+                    fallback_run = 0.0
+                    continue
                 use_augmented_cutaway = custom_creation and footage_fill_mode == "augment_scenes" and shot > 0
                 allow_pixabay = (scene.get("pixabay_fallback") is True or source_override == "pixabay_fallback" or
                                  (custom_creation and footage_fill_mode != "custom_only"))

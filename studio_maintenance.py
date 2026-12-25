@@ -362,6 +362,46 @@ def cleanup_orphan_media(client: Any, now: datetime, dry_run: bool, *,
     return orphan_count, orphan_bytes
 
 
+def sweep_ai_tmp(client: Any, now: datetime | None = None, dry_run: bool = False, *, s3: Any = None,
+                 bucket: str | None = None, minimum_age: timedelta = timedelta(hours=24)) -> int:
+    """Remove only old renders/ai-tmp objects not owned by active jobs."""
+    now = now or datetime.now(timezone.utc)
+    if s3 is None:
+        import boto3
+        account = os.getenv("CLOUDFLARE_R2_ACCOUNT_ID", "")
+        access = os.getenv("CLOUDFLARE_R2_ACCESS_KEY_ID", "")
+        secret = os.getenv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "")
+        bucket = bucket or os.getenv("CLOUDFLARE_R2_BUCKET_NAME", "")
+        if not all((account, access, secret, bucket)):
+            return 0
+        s3 = boto3.client("s3", region_name="auto", endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
+                          aws_access_key_id=access, aws_secret_access_key=secret)
+    active_rows = client.table("videos").select("id,scenes,script,metadata,status").in_("status", ["pending", "rendering"]).limit(500).execute().data or []
+    active = {str(row.get("id")) for row in active_rows}
+    targets = []
+    token = None
+    while True:
+        args = {"Bucket": bucket, "Prefix": "renders/ai-tmp/"}
+        if token:
+            args["ContinuationToken"] = token
+        page = s3.list_objects_v2(**args)
+        for item in page.get("Contents", []):
+            key = str(item.get("Key") or "")
+            parts = key.split("/")
+            modified = item.get("LastModified")
+            owner = parts[2] if len(parts) > 2 else ""
+            if (len(parts) >= 4 and owner not in active and key.endswith(".mp4") and modified and
+                    now - modified >= minimum_age):
+                targets.append(item)
+        if not page.get("IsTruncated"):
+            break
+        token = page.get("NextContinuationToken")
+    if targets and not dry_run:
+        s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": item["Key"]} for item in targets]})
+    print(f"[retention] AI staging sweep: {len(targets)} {'would be removed' if dry_run else 'removed'}", flush=True)
+    return len(targets)
+
+
 def delete_one_failed_video(client: Any, video_id: str, expected_title: str) -> None:
     """Owner-authorized maintenance removal of one exact failed, unuploaded job."""
     from studio_master import MASTER_BUCKET, bucket_exists
@@ -455,6 +495,7 @@ def main() -> None:
     print("[retention] eligible", eligible, "of", len(rows), flush=True)
     cleanup_orphan_media(client, now, args.dry_run, has_master_bucket=has_master_bucket,
                          minimum_age=timedelta(minutes=15) if args.reclaim_orphans_now else timedelta(hours=24))
+    sweep_ai_tmp(client, now, args.dry_run)
     if failed:
         raise RuntimeError(f"Retention failed for {failed} production(s).")
 

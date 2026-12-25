@@ -28,6 +28,13 @@ def main() -> int:
     from urllib.parse import urlparse
     print("PROJECT:", urlparse(url).hostname, flush=True)
     client = create_client(url, key)
+    print("MODAL CONFIG:", {"endpoint_present": bool(os.getenv("MODAL_ENDPOINT_URL", "").strip()),
+                             "token_present": bool(os.getenv("LENXIQ_MODAL_AUTH_TOKEN", "").strip())}, flush=True)
+    try:
+        client.table("modal_usage_ledger").select("id").limit(1).execute()
+        print("OK: Modal usage ledger is ready (no credits spent).", flush=True)
+    except Exception as error:
+        print("NOTICE: Modal usage ledger is unavailable:", type(error).__name__, flush=True)
     try:
         response = client.table("videos").select("id,title,status,created_at").limit(1).execute()
         print("OK: Studio videos table is readable; database returned", len(response.data or []), "sample rows (contents hidden).")
