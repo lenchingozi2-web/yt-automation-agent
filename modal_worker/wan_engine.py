@@ -6,8 +6,6 @@ supports text-to-video for a chunk's first beat and image-to-video for each
 subsequent beat, using the previous generated clip's clean final frame in RAM.
 """
 
-from __future__ import annotations
-
 import hmac
 import os
 import re
@@ -45,10 +43,11 @@ GPU_IMAGE = (
         "torch==2.8.0",
         "torchvision==0.23.0",
         "diffusers==0.40.0",
-        "transformers==4.57.1",
+        "transformers==5.24.1",
+        "tokenizers==0.23.3",
         "accelerate==1.12.0",
-        "huggingface_hub==0.36.0",
-        "safetensors==0.6.2",
+        "huggingface_hub==1.33.0",
+        "safetensors==0.8.0",
         "sentencepiece==0.2.1",
         "ftfy==6.3.1",
         "regex==2025.11.3",
