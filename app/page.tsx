@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
-import { LoaderCircle, Moon, Newspaper, Plus, Sun } from "lucide-react";
+import { BarChart3, Clapperboard, Film, FolderOpen, LoaderCircle, Moon, Newspaper, Plus, Sun } from "lucide-react";
 import { getSupabaseClient } from "@/src/lib/supabase";
 import { DEFAULT_FEMALE_CO_HOST_AVATAR_KEY, DEFAULT_USER_HOST_AVATAR_KEY, normalizeDraft, normalizeVideo, toSafeMessage, type Draft, type StudioVideo } from "@/src/lib/studio";
 import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
@@ -18,7 +18,7 @@ type Quota = { used: number; limit: number };
 type QueueData = { videos: StudioVideo[]; quota: Quota; version?: string | null };
 type QueueResponse = QueueData | { unchanged: true; version: string };
 type InstallEvent = Event & { prompt: () => Promise<unknown> };
-type MobileSection = "overview" | "create" | "assets" | "queue";
+type MobileSection = "overview" | "create" | "assets" | "queue" | "briefing";
 
 function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit) => Promise<T>) {
   const [data, setData] = useState<QueueData | null>(null);
@@ -117,7 +117,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   const [draft, setDraft] = useState<Draft | null>(null);
   const [topic, setTopic] = useState("");
   const [editorFeedback, setEditorFeedback] = useState<Feedback | null>(null);
-  const [workflowMode, setWorkflowMode] = useState<"auto" | "custom" | "podcast">("auto");
+  const [workflowMode, setWorkflowMode] = useState<"auto" | "cinema" | "custom" | "podcast">("auto");
   const [mobileSection, setMobileSection] = useState<MobileSection>("overview");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [r2Assets, setR2Assets] = useState<{ file_key: string; folder: string; display_name: string }[]>([]);
@@ -136,12 +136,13 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     return result as T;
   }, []);
   const { data, storage, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo } = useWorkspace(user, request);
-  const modeLabel = workflowMode === "auto" ? "Auto Video" : workflowMode === "custom" ? "Custom Video" : "Podcast Studio";
+  const modeLabel = workflowMode === "auto" ? "Auto Video" : workflowMode === "cinema" ? "AI Cinema" : workflowMode === "custom" ? "Custom Video" : "Podcast Studio";
   const sectionCopy: Record<MobileSection, { title: string; description: string }> = {
     overview: { title: "Overview", description: "Your production status and studio resources." },
     create: { title: "Create video", description: "Prepare a new video for review and rendering." },
     queue: { title: "Production queue", description: "Review renders, manage drafts, and approve uploads." },
     assets: { title: "Asset library", description: "Manage the media used in your productions." },
+    briefing: { title: "Daily briefing", description: "Review researched stories before creating a production." },
   };
 
   useEffect(() => {
@@ -207,12 +208,12 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   type GenerateResult = { draft: Draft; video?: StudioVideo; message: string; note?: string };
   type RenderResult = { message: string; note?: string; video?: StudioVideo };
 
-  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"]) {
+  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }) {
     return action("generate", async () => {
       setTopic(prompt);
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, skip_source_verification: customCreation && !podcastMode });
+      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, skip_source_verification: customCreation && !podcastMode, ...aiSettings });
       if (review || !result.video) {
-        edit({ ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode });
+        edit({ ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, ...aiSettings });
         if (!review) {
           draftId.current = requestId;
           setEditorFeedback({ kind: "error", message: result.message, detail: result.note });
@@ -321,7 +322,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
           <Brand />
           <nav className="workspace-nav" aria-label="Workspace navigation">
             <label className="workspace-menu"><span>Workspace</span><select aria-label="Choose workspace" value={mobileSection} onChange={(event) => setMobileSection(event.target.value as MobileSection)}>
-              <option value="overview">Overview</option><option value="create">Create video</option><option value="queue">Production queue</option><option value="assets">Asset library</option>
+              <option value="overview">Overview</option><option value="create">Create video</option><option value="queue">Production queue</option><option value="briefing">Daily Briefing</option><option value="assets">Asset library</option>
             </select></label>
             <Link href="/briefing" className="briefing-link"><Newspaper size={16} /> Daily Briefing</Link>
           </nav>
@@ -339,7 +340,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         </section>
         <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
         <section className="workspace-view" hidden={mobileSection !== "overview"}>
-          <StudioOverview quota={data?.quota} storage={storage} storageLoading={storageLoading} error={!!error} busy={busy}
+          <StudioOverview request={request} quota={data?.quota} storage={storage} storageLoading={storageLoading} error={!!error} busy={busy}
             refreshStorage={() => void refreshStorage()} cleanup={() => void action("cleanup", async () => {
               const result = await request<{ message: string }>("/api/storage", { method: "POST" });
               setFeedback({ kind: "success", message: result.message });
@@ -348,6 +349,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         <section className="workspace-view" hidden={mobileSection !== "assets"}>
           <R2AssetManager request={request} onAssets={rememberAssets} onCreatePodcast={createPodcastFromAsset} />
         </section>
+        <section className="workspace-view" hidden={mobileSection !== "briefing"}><div className="panel briefing-shortcut"><Newspaper size={24} /><div><h2>Daily Briefing</h2><p>Choose a researched story, verify its sources, and send it to Create.</p></div><Link className="button button-primary" href="/briefing">Open briefing</Link></div></section>
         <section className="workspace-view" hidden={mobileSection !== "create"}>
           <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
         </section>
@@ -359,6 +361,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
           />
         </section>
       </main>
+      <nav className="mobile-bottom-nav" aria-label="Studio navigation">{([["overview", BarChart3, "Overview"], ["create", Clapperboard, "Create"], ["queue", Film, "Queue"], ["briefing", Newspaper, "Briefings"], ["assets", FolderOpen, "Assets"]] as const).map(([value, Icon, label]) => <button type="button" key={value} className={mobileSection === value ? "active" : ""} onClick={() => setMobileSection(value)}><Icon size={19} /><span>{label}</span></button>)}</nav>
       <footer className="studio-footer"><span>LenxiQ Studio</span><PolicyLinks /></footer>
       {draft && <SceneEditor draft={draft} assets={r2Assets} change={setDraft} busy={busy} close={() => setDraft(null)}
         save={() => void saveDraft()} regenerate={() => void regenerate()} feedback={editorFeedback} />}

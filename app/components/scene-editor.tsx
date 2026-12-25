@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Clapperboard, LoaderCircle, Plus, RefreshCw, Trash2, X } from "lucide-react";
-import type { Draft, Scene } from "@/src/lib/studio";
+import type { AiBeatSource, Draft, Scene } from "@/src/lib/studio";
 import { MAX_VIDEO_SECONDS, MAX_VIDEO_SCENES } from "@/src/lib/studio-limits";
 import { Modal, Notice, type Feedback } from "./studio-shell";
 import { StudioPicker } from "./studio-picker";
@@ -17,6 +17,11 @@ export function SceneEditor({ draft, assets, change, busy, close, save, regenera
   function updateScene(index: number, patch: Partial<Scene>) {
     updateScenes(draft.scenes.map((scene, i) => i === index ? { ...scene, ...patch } : scene));
   }
+  function updateBeat(sceneIndex: number, beatIndex: number, patch: Partial<NonNullable<Scene["ai_beats"]>[number]>) {
+    const beats = draft.scenes[sceneIndex].ai_beats || [];
+    updateScene(sceneIndex, { ai_beats: beats.map((beat) => beat.beat_index === beatIndex ? { ...beat, ...patch } : beat) });
+  }
+  const sourceLabel: Record<AiBeatSource, string> = { ai_t2v: "AI T2V", ai_i2v_chain: "AI I2V Chain", pixabay: "Pixabay", ken_burns: "Ken Burns", custom: "Custom" };
   function moveScene(index: number, offset: number) {
     const next = [...draft.scenes];
     const [scene] = next.splice(index, 1);
@@ -90,6 +95,7 @@ export function SceneEditor({ draft, assets, change, busy, close, save, regenera
               {(scene.source_override === "custom_clip" || scene.custom_clip) && <label>R2 clip<StudioPicker value={scene.custom_clip || ""} onChange={(value) => updateScene(index, { custom_clip: value || undefined })} options={[{ value: "", label: "Choose a clip…" }, ...assets.filter((asset) => asset.folder === "custom-clips" && /\.(mp4|mov|webm|m4v)$/i.test(asset.file_key)).map((asset) => ({ value: asset.file_key, label: asset.display_name }))]} ariaLabel="R2 clip" /></label>}
               <label className="checkbox"><input type="checkbox" checked={scene.pixabay_fallback === true} onChange={(event) => updateScene(index, { pixabay_fallback: event.target.checked })} /> Allow Pixabay if the custom source is unavailable</label>
             </div>}
+            {!!scene.ai_beats?.length && <section className="ai-beats" aria-label={`AI visual beats for scene ${index + 1}`}><h4>AI storyboard beats <small>Tap a source to save credits</small></h4>{scene.ai_beats.map((beat) => <details className="ai-beat" key={beat.beat_index} open><summary><span>Beat {beat.beat_index + 1} · {beat.duration_sec}s</span><span className="source-badge">{sourceLabel[beat.source]}</span></summary><label>Visual prompt<textarea rows={2} value={beat.prompt} onChange={(event) => updateBeat(index, beat.beat_index, { prompt: event.target.value })} /></label><div className="beat-actions">{(["ai_t2v", "ai_i2v_chain", "pixabay", "ken_burns"] as AiBeatSource[]).map((source) => <button type="button" className="text-button" key={source} aria-pressed={beat.source === source} onClick={() => updateBeat(index, beat.beat_index, { source })}>{sourceLabel[source]}</button>)}</div></details>)}</section>}
           </section>)}
           <button type="button" className="button button-secondary" disabled={draft.scenes.length >= MAX_VIDEO_SCENES} onClick={() => updateScenes([
             ...draft.scenes, { scene_number: draft.scenes.length + 1, narration: "", search_queries: ["cinematic b-roll"] },
