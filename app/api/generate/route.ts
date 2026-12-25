@@ -4,6 +4,12 @@ import { researchedDraft } from "@/src/lib/studio-research";
 import { MAX_VIDEO_SECONDS, validVideoDuration } from "@/src/lib/studio-limits";
 import { getResearchIdea, markBriefingQueued, queueBriefingResearch } from "@/src/lib/studio-briefing";
 import { archivedUpload, dispatchStudioWorker, errorResponse, findVideo, jobIdOf, quotaOf, recentTitles, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
+import { evaluateModalBudgetGate } from "@/src/lib/studio-ai-budget";
+import { directAiCinema } from "@/src/lib/studio-ai-director";
+import { modalRequestId } from "@/src/lib/studio-ai-request";
+import type { AiCinemaStrategy, AiVideoTier, Draft } from "@/src/lib/studio";
+import { validAiCinemaDuration } from "@/src/lib/studio-limits";
+import type { ClipAudioMode, CustomVideoTemplate, FootageFillMode } from "@/src/lib/custom-video-templates";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -13,6 +19,8 @@ export async function POST(request: Request) {
     const { client, userId } = await studioContext(request);
     const body = await requestObject(request);
     const autoRender = body.autoRender === true;
+    const podcastMode = body.podcast_mode === true;
+    const customCreation = body.custom_creation === true && !podcastMode;
     const storyId = jobIdOf(body.researchIdeaId);
     if (body.researchIdeaId !== undefined && !storyId) throw new StudioRequestError("Choose a valid briefing story.", 400);
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
@@ -32,9 +40,10 @@ export async function POST(request: Request) {
       const quota = await quotaOf(client);
       if (quota.used >= quota.limit) return NextResponse.json({ ok: false, error: "Daily production allowance reached. You can retry existing failed videos." }, { status: 429 });
     }
-    const podcastMode = body.podcast_mode === true;
+    const aiCinemaMode = body.ai_cinema_mode === true && !customCreation && !podcastMode && !storyId;
     if (storyId && !podcastMode && !validVideoDuration(body.duration)) throw new StudioRequestError("Select a video length between 1 and 30 minutes before drafting this story.", 400);
     const seconds = podcastMode ? Math.max(60, Math.round(Number(body.duration) || 60)) : Math.round(Math.max(60, Math.min(MAX_VIDEO_SECONDS, Number(body.duration) || 180)));
+    if (aiCinemaMode && !validAiCinemaDuration(seconds)) throw new StudioRequestError("AI Cinema supports durations from 1 to 10 minutes.", 400);
     const format = body.format === "9:16" ? "9:16" : "16:9";
     const story = storyId ? await getResearchIdea(client, storyId) : undefined;
     const brief = story ? "Create a video script from this story. Naturally cite its references in the voiceover and append the exact URLs to the YouTube description." : prompt;
@@ -45,20 +54,44 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, video: normalizeVideo(saved),
         message: "Video preparation queued from completed daily research.", note: dispatch.note }, { status: 202 });
     }
-    const customCreation = body.custom_creation === true && !podcastMode;
-    const draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story, customCreation && body.skip_source_verification === true),
+    let draft: Draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story, customCreation && body.skip_source_verification === true),
       custom_creation: body.custom_creation === true || body.podcast_mode === true,
       podcast_mode: podcastMode,
       podcast_cutaway_mode: body.podcast_cutaway_mode === "sparse_cutaways" ? "sparse_cutaways" : "hosts_only",
-      template: customCreation && body.template && typeof body.template === "object" ? body.template : undefined,
-      clip_audio_mode: customCreation && ["keep_native", "replace_tts", "hybrid"].includes(String(body.clip_audio_mode)) ? body.clip_audio_mode : undefined,
-      footage_fill_mode: customCreation && ["custom_only", "auto_fill_shortage", "augment_scenes"].includes(String(body.footage_fill_mode)) ? body.footage_fill_mode : undefined };
-    if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft });
+      template: customCreation && body.template && typeof body.template === "object" ? body.template as CustomVideoTemplate : undefined,
+      clip_audio_mode: customCreation && ["keep_native", "replace_tts", "hybrid"].includes(String(body.clip_audio_mode)) ? body.clip_audio_mode as ClipAudioMode : undefined,
+      footage_fill_mode: customCreation && ["custom_only", "auto_fill_shortage", "augment_scenes"].includes(String(body.footage_fill_mode)) ? body.footage_fill_mode as FootageFillMode : undefined };
+    let aiBudgetNote = "";
+    if (aiCinemaMode) {
+      const quality: AiVideoTier = body.ai_video_tier === "hd_720p" ? "hd_720p" : "eco_480p";
+      const strategy: AiCinemaStrategy = body.ai_strategy === "hook_only" || body.ai_strategy === "full_cinema" ? body.ai_strategy : "hybrid";
+      const fallbackOnCap = body.ai_fallback_on_cap !== false;
+      const includePresenter = body.ai_include_presenter === true;
+      const gate = await evaluateModalBudgetGate({ durationMinutes: Math.ceil(seconds / 60), quality, mode: strategy, format,
+        requestId: modalRequestId("generate", userId, requestId, { prompt, seconds, format, quality, strategy }),
+        videoId: requestId || null, ai_fallback_on_cap: fallbackOnCap }, client);
+      if (!gate.allowed && gate.action === "block") {
+        throw new StudioRequestError("AI Cinema is unavailable because the $26.50 monthly safe budget would be exceeded. Disable AI Cinema or enable fallback to continue with non-AI visuals.", 402);
+      }
+      if (!gate.allowed) {
+        draft = { ...draft, ai_cinema_mode: false, ai_video_tier: quality, ai_strategy: strategy,
+          ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter, ai_style_bible: "",
+          scenes: draft.scenes.map(scene => ({ ...scene, ai_beats: undefined })) };
+        aiBudgetNote = "The monthly Modal safe budget cap was reached; this draft will use non-AI visuals instead.";
+      } else {
+        draft = await directAiCinema({ ...draft, ai_cinema_mode: true, ai_video_tier: quality, ai_strategy: strategy,
+          ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, { tier: quality, strategy, includePresenter });
+        if (gate.warning) aiBudgetNote = "Modal usage is at or above the $22 soft-warning threshold; this request was reserved under the $26.50 safe cap.";
+      }
+    }
+    if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft,
+      ...(aiBudgetNote ? { note: aiBudgetNote } : {}) });
     try {
       const saved = await safeInsertVideo(client, draft, userId, requestId);
       if (storyId) await markBriefingQueued(client, storyId);
       const dispatch = await dispatchStudioWorker();
-      return NextResponse.json({ ok: true, draft, video: normalizeVideo(saved), message: "Video queued automatically.", note: dispatch.note });
+      return NextResponse.json({ ok: true, draft, video: normalizeVideo(saved), message: "Video queued automatically.",
+        note: [dispatch.note, aiBudgetNote].filter(Boolean).join(" ") });
     } catch (error) {
       console.error("Studio could not queue generated draft", error);
       if (storyId) throw error;

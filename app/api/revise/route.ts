@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { footageSearches, footageSubject, normalizeDraft, normalizeVideo, revisionMode, revisionTarget } from "@/src/lib/studio";
 import { rewriteScene } from "@/src/lib/studio-research";
 import { dispatchStudioWorker, errorResponse, findVideo, jobIdOf, quotaOf, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
+import { evaluateModalBudgetGate, MODAL_BEAT_SECONDS } from "@/src/lib/studio-ai-budget";
+import { directAiCinemaScene } from "@/src/lib/studio-ai-director";
+import { modalRequestId } from "@/src/lib/studio-ai-request";
+import { validAiCinemaDuration } from "@/src/lib/studio-limits";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 140;
@@ -39,6 +43,24 @@ export async function POST(request: Request) {
     const scene = draft.scenes[sceneNumber - 1];
     const queries = manualQueries ? [...new Set(manualQueries.split(",").map((term) => term.trim()).filter(Boolean))].slice(0, 5) : undefined;
     if (manualQueries && !queries?.length) throw new StudioRequestError("Enter at least one footage search term.", 400);
+    const aiSceneRevision = video.ai_cinema_mode === true && (mode === "visual" || mode === "rewrite");
+    const sceneDuration = Math.max(1, Number(scene.estimated_duration) || 15);
+    const sceneAiBeats = Math.ceil(sceneDuration / MODAL_BEAT_SECONDS);
+    let aiBudgetFallback = false;
+    let aiBudgetNote = "";
+    if (aiSceneRevision) {
+      if (!validAiCinemaDuration(video.duration_seconds)) throw new StudioRequestError("AI Cinema revisions require a video duration between 1 and 10 minutes.", 400);
+      const quality = video.ai_video_tier === "hd_720p" ? "hd_720p" : "eco_480p";
+      const gate = await evaluateModalBudgetGate({ durationMinutes: Math.max(1, Math.ceil(sceneDuration / 60)), format: video.format,
+        quality, mode: "full_cinema", aiBeatCount: Math.min(sceneAiBeats, Math.max(1, Math.ceil(sceneDuration / 60)) * 12),
+        requestId: modalRequestId("revise", userId, requestId, { videoId: id, sceneNumber, mode, direction, narration, queries }),
+        videoId: requestId, ai_fallback_on_cap: video.ai_fallback_on_cap !== false }, client);
+      if (!gate.allowed && gate.action === "block") {
+        throw new StudioRequestError("AI Cinema is unavailable because the $26.50 monthly safe budget would be exceeded. Enable fallback to continue with non-AI visuals.", 402);
+      }
+      aiBudgetFallback = !gate.allowed;
+      if (gate.allowed && gate.warning) aiBudgetNote = "Modal usage is at or above the $22 soft-warning threshold; this request was reserved under the $26.50 safe cap.";
+    }
     if (mode === "visual") {
       const subject = footageSubject(direction);
       scene.search_queries = queries || (subject ? [subject] : footageSearches(scene, direction));
@@ -58,6 +80,25 @@ export async function POST(request: Request) {
       draft.scenes[sceneNumber - 1] = { ...result.scene, chapter_title: scene.chapter_title,
         footage_override: !!queries, source_ids: result.scene.source_ids?.map((id) => ids.get(id)!) };
     }
+    if (aiSceneRevision) {
+      const target = draft.scenes[sceneNumber - 1];
+      const prior = scene.ai_beats || [];
+      const firstBeatIndex = prior.length ? Math.min(...prior.map(beat => beat.beat_index)) :
+        Math.ceil(draft.scenes.slice(0, sceneNumber - 1).reduce((sum, item) => sum + (item.estimated_duration || 15), 0) / MODAL_BEAT_SECONDS) + 1;
+      if (aiBudgetFallback) {
+        target.ai_beats = Array.from({ length: sceneAiBeats }, (_, offset) => ({
+          beat_index: firstBeatIndex + offset, source: "pixabay" as const,
+          prompt: target.search_queries.join(", ") || target.narration.slice(0, 220),
+          duration_sec: Math.min(MODAL_BEAT_SECONDS, Math.max(1, sceneDuration - offset * MODAL_BEAT_SECONDS)),
+        }));
+        aiBudgetNote = "The monthly Modal safe budget cap was reached; this revision uses non-AI visuals.";
+      } else {
+        const directed = await directAiCinemaScene({ ...target, visual_notes: [target.visual_notes, direction].filter(Boolean).join(". ") }, {
+          title: draft.title, styleBible: video.ai_style_bible || "", includePresenter: video.ai_include_presenter,
+        });
+        target.ai_beats = directed.map((beat, offset) => ({ ...beat, beat_index: firstBeatIndex + offset }));
+      }
+    }
     let source = video;
     const visited = new Set([id]);
     while (source.revision && !source.revision.root_id && !visited.has(source.revision.parent_id)) {
@@ -71,7 +112,8 @@ export async function POST(request: Request) {
       parent_id: id, root_id: rootId, scene_number: sceneNumber, mode, original_media: originalMedia,
     });
     const dispatch = await dispatchStudioWorker();
-    return NextResponse.json({ ok: true, video: normalizeVideo(saved), message: "Scene " + sceneNumber + " revision queued under the original video.", note: dispatch.note });
+    return NextResponse.json({ ok: true, video: normalizeVideo(saved), message: "Scene " + sceneNumber + " revision queued under the original video.",
+      note: [dispatch.note, aiBudgetNote].filter(Boolean).join(" ") });
   } catch (error) {
     if (statusFor(error) >= 500) console.error("Studio revision failed", error);
     return NextResponse.json(errorResponse(error), { status: statusFor(error), headers: { "Cache-Control": "no-store" } });
