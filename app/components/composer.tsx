@@ -119,7 +119,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       <label>{mode === "generate" ? (podcastMode ? "Podcast title or topic" : "Video brief") : "Your full video content — paste everything once"}
         {mode === "generate"
           ? <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} minLength={3} maxLength={4000} required
-              placeholder="Explain how medical students can use active recall. Include a practical example." />
+              placeholder="Describe your video topic, paste a script, or drop key talking points..." />
           : <textarea value={script} onChange={(event) => setScript(event.target.value)} required
               placeholder={"Title: My YouTube tutorial\nDuration: 20 minutes\nFormat: 16:9\nThumbnail: Build Your AI Engine\n\n## Scene 1 — Opening\nNarration:\nImagine making videos automatically...\nVisuals:\nA phone displaying a production dashboard\n\n## Scene 2 — How it works\nNarration:\nFirst, create a GitHub repository..."} rows={12} />}
       </label>

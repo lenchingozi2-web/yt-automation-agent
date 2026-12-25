@@ -35,7 +35,6 @@ export function StudioOverview({ quota, storage, storageLoading, error, busy, re
   const bytes = availableBuckets.reduce((total, bucket) => total + bucket.bytes, 0);
   const incomplete = storage?.buckets.some(bucket => !bucket.available || bucket.partial || bucket.error) ?? false;
   const budget = storage?.budget_bytes ?? STUDIO_STORAGE_BUDGET_BYTES;
-  const complete = !!storage && availableBuckets.length > 0 && !incomplete;
   const percent = Math.max(0, Math.min(100, Math.round(bytes / budget * 100)));
   const usedLabel = storageLoading && !storage ? "Checking…" : availableBuckets.length
     ? (incomplete ? "≥ " : "") + (bytes / MIB).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " MiB"
@@ -57,23 +56,8 @@ export function StudioOverview({ quota, storage, storageLoading, error, busy, re
         <p>Resets at midnight WAT</p>
       </article>
       <article className={"metric resource-modal" + (aiBudget && aiBudget.monthly_committed_usd >= aiBudget.soft_warning_usd ? " metric-warning" : "")}><div className="metric-label"><Zap size={17} /> Modal AI Free Credit</div><strong>${(aiBudget?.monthly_committed_usd ?? 0).toFixed(2)} / $26.50</strong><div className="storage-track"><div className="storage-fill" style={{ width: `${Math.min(100, (aiBudget?.monthly_committed_usd ?? 0) / 26.5 * 100)}%` }} /></div><p>{aiBudget ? `$${aiBudget.remaining_safe_budget_usd.toFixed(2)} safe budget left · ~${aiBudget.estimated_remaining_videos?.one_minute?.eco_480p?.count ?? 0} 1-min / ${aiBudget.estimated_remaining_videos?.ten_minute?.eco_480p?.count ?? 0} 10-min Eco videos` : "Budget unavailable"}</p><small>$28 platform cap · $30 free credit</small></article>
-      <article className="metric"><div className="metric-label"><HardDrive size={17} /> Supabase Media</div><strong>{usedLabel} / 900 MiB</strong><div className="storage-track"><div className="storage-fill" style={{ width: `${percent}%` }} /></div><p>Review copies, thumbnails, and private masters</p></article>
+      <article className="metric metric-supabase"><div className="metric-label"><HardDrive size={17} /> Supabase Media</div><strong>{usedLabel} / 900 MiB</strong><div className="storage-track"><div className="storage-fill" style={{ width: `${percent}%` }} /></div><p>Review copies, thumbnails, and private masters</p><button type="button" className="text-button storage-toggle" aria-expanded={showStorage} aria-controls="storage-details" onClick={() => setShowStorage(value => !value)}>Storage details <ChevronDown aria-hidden="true" size={15} className={showStorage ? "storage-chevron-open" : ""} /></button></article>
       <article className="metric"><div className="metric-label"><HardDrive size={17} /> Cloudflare R2 Storage</div><strong>{(r2Bytes / 1_000_000_000).toFixed(2)} / 9.00 GB</strong><div className="storage-track"><div className="storage-fill" style={{ width: `${Math.min(100, r2Bytes / 9_000_000_000 * 100)}%` }} /></div><p>Custom clips, avatars, audio, and podcast sources</p></article>
-      <article className="metric metric-storage">
-        <div className="metric-label"><HardDrive size={17} /> Media storage</div>
-        <div className="storage-usage"><strong>{usedLabel}</strong>{availableBuckets.length > 0 && <span>of {(budget / MIB).toFixed(0)} MiB</span>}</div>
-        {complete && <>
-          <div className="storage-track" role="progressbar" aria-label="Media storage used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-            <div className={percent >= 90 ? "storage-fill storage-fill-warning" : "storage-fill"} style={{ width: `${percent}%` }} />
-          </div>
-          <p>{Math.max(0, (budget - bytes) / MIB).toFixed(1)} MiB available</p>
-        </>}
-        {incomplete && <p role="status">Partial inventory</p>}
-        <button type="button" className="text-button storage-toggle" aria-expanded={showStorage} aria-controls="storage-details"
-          onClick={() => setShowStorage(value => !value)}>
-          Storage details <ChevronDown aria-hidden="true" size={15} className={showStorage ? "storage-chevron-open" : ""} />
-        </button>
-      </article>
       <section className="metric storage-details" id="storage-details" hidden={!showStorage} aria-label="Storage details">
         {storage && <dl className="storage-breakdown">
           {storage.buckets.map(bucket => <div key={bucket.name}><dt>{bucketLabel[bucket.name] || bucket.name}</dt><dd>{bucket.available ? `${(bucket.bytes / MIB).toFixed(1)} MiB · ${bucket.count} files${bucket.partial ? " (partial)" : ""}` : "Unavailable"}</dd></div>)}
