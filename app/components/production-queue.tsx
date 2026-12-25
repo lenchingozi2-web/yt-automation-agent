@@ -6,7 +6,7 @@ import { communityPostFor, formatLagosPublishInput, formatYouTubeTime, parseLago
 import { Modal, Notice, type Feedback } from "./studio-shell";
 import { StudioPicker } from "./studio-picker";
 
-const FILTERS = ["All", "In progress", "Ready", "Needs attention"] as const;
+const FILTERS = ["All", "Rendering", "Ready for Review", "Published", "Attention"] as const;
 type Filter = typeof FILTERS[number];
 const PAGE_SIZE = 8;
 const dateFormat = new Intl.DateTimeFormat("en-NG", { day: "numeric", month: "short", timeZone: "Africa/Lagos" });
@@ -23,26 +23,26 @@ function renderTime(video: StudioVideo) {
 }
 
 function videoState(video: StudioVideo) {
-  if (video.status === "failed") return { label: video.revision ? "Revision failed" : "Render failed", tone: "error", filter: "Needs attention" };
-  if (video.status === "rendering") return { label: video.revision ? "Rendering revision" : video.progress_note?.startsWith("Writing the selected video") ? "Writing script" : "Rendering", tone: "active", filter: "In progress" };
-  if (video.status === "pending") return { label: video.revision ? "Revision queued" : "Queued", tone: "muted", filter: "In progress" };
+  if (video.status === "failed") return { label: video.revision ? "Revision failed" : "Render failed", tone: "error", filter: "Attention" };
+  if (video.status === "rendering") return { label: video.revision ? "Rendering revision" : video.progress_note?.startsWith("Writing the selected video") ? "Writing script" : "Rendering", tone: "active", filter: "Rendering" };
+  if (video.status === "pending") return { label: video.revision ? "Revision queued" : "Queued", tone: "muted", filter: "Rendering" };
   if (video.youtube_url && video.thumbnail_publish_status === "failed") {
-    return { label: "Thumbnail needs attention", tone: "error", filter: "Needs attention" };
+    return { label: "Thumbnail needs attention", tone: "error", filter: "Attention" };
   }
   if (video.youtube_url) {
-    if (["completed", "skipped"].includes(video.promotion_status ?? "")) return { label: "Cleaning up Studio copy", tone: "active", filter: "In progress" };
-    if (promotionAvailable(video)) return { label: video.promotion_status === "in_progress" ? "Promotion in progress" : "Uploaded · Promotion optional", tone: "success", filter: "Ready" };
-    return { label: "Uploaded to YouTube", tone: "success", filter: "Ready" };
+    if (["completed", "skipped"].includes(video.promotion_status ?? "")) return { label: "Cleaning up Studio copy", tone: "active", filter: "Published" };
+    if (promotionAvailable(video)) return { label: video.promotion_status === "in_progress" ? "Promotion in progress" : "Uploaded · Promotion optional", tone: "success", filter: "Published" };
+    return { label: "Uploaded to YouTube", tone: "success", filter: "Published" };
   }
 
-  if (video.publish_status === "uploading") return { label: "Uploading to YouTube", tone: "active", filter: "In progress" };
-  if (video.publish_status === "pending") return { label: "Upload queued", tone: "active", filter: "In progress" };
-  if (video.publish_status === "upload_uncertain") return { label: "Check YouTube Studio", tone: "error", filter: "Needs attention" };
-  if (video.publish_status === "failed") return { label: "Upload needs attention", tone: "error", filter: "Needs attention" };
-  if (["auth_required", "not_configured"].includes(video.publish_status ?? "")) return { label: "YouTube reconnect required", tone: "error", filter: "Needs attention" };
-  if (video.publish_status === "retry") return { label: "Upload retry scheduled", tone: "error", filter: "Needs attention" };
-  if (video.video_url && !video.publish_approved_at) return { label: "Ready for review", tone: "success", filter: "Ready" };
-  return { label: "MP4 ready", tone: "success", filter: "Ready" };
+  if (video.publish_status === "uploading") return { label: "Uploading to YouTube", tone: "active", filter: "Rendering" };
+  if (video.publish_status === "pending") return { label: "Upload queued", tone: "active", filter: "Rendering" };
+  if (video.publish_status === "upload_uncertain") return { label: "Check YouTube Studio", tone: "error", filter: "Attention" };
+  if (video.publish_status === "failed") return { label: "Upload needs attention", tone: "error", filter: "Attention" };
+  if (["auth_required", "not_configured"].includes(video.publish_status ?? "")) return { label: "YouTube reconnect required", tone: "error", filter: "Attention" };
+  if (video.publish_status === "retry") return { label: "Upload retry scheduled", tone: "error", filter: "Attention" };
+  if (video.video_url && !video.publish_approved_at) return { label: "Ready for review", tone: "success", filter: "Ready for Review" };
+  return { label: "MP4 ready", tone: "success", filter: "Ready for Review" };
 }
 
 function downloadUrl(video: StudioVideo) {
@@ -57,7 +57,14 @@ function formattedDuration(video: StudioVideo) {
 }
 
 function workflowLabel(video: StudioVideo) {
-  return video.podcast_mode ? "Podcast Studio" : video.custom_creation ? "Custom Video" : "Auto Video";
+  return video.ai_cinema_mode ? "AI Cinema" : video.podcast_mode ? "Podcast Studio" : video.custom_creation ? "Custom Video" : "Auto Video";
+}
+
+function progressStep(video: StudioVideo) {
+  if (video.status === "pending") return 1;
+  if (video.status === "rendering") return video.progress_note?.toLowerCase().includes("visual") ? 2 : 1;
+  if (video.status === "completed" || video.video_url) return 4;
+  return 0;
 }
 
 function Thumbnail({ video }: { video: StudioVideo }) {
@@ -367,6 +374,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
             <div className="video-meta"><span className={"status status-" + state.tone}>{state.label}</span><span className="mode-badge">{workflowLabel(latest)}</span><span>{latest.format}</span>{dateOf(latest.created_at) && <span>{dateOf(latest.created_at)}</span>}{latest.automation === "daily" && <span title="Created by the scheduled GitHub Actions producer">Scheduled automatically</span>}</div>
             <h3>{latest.title}</h3>
             {latest.revision && <p>Scene {latest.revision.scene_number} revision{renderedIn && " · Rendered in " + renderedIn}</p>}
+            <div className="queue-progress" aria-label="Audio, Visuals, Stitch, Ready progress">{["Audio", "Visuals", "Stitch", "Ready"].map((step, index) => <span className={index < progressStep(latest) ? "done" : ""} key={step}>{step}</span>)}</div>
             {problem ? <p className="video-problem">{problem}</p> : progress ? <p role="status">{progress}</p>
               : latest.status === "pending" ? <p role="status">Waiting for the render worker{waiting && " since " + waiting}.</p>
               : latest.description ? <p className="video-description">{latest.description}</p> : null}
