@@ -1,15 +1,17 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { normalizeDraft, toSafeMessage, type Draft, type VideoRevision } from "@/src/lib/studio";
-import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS, STUDIO_STORAGE_BUDGET_BYTES, validAiCinemaDuration } from "@/src/lib/studio-limits";
-import { addViewerPrompt } from "./studio-growth";
-import { dispatchWorkflow } from "./studio-dispatch";
+import { normalizeDraft, toSafeMessage, type Draft, type VideoRevision } from "./studio.ts";
+import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS, STUDIO_STORAGE_BUDGET_BYTES, validAiCinemaDuration } from "./studio-limits.ts";
+import { addViewerPrompt } from "./studio-growth.ts";
+import { dispatchWorkflow } from "./studio-dispatch.ts";
+import { normalizeCustomFillMode, toLegacyFootageFillMode, unassignedStrictManualScenes } from "./studio-custom-match.ts";
 
 export class StudioAuthError extends Error { constructor(message = "Please sign in to use Studio.") { super(message); } }
 const url = () => process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || "";
 const anon = () => process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
 const role = () => process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "";
 export class StudioRequestError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  readonly status: number;
+  constructor(message: string, status: number) { super(message); this.status = status; }
 }
 
 export async function studioContext(request: Request): Promise<{ client: SupabaseClient; userId: string }> {
@@ -84,7 +86,8 @@ function scriptPayload(draft: Draft) {
     show_waveform: draft.show_waveform !== false, show_captions: draft.show_captions === true, show_title_card: draft.show_title_card !== false,
     studio_grade: draft.studio_grade !== false, listener_reactions: draft.listener_reactions !== false, audio_mastering: draft.audio_mastering !== false,
     template_id: draft.template_id || null, template: draft.template || null, clip_audio_mode: draft.clip_audio_mode || "hybrid",
-    footage_fill_mode: draft.footage_fill_mode || draft.template?.footage_fill_mode || "auto_fill_shortage",
+    custom_fill_mode: normalizeCustomFillMode(draft.custom_fill_mode, draft.footage_fill_mode || draft.template?.footage_fill_mode),
+    footage_fill_mode: draft.footage_fill_mode || toLegacyFootageFillMode(normalizeCustomFillMode(draft.custom_fill_mode, draft.template?.footage_fill_mode)),
     music_volume: draft.template?.music_volume ?? 0.18, music_ducking: draft.template?.music_ducking ?? 12,
     video_url: "", youtube_url: "", error_message: "" } };
 }
@@ -118,6 +121,13 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
       !validAiCinemaDuration(draft.duration_seconds)) {
     throw new StudioRequestError("AI Cinema supports durations from 1 to 10 minutes.", 400);
   }
+  const customFillMode = normalizeCustomFillMode(draft.custom_fill_mode, draft.footage_fill_mode || draft.template?.footage_fill_mode);
+  if (draft.custom_creation === true && draft.podcast_mode !== true && customFillMode === "strict_manual") {
+    const missingScenes = unassignedStrictManualScenes(draft.scenes);
+    if (missingScenes.length) {
+      throw new StudioRequestError(`Strict manual mode requires an assigned asset for every scene. Assign assets to scene(s): ${missingScenes.join(", ")}.`, 400);
+    }
+  }
   if (draft.scenes.length > MAX_VIDEO_SCENES) throw new StudioRequestError(`Maximum ${MAX_VIDEO_SCENES} scenes per video.`, 400);
   if (!Number.isFinite(draft.duration_seconds) || draft.duration_seconds < MIN_VIDEO_SECONDS ||
       (draft.podcast_mode !== true && draft.duration_seconds > MAX_VIDEO_SECONDS)) {
@@ -140,7 +150,8 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
     avatar_mode: draft.avatar_mode || "off", avatar_asset_key: draft.avatar_asset_key || null,
     audio_track_key: draft.audio_track_key || null, podcast_source_key: draft.podcast_source_key || null,
     template_id: draft.template_id || null, template: draft.template || null, clip_audio_mode: draft.clip_audio_mode || "hybrid",
-    footage_fill_mode: draft.footage_fill_mode || draft.template?.footage_fill_mode || "auto_fill_shortage",
+    custom_fill_mode: customFillMode,
+    footage_fill_mode: draft.footage_fill_mode || toLegacyFootageFillMode(customFillMode),
     music_volume: draft.template?.music_volume ?? 0.18, music_ducking: draft.template?.music_ducking ?? 12, ...(revision ? { revision } : {}) };
   // Actual production table uses scenes JSON and may have no metadata/script columns.
   // Keep custom thumbnail, duration and YouTube metadata alongside the first scene.

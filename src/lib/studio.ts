@@ -1,15 +1,17 @@
 import { MAX_VIDEO_SECONDS } from "./studio-limits.ts";
-import type { ClipAudioMode, CustomVideoTemplate, FootageFillMode } from "./custom-video-templates";
+import type { ClipAudioMode, CustomVideoTemplate, FootageFillMode } from "./custom-video-templates.ts";
+import { normalizeCustomFillMode, toLegacyFootageFillMode, type CustomFillMode, type SceneAssetMatchSource } from "./studio-custom-match.ts";
 
+export type { CustomFillMode, SceneAssetMatchSource };
 export type AiBeatSource = "ai_t2v" | "ai_i2v_chain" | "pixabay" | "ken_burns" | "custom";
 export type AiVideoTier = "eco_480p" | "hd_720p";
 export type AiCinemaStrategy = "hook_only" | "hybrid" | "full_cinema";
 export type AiBeat = { beat_index: number; source: AiBeatSource; prompt: string; duration_sec: number };
-export type Scene = { scene_number: number; narration: string; search_queries: string[]; estimated_duration?: number; source_ids?: number[]; chapter_title?: string; visual_notes?: string; footage_override?: boolean; custom_image?: string; custom_clip?: string; avatar_full?: boolean; pixabay_fallback?: boolean; source_override?: "custom_image" | "custom_clip" | "avatar_full" | "pixabay_fallback"; ai_beats?: AiBeat[] };
+export type Scene = { scene_number: number; narration: string; search_queries: string[]; estimated_duration?: number; source_ids?: number[]; chapter_title?: string; visual_notes?: string; footage_override?: boolean; custom_image?: string; custom_clip?: string; r2_asset_key?: string; asset_manual_pin?: boolean; asset_match_source?: SceneAssetMatchSource; asset_match_score?: number; asset_match_reason?: string; avatar_full?: boolean; pixabay_fallback?: boolean; source_override?: "custom_image" | "custom_clip" | "avatar_full" | "pixabay_fallback"; ai_beats?: AiBeat[] };
 export const DEFAULT_USER_HOST_AVATAR_KEY = "avatars/user_host_avatar.jpg";
 export const DEFAULT_FEMALE_CO_HOST_AVATAR_KEY = "avatars/female_co_presenter.jpg";
 export type PodcastStudioSettings = { host_a_name?: string; host_b_name?: string; speaker_count?: 1 | 2; speaker_layout?: "dynamic_studio" | "wide_only" | "solo_host"; studio_wide_asset_key?: string; host_a_talk_asset_key?: string; host_b_talk_asset_key?: string; studio_theme?: "warm_studio" | "obsidian_studio" | "daylight_loft"; cutaway_r2_keys?: string[]; auto_cutaways?: boolean; show_waveform?: boolean; show_captions?: boolean; show_title_card?: boolean; studio_grade?: boolean; listener_reactions?: boolean; audio_mastering?: boolean };
-export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; thumbnail_asset_key?: string; sources?: ResearchSource[]; community_post?: string; custom_creation?: boolean; podcast_mode?: boolean; ai_cinema_mode?: boolean; ai_video_tier?: AiVideoTier; ai_strategy?: AiCinemaStrategy; ai_style_bible?: string; ai_fallback_on_cap?: boolean; ai_include_presenter?: boolean; podcast_cutaway_mode?: "hosts_only" | "sparse_cutaways"; podcast_host_a_asset_key?: string; podcast_host_b_asset_key?: string; youtube_library?: boolean; avatar_mode?: "off" | "pip" | "full-scene"; avatar_asset_key?: string; audio_track_key?: string; podcast_source_key?: string; template_id?: string; template?: CustomVideoTemplate; clip_audio_mode?: ClipAudioMode; footage_fill_mode?: FootageFillMode } & PodcastStudioSettings;
+export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; thumbnail_asset_key?: string; sources?: ResearchSource[]; community_post?: string; custom_creation?: boolean; podcast_mode?: boolean; ai_cinema_mode?: boolean; ai_video_tier?: AiVideoTier; ai_strategy?: AiCinemaStrategy; ai_style_bible?: string; ai_fallback_on_cap?: boolean; ai_include_presenter?: boolean; podcast_cutaway_mode?: "hosts_only" | "sparse_cutaways"; podcast_host_a_asset_key?: string; podcast_host_b_asset_key?: string; youtube_library?: boolean; avatar_mode?: "off" | "pip" | "full-scene"; avatar_asset_key?: string; audio_track_key?: string; podcast_source_key?: string; template_id?: string; template?: CustomVideoTemplate; clip_audio_mode?: ClipAudioMode; footage_fill_mode?: FootageFillMode; custom_fill_mode?: CustomFillMode } & PodcastStudioSettings;
 export type ResearchSource = { id?: number; title: string; url: string; publisher: string };
 export const PUBMED_SOURCE = /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)\/$/;
 export const ERIC_SOURCE = /^https:\/\/eric\.ed\.gov\/\?id=(E[JD]\d+)$/;
@@ -142,15 +144,29 @@ export function normalizeDraft(value: unknown): Draft {
   const source = { ...savedSettings, ...metadata, ...packed, ...Object.fromEntries(Object.entries(outer).filter(([,v]) => v != null && v !== "")) };
   const nested = objectOf(rawScenes || source.scenes);
   const entries = Array.isArray(rawScenes) ? rawScenes : Array.isArray(source.scenes) ? source.scenes : Array.isArray(nested.scenes) ? nested.scenes : Array.isArray(outer.script) ? outer.script : [];
+  const matchSources = new Set<SceneAssetMatchSource>(["manual", "semantic_llm", "semantic_keyword", "custom_cycle", "pixabay_fallback"]);
   const scenes: Scene[] = entries.map((raw: unknown, index: number) => {
     const r = objectOf(raw);
+    const customImage = safeAssetKey(r.custom_image, "custom-clips") ? r.custom_image as string : undefined;
+    const customClip = safeAssetKey(r.custom_clip, "custom-clips") ? r.custom_clip as string : undefined;
+    const r2Key = safeAssetKey(r.r2_asset_key, "custom-clips") ? r.r2_asset_key as string : (customClip || customImage);
+    const isImgKey = !!r2Key && /\.(?:png|jpe?g|webp|gif)$/i.test(r2Key);
+    const resolvedImage = customImage || (r2Key && isImgKey ? r2Key : undefined);
+    const resolvedClip = customClip || (r2Key && !isImgKey ? r2Key : undefined);
+    const matchSource = matchSources.has(r.asset_match_source as SceneAssetMatchSource) ? r.asset_match_source as SceneAssetMatchSource : undefined;
+    const score = Number(r.asset_match_score);
     return { scene_number: index + 1, narration: stringOf(r.narration || r.voiceover || r.text).trim(),
       search_queries: (Array.isArray(r.search_queries) ? r.search_queries : stringOf(r.search_queries || r.keywords).split(",")).filter((q: unknown): q is string => typeof q === "string" && !!q.trim()).map(q => q.trim()).slice(0, 5),
       estimated_duration: Number(r.estimated_duration) || 15, chapter_title: shortLine(r.chapter_title, 80), visual_notes: typeof r.visual_notes === "string" ? r.visual_notes.slice(0, 4000) : undefined,
       source_ids: Array.isArray(r.source_ids) ? [...new Set(r.source_ids.filter((id: unknown): id is number => Number.isSafeInteger(id) && Number(id) > 0))].slice(0, 12) : [],
       ...(r.footage_override === true ? { footage_override: true } : {}),
-      ...(safeAssetKey(r.custom_image, "custom-clips") ? { custom_image: r.custom_image as string } : {}),
-      ...(safeAssetKey(r.custom_clip, "custom-clips") ? { custom_clip: r.custom_clip as string } : {}),
+      ...(resolvedImage ? { custom_image: resolvedImage } : {}),
+      ...(resolvedClip ? { custom_clip: resolvedClip } : {}),
+      ...(r2Key ? { r2_asset_key: r2Key } : {}),
+      ...(r.asset_manual_pin === true ? { asset_manual_pin: true } : r.asset_manual_pin === false ? { asset_manual_pin: false } : {}),
+      ...(matchSource ? { asset_match_source: matchSource } : {}),
+      ...(Number.isFinite(score) ? { asset_match_score: score } : {}),
+      ...(shortLine(r.asset_match_reason, 160) ? { asset_match_reason: shortLine(r.asset_match_reason, 160) } : {}),
       ...(r.avatar_full === true ? { avatar_full: true } : {}),
       ...(r.pixabay_fallback === true ? { pixabay_fallback: true } : {}),
       ...(["custom_image", "custom_clip", "avatar_full", "pixabay_fallback"].includes(String(r.source_override)) ? { source_override: r.source_override as Scene["source_override"] } : {}),
@@ -203,7 +219,10 @@ export function normalizeDraft(value: unknown): Draft {
     youtube_library: source.youtube_library === true, template_id: typeof source.template_id === "string" ? source.template_id : undefined,
     template: source.template && typeof source.template === "object" ? source.template as CustomVideoTemplate : undefined,
     clip_audio_mode: source.clip_audio_mode === "keep_native" || source.clip_audio_mode === "replace_tts" ? source.clip_audio_mode : "hybrid",
-    footage_fill_mode: source.footage_fill_mode === "custom_only" || source.footage_fill_mode === "augment_scenes" ? source.footage_fill_mode : "auto_fill_shortage" };
+    custom_fill_mode: normalizeCustomFillMode(source.custom_fill_mode, source.footage_fill_mode || (source.template && typeof source.template === "object" ? (source.template as Record<string, unknown>).footage_fill_mode : undefined)),
+    footage_fill_mode: source.footage_fill_mode === "custom_only" || source.footage_fill_mode === "augment_scenes"
+      ? source.footage_fill_mode
+      : toLegacyFootageFillMode(normalizeCustomFillMode(source.custom_fill_mode, source.footage_fill_mode)) };
 }
 export function normalizeVideo(raw: unknown): StudioVideo {
   const row = objectOf(raw);

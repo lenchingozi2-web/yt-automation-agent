@@ -10,6 +10,8 @@ import { modalRequestId } from "@/src/lib/studio-ai-request";
 import type { AiCinemaStrategy, AiVideoTier, Draft } from "@/src/lib/studio";
 import { validAiCinemaDuration } from "@/src/lib/studio-limits";
 import type { ClipAudioMode, CustomVideoTemplate, FootageFillMode } from "@/src/lib/custom-video-templates";
+import { normalizeCustomFillMode, toLegacyFootageFillMode } from "@/src/lib/studio-custom-match";
+import { matchCustomVideoDraftServer } from "@/src/lib/studio-custom-match-server";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -54,13 +56,25 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, video: normalizeVideo(saved),
         message: "Video preparation queued from completed daily research.", note: dispatch.note }, { status: 202 });
     }
+    const customFillMode = customCreation
+      ? normalizeCustomFillMode(body.custom_fill_mode, body.footage_fill_mode || (body.template && typeof body.template === "object" ? (body.template as Record<string, unknown>).footage_fill_mode : undefined))
+      : undefined;
     let draft: Draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story, customCreation && body.skip_source_verification === true),
       custom_creation: body.custom_creation === true || body.podcast_mode === true,
       podcast_mode: podcastMode,
       podcast_cutaway_mode: body.podcast_cutaway_mode === "sparse_cutaways" ? "sparse_cutaways" : "hosts_only",
       template: customCreation && body.template && typeof body.template === "object" ? body.template as CustomVideoTemplate : undefined,
       clip_audio_mode: customCreation && ["keep_native", "replace_tts", "hybrid"].includes(String(body.clip_audio_mode)) ? body.clip_audio_mode as ClipAudioMode : undefined,
-      footage_fill_mode: customCreation && ["custom_only", "auto_fill_shortage", "augment_scenes"].includes(String(body.footage_fill_mode)) ? body.footage_fill_mode as FootageFillMode : undefined };
+      custom_fill_mode: customFillMode,
+      footage_fill_mode: customCreation
+        ? (["custom_only", "auto_fill_shortage", "augment_scenes"].includes(String(body.footage_fill_mode))
+          ? body.footage_fill_mode as FootageFillMode
+          : toLegacyFootageFillMode(customFillMode!))
+        : undefined };
+    if (customCreation) {
+      const matched = await matchCustomVideoDraftServer(client, draft, customFillMode);
+      draft = matched.draft;
+    }
     let aiBudgetNote = "";
     if (aiCinemaMode) {
       const quality: AiVideoTier = body.ai_video_tier === "hd_720p" ? "hd_720p" : "eco_480p";

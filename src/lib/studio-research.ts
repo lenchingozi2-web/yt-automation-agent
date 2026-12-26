@@ -78,7 +78,7 @@ async function fetchJson<T>(url: string, init: RequestInit = {}, timeout = 12000
   }
 }
 
-async function modelJson(instruction: string, maxTokens = 1400, timeout = 16000): Promise<Json> {
+export async function modelJson(instruction: string, maxTokens = 1400, timeout = 16000): Promise<Json> {
   const prompt = instruction + "\nReturn only a valid JSON object.";
   const gemini = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
   const groq = process.env.GROQ_API_KEY?.trim();
