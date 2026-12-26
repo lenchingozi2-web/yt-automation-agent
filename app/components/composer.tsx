@@ -1,5 +1,5 @@
 import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
-import { Clapperboard, FileText, Monitor, Smartphone, Sparkles, WandSparkles } from "lucide-react";
+import { ArrowRight, Clapperboard, FileText, Layers, LoaderCircle, Mic, Monitor, Smartphone, Sparkles, WandSparkles, Zap } from "lucide-react";
 import { durationFromBrief, type Draft } from "@/src/lib/studio";
 import { parseFullScript } from "@/src/lib/studio-import";
 import { MAX_AI_CINEMA_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
@@ -89,7 +89,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   return <section className="panel composer" id={id} aria-labelledby="compose-title">
     <div className="section-heading">
       <div className="section-icon"><Clapperboard size={21} /></div>
-      <div><h2 id="compose-title">Create a video</h2><p>Start with a brief or paste an entire ready-made video script.</p></div>
+      <div><h2 id="compose-title">Create a video</h2></div>
     </div>
     <div className="mode-switch" role="group" aria-label="Script source">
       <button type="button" aria-pressed={mode === "generate"} onClick={() => setMode("generate")}><Sparkles size={16} /> Generate script</button>
@@ -98,9 +98,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     <fieldset className="creation-mode workflow-picker">
       <legend>Studio mode</legend>
       <div className="mode-switch" role="group" aria-label="Studio mode">
-        {([["auto", "Auto Video", "Fast researched production with library visuals."], ["cinema", "AI Cinema", "Cinematic AI beats with a protected monthly budget."], ["custom", "Custom Video", "Use your clips, images, avatars, and audio."], ["podcast", "Podcast", "Audio-first two-host episodes from an uploaded track."]] as const).map(([value, label, description]) => <button type="button" className="mode-card" key={value} aria-pressed={workflowMode === value} onClick={() => chooseWorkflow(value)}><strong>{value === "cinema" && <WandSparkles size={15} />}{label}</strong><small>{description}</small></button>)}
+        {([["auto", "Auto Video", Zap], ["cinema", "AI Cinema", WandSparkles], ["custom", "Custom Video", Layers], ["podcast", "Podcast", Mic]] as const).map(([value, label, Icon]) => <button type="button" className="mode-card" key={value} aria-pressed={workflowMode === value} onClick={() => chooseWorkflow(value)}><Icon size={15} aria-hidden="true" /><span>{label}</span></button>)}
       </div>
-      <p className="workflow-help">{workflowMode === "auto" ? "Brief or script with Pixabay media, narration, and Kokoro where available." : workflowMode === "cinema" ? "AI Cinema keeps narration protected while planning visual beats for review." : workflowMode === "custom" ? "Use your R2 clips, images, avatar placement, and audio-library tracks." : "Upload a podcast track for two inward-facing seated hosts, with speech-following dialogue motion. Hosts Only or Sparse Cutaways."}</p>
     </fieldset>
     {cinemaMode && <section className="cinema-controls" aria-label="AI Cinema controls">
       <div className="control-grid"><fieldset><legend>Visual tier</legend><div className="duration-chips">{([["eco_480p", "Eco 480p"], ["hd_720p", "Cinema 720p"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={aiTier === value} onClick={() => setAiTier(value)}>{label}</button>)}</div></fieldset>
@@ -133,7 +132,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
             <button type="button" aria-pressed={format === "9:16"} onClick={() => { setFormat("9:16"); setFormatChosen(true); }}><Smartphone size={17} /> Portrait <small>9:16</small></button>
           </div>
         </fieldset>}
-        {!podcastMode && <fieldset className="duration-picker"><legend>Approximate duration <small>{cinemaMode ? "1–10 min" : "up to 30 min"}</small></legend><div className="duration-chips" role="group" aria-label="Approximate duration">
+        {!podcastMode && <fieldset className="duration-picker"><legend>Approximate duration <small>{cinemaMode ? "1–10 min" : "up to 30 min"}</small></legend><div className="duration-chips scrollbar-none [&::-webkit-scrollbar]:hidden" role="group" aria-label="Approximate duration">
           {DURATIONS.filter(([value]) => !cinemaMode || (value > 0 && value <= MAX_AI_CINEMA_SECONDS)).map(([value, label]) => <button type="button" key={value} aria-pressed={duration === value} onClick={() => { setDurationChosen(true); setDuration(value); }}>{label}</button>)}
         </div></fieldset>}
         {podcastMode ? <p className="workflow-help">Audio-driven · source length · no duration cap</p> : duration === 0 && <label>Minutes<input type="number" min="1" max={MAX_VIDEO_MINUTES} step="any" value={custom} onChange={(event) => setCustom(event.target.value)} required /></label>}
@@ -149,7 +148,19 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
               custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off", template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
             })}>Start with a blank scene</button>}
       </div>
-      {cinemaMode && (() => { const estimate = estimateModalVideo({ durationMinutes: Math.max(1, Math.ceil((duration || 180) / 60)), quality: aiTier, mode: aiStrategy, format }); const remaining = Math.max(0, MODAL_APP_HARD_CAP_USD - estimate.reserved_usd); return <div className={"sticky-action-bar" + (estimate.reserved_usd >= MODAL_SOFT_WARNING_USD ? " is-warning" : "")}><span><strong>Est. ~${estimate.estimated_usd.toFixed(2)}</strong> · ${remaining.toFixed(2)} left{estimate.reserved_usd >= MODAL_SOFT_WARNING_USD && <small> Near the safe cap</small>}</span><button className="button button-primary" type="submit" disabled={disabled || busy}>{busy ? "Queueing…" : "Generate / Queue"}</button></div>; })()}
+      {(() => {
+        const activeSeconds = duration || Math.round(Number(custom) * 60) || 180;
+        const durationLabel = podcastMode ? "Source audio" : activeSeconds < 120 ? `${activeSeconds}s` : `${Math.round(activeSeconds / 60)}m`;
+        const submitLabel = importing ? "Preparing…" : busy ? (cinemaMode ? "Queueing…" : "Generating…") : mode === "paste" ? "Parse & review" : workflowMode === "podcast" ? "Prepare Podcast" : workflowMode === "custom" ? "Create Custom" : cinemaMode ? "Generate / Queue" : review ? "Generate script" : "Create Auto Video";
+        const submitDisabled = disabled || busy || importing || (mode === "generate" ? prompt.trim().length < 3 : !script.trim());
+        const estimate = cinemaMode && mode === "generate" ? estimateModalVideo({ durationMinutes: Math.max(1, Math.ceil(activeSeconds / 60)), quality: aiTier, mode: aiStrategy, format }) : null;
+        const remaining = estimate ? Math.max(0, MODAL_APP_HARD_CAP_USD - estimate.reserved_usd) : 0;
+        const isWarning = !!estimate && estimate.reserved_usd >= MODAL_SOFT_WARNING_USD;
+        return <div className={"sticky-action-bar" + (isWarning ? " is-warning" : "")}>
+          <span>{estimate ? <><strong>Est. ~${estimate.estimated_usd.toFixed(2)}</strong> · ${remaining.toFixed(2)} left{isWarning && <small>Near the safe cap</small>}</> : <><strong>{workflowMode === "podcast" ? "Podcast" : workflowMode === "custom" ? "Custom" : cinemaMode ? "AI Cinema" : "Auto"}</strong> · {workflowMode === "custom" && mode !== "paste" ? template.aspect_ratio : format} · {durationLabel}</>}</span>
+          <button className="button button-primary" type="submit" disabled={submitDisabled}>{submitLabel}{(busy || importing) ? <LoaderCircle className="spinner" size={16} /> : <ArrowRight size={16} />}</button>
+        </div>;
+      })()}
     </form>
   </section>;
 }
