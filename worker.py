@@ -1430,7 +1430,14 @@ def checkpoint_fingerprint(scenes, ratio, details):
               "thumbnail_asset_key": details.get("thumbnail_asset_key"),
               "podcast_cutaway_mode": details.get("podcast_cutaway_mode"),
               "podcast_host_a_asset_key": details.get("podcast_host_a_asset_key"),
-              "podcast_host_b_asset_key": details.get("podcast_host_b_asset_key")}
+              "podcast_host_b_asset_key": details.get("podcast_host_b_asset_key"),
+              "speaker_count": details.get("speaker_count", 2), "speaker_layout": details.get("speaker_layout", "dynamic_studio"),
+              "studio_wide_asset_key": details.get("studio_wide_asset_key"), "host_a_talk_asset_key": details.get("host_a_talk_asset_key"),
+              "host_b_talk_asset_key": details.get("host_b_talk_asset_key"), "studio_theme": details.get("studio_theme", "warm_studio"),
+              "cutaway_r2_keys": details.get("cutaway_r2_keys", []), "auto_cutaways": details.get("auto_cutaways", True),
+              "show_waveform": details.get("show_waveform", True), "show_captions": details.get("show_captions", False),
+              "show_title_card": details.get("show_title_card", True), "studio_grade": details.get("studio_grade", True),
+              "listener_reactions": details.get("listener_reactions", True), "audio_mastering": details.get("audio_mastering", True)}
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -1600,7 +1607,13 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
     render_podcast_studio(audio, final, male_source=male, female_source=female, ratio=ratio,
                           title=str(details.get("thumbnail_title") or details.get("title") or "Podcast Studio"),
                           avatar_provider=configured_podcast_avatar_provider(),
-                          cutaways=[] if details.get("podcast_cutaway_mode", "hosts_only") == "hosts_only" else None)
+                          cutaways=[] if details.get("podcast_cutaway_mode", "hosts_only") == "hosts_only" else None,
+                          speaker_count=1 if details.get("speaker_count") == 1 else 2,
+                          studio_theme=str(details.get("studio_theme") or "warm_studio"),
+                          show_waveform=details.get("show_waveform") is not False,
+                          audio_mastering=details.get("audio_mastering") is not False,
+                          studio_grade=details.get("studio_grade") is not False,
+                          listener_reactions=details.get("listener_reactions") is not False)
     actual_ratio, seconds = verify_render_geometry(final, video_size({"format": ratio}))
     timeline = [{"scene_number": 1, "start": 0.0, "duration": seconds, "captions": [], "footage": [],
                  "subscription_presenter_seconds": 0}]

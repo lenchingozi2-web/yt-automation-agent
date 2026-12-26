@@ -5,9 +5,10 @@ import unittest
 import wave
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
-from studio_podcast import render_podcast_studio, speaker_windows
+from studio_podcast import direct_cameras, render_podcast_studio, speaker_windows
 
 
 class PodcastStudioTests(unittest.TestCase):
@@ -79,6 +80,22 @@ class PodcastStudioTests(unittest.TestCase):
                 width, height, frame_rate = probe.strip().split(",")
                 self.assertEqual((int(width), int(height)), size)
                 self.assertEqual(frame_rate, "30/1")
+
+    def test_director_has_bookends_and_minimum_dwell(self):
+        voiced = np.ones(120 * 30, dtype=np.float32)
+        energy = np.ones_like(voiced) * .4
+        speakers = [0 if (index // 90) % 2 == 0 else 1 for index in range(len(voiced))]
+        timeline = direct_cameras(voiced, energy, speakers, duration=120, speaker_count=2)
+        self.assertEqual(timeline[0]["camera"], "wide")
+        self.assertEqual(timeline[-1]["camera"], "wide")
+        self.assertTrue(all(item["end"] - item["start"] >= 2.0 for item in timeline if item["camera"] != "cutaway"))
+
+    def test_director_adds_one_reaction_to_long_turn(self):
+        voiced = np.ones(40 * 30, dtype=np.float32)
+        energy = np.ones_like(voiced) * .3
+        speakers = [0] * len(voiced)
+        timeline = direct_cameras(voiced, energy, speakers, duration=40, speaker_count=2)
+        self.assertTrue(any(item["camera"] == "cutaway" and 2.2 <= item["end"] - item["start"] <= 3.2 for item in timeline))
 
 
 if __name__ == "__main__":
