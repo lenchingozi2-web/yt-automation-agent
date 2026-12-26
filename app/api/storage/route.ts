@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { STUDIO_STORAGE_BUDGET_BYTES } from "@/src/lib/studio-limits";
 import { dispatchStudioAction, errorResponse, statusFor, studioClient, studioDispatchAvailable, StudioRequestError } from "@/src/lib/studio-server";
+import { inventory } from "@/src/lib/studio-r2";
 export const dynamic = "force-dynamic";
 type BucketInfo = { name: string; bytes: number; count: number; available: boolean; partial: boolean; error?: string };
+type R2Usage = { bytes: number; available: boolean; error?: string };
 export async function GET(request: Request) {
   try {
     const client = await studioClient(request);
@@ -35,7 +37,14 @@ export async function GET(request: Request) {
       buckets.push({ name, bytes, count, available: !unavailable || count > 0, partial,
         ...(unavailable ? { error: "Some storage objects could not be listed." } : {}) });
     }
-    return NextResponse.json({ ok: true, buckets, budget_bytes: STUDIO_STORAGE_BUDGET_BYTES, retention: {
+    let r2: R2Usage;
+    try {
+      const snapshot = await inventory(client);
+      r2 = { bytes: snapshot.used_bytes, available: true };
+    } catch (error) {
+      r2 = { bytes: 0, available: false, error: error instanceof Error ? error.message : "Cloudflare R2 usage is unavailable." };
+    }
+    return NextResponse.json({ ok: true, buckets, r2, budget_bytes: STUDIO_STORAGE_BUDGET_BYTES, retention: {
       published_preview_hours: 0, published_thumbnail_days: 0, unpublished: "Retained until uploaded or manually removed.",
       metadata: "Only text needed for optional promotion is kept until you finish or skip; then only upload history remains.", cleanup: "MP4 and master are removed after the upload; the thumbnail after confirmation. Promotion records are removed once resolved; nightly fallback at midnight WAT.",
     }, immediate_dispatch_available: studioDispatchAvailable() },

@@ -11,7 +11,7 @@ import { Brand, Notice, PolicyLinks, SignIn, type Feedback } from "./components/
 import { Composer } from "./components/composer";
 import { ProductionQueue, type RevisionInput } from "./components/production-queue";
 import { SceneEditor } from "./components/scene-editor";
-import { StudioOverview, type StorageInfo } from "./components/studio-overview";
+import { StudioOverview, type AiBudget, type StorageInfo } from "./components/studio-overview";
 import { R2AssetManager } from "./components/r2-asset-manager";
 
 type Quota = { used: number; limit: number };
@@ -26,6 +26,8 @@ function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit)
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [storageLoading, setStorageLoading] = useState(false);
+  const [aiBudget, setAiBudget] = useState<AiBudget | null>(null);
+  const [aiBudgetError, setAiBudgetError] = useState("");
   const pending = useRef<AbortController | null>(null);
   const queueVersion = useRef<string | null>(null);
   const pendingStorage = useRef<AbortController | null>(null);
@@ -69,10 +71,26 @@ function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit)
     pendingStorage.current = controller;
     setStorageLoading(true);
     try {
-      const result = await request<StorageInfo>("/api/storage", { signal: controller.signal });
-      if (!controller.signal.aborted) setStorage(result);
-    } catch {
-      if (!controller.signal.aborted) setStorage(null);
+      const [storageResult, budgetResult] = await Promise.allSettled([
+        request<StorageInfo>("/api/storage", { signal: controller.signal }),
+        request<AiBudget>("/api/ai-budget", { signal: controller.signal }),
+      ]);
+      if (controller.signal.aborted) return;
+      if (storageResult.status === "fulfilled") setStorage(storageResult.value);
+      else setStorage(null);
+      if (budgetResult.status === "fulfilled") {
+        setAiBudget(budgetResult.value);
+        setAiBudgetError("");
+      } else {
+        setAiBudget(null);
+        setAiBudgetError(toSafeMessage(budgetResult.reason, "Modal AI credit is unavailable."));
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setStorage(null);
+        setAiBudget(null);
+        setAiBudgetError(toSafeMessage(failure, "Resource usage could not be refreshed."));
+      }
     } finally {
       if (pendingStorage.current === controller) {
         pendingStorage.current = null;
@@ -108,7 +126,7 @@ function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit)
     };
   }, [active, error, refresh]);
 
-  return { data, storage, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo };
+  return { data, storage, aiBudget, aiBudgetError, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo };
 }
 
 function Workspace({ user, install, signOut }: { user: User; install: (() => void) | null; signOut: () => Promise<void> }) {
@@ -135,7 +153,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     if (!response.ok || (result && "ok" in result && result.ok === false)) throw new Error(toSafeMessage(result?.error, "Studio could not complete the request. Try again."));
     return result as T;
   }, []);
-  const { data, storage, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo } = useWorkspace(user, request);
+  const { data, storage, aiBudget, aiBudgetError, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo } = useWorkspace(user, request);
   const modeLabel = workflowMode === "auto" ? "Auto Video" : workflowMode === "cinema" ? "AI Cinema" : workflowMode === "custom" ? "Custom Video" : "Podcast Studio";
   const sectionCopy: Record<MobileSection, { title: string; description: string }> = {
     overview: { title: "Overview", description: "Your production status and studio resources." },
@@ -342,7 +360,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         </section>
         <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
         <section className="workspace-view" hidden={mobileSection !== "overview"}>
-          <StudioOverview request={request} quota={data?.quota} storage={storage} storageLoading={storageLoading} error={!!error} busy={busy}
+          <StudioOverview quota={data?.quota} storage={storage} storageLoading={storageLoading} error={!!error} busy={busy} aiBudget={aiBudget} aiBudgetError={aiBudgetError}
             refreshStorage={() => void refreshStorage()} cleanup={() => void action("cleanup", async () => {
               const result = await request<{ message: string }>("/api/storage", { method: "POST" });
               setFeedback({ kind: "success", message: result.message });
