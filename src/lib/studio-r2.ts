@@ -1,14 +1,174 @@
-import { S3Client, ListObjectsV2Command, PutObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { S3Client, ListObjectsV2Command, PutObjectCommand, DeleteObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { StudioRequestError } from "@/src/lib/studio-server";
+import { StudioRequestError } from "./studio-server.ts";
 
 export const R2_CAP = 9_663_676_416;
 export const R2_SOFT = 8_053_063_680;
 export const R2_TARGET = 8_589_934_592;
 const PROTECTED = new Set(["avatars", "audio-library"]);
-export type R2Asset = { id: string; file_key: string; folder: string; display_name: string; tags: string[]; size_bytes: number; created_at: string; last_used_at: string | null; use_count: number; is_pinned: boolean; status: string; eviction_warning_at: string | null };
+const NOTE_TAG_PREFIX = "__note:";
+const UUID_PREFIX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i;
+const IMAGE_EXT = /\.(?:png|jpe?g|webp|gif)$/i;
+const VIDEO_EXT = /\.(?:mp4|mov|webm|m4v|mkv)$/i;
+const AUDIO_EXT = /\.(?:mp3|wav|m4a|aac|flac|ogg)$/i;
+
+export type R2MediaType = "image" | "video" | "audio" | "other";
+
+export type R2AssetRow = {
+  id?: string;
+  file_key: string;
+  folder: string;
+  display_name: string;
+  tags?: string[] | null;
+  notes?: string | null;
+  size_bytes: number;
+  created_at?: string;
+  last_used_at?: string | null;
+  use_count?: number;
+  is_pinned?: boolean;
+  status: string;
+  eviction_warning_at?: string | null;
+};
+
+export type R2Asset = {
+  id: string;
+  key: string;
+  file_key: string;
+  filename: string;
+  folder: string;
+  media_type: R2MediaType;
+  label: string;
+  display_name: string;
+  tags: string[];
+  notes: string;
+  size_bytes: number;
+  created_at: string;
+  last_used_at: string | null;
+  use_count: number;
+  is_pinned: boolean;
+  status: string;
+  eviction_warning_at: string | null;
+};
 
 type RuntimeEnv = Record<string, string | undefined>;
+
+export function inferMediaType(keyOrFilename: string): R2MediaType {
+  const clean = keyOrFilename.split("?")[0].trim();
+  if (IMAGE_EXT.test(clean)) return "image";
+  if (VIDEO_EXT.test(clean)) return "video";
+  if (AUDIO_EXT.test(clean)) return "audio";
+  return "other";
+}
+
+export function extractFilename(fileKey: string): string {
+  const base = fileKey.split("/").pop() || fileKey;
+  const stripped = base.replace(UUID_PREFIX, "").trim();
+  return stripped || base;
+}
+
+export function sanitizeLabel(value: unknown, fallbackFilename: string): string {
+  const cleaned = typeof value === "string"
+    ? value.replace(/[\0-\x1f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120)
+    : "";
+  return cleaned || fallbackFilename;
+}
+
+export function sanitizeNotes(value: unknown): string {
+  return typeof value === "string"
+    ? value.replace(/[\0-\x1f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 300)
+    : "";
+}
+
+export function normalizeR2Tags(input: unknown): string[] {
+  const rawList = Array.isArray(input)
+    ? input
+    : typeof input === "string"
+      ? input.split(/[,;\n]/)
+      : [];
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const entry of rawList) {
+    if (typeof entry !== "string") continue;
+    const trimmed = entry.replace(/[\0-\x1f<>]/g, " ").replace(/\s+/g, " ").trim();
+    if (!trimmed || trimmed.startsWith(NOTE_TAG_PREFIX)) continue;
+    const compact = trimmed.slice(0, 40);
+    const key = compact.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push(compact);
+    if (tags.length >= 20) break;
+  }
+  return tags;
+}
+
+function splitStoredTagsAndNote(rawTags: unknown, rawNotes: unknown): { tags: string[]; notes: string } {
+  const list = Array.isArray(rawTags) ? rawTags.filter((item): item is string => typeof item === "string") : [];
+  let embeddedNote = "";
+  const userTags: string[] = [];
+  for (const tag of list) {
+    if (tag.startsWith(NOTE_TAG_PREFIX)) {
+      if (!embeddedNote) embeddedNote = sanitizeNotes(tag.slice(NOTE_TAG_PREFIX.length));
+    } else {
+      userTags.push(tag);
+    }
+  }
+  const explicitNotes = sanitizeNotes(rawNotes);
+  return { tags: normalizeR2Tags(userTags), notes: explicitNotes || embeddedNote };
+}
+
+function packFallbackTags(tags: string[], notes: string): string[] {
+  const cleanTags = normalizeR2Tags(tags);
+  const cleanNote = sanitizeNotes(notes);
+  return cleanNote ? [...cleanTags.slice(0, 19), `${NOTE_TAG_PREFIX}${cleanNote}`] : cleanTags;
+}
+
+export function normalizeR2Asset(row: Partial<R2AssetRow> & { file_key: string; size_bytes?: number }): R2Asset {
+  const fileKey = row.file_key;
+  const filename = extractFilename(fileKey);
+  const folder = row.folder || fileKey.split("/")[0] || "";
+  const label = sanitizeLabel(row.display_name, filename);
+  const { tags, notes } = splitStoredTagsAndNote(row.tags, row.notes);
+  return {
+    id: row.id || "",
+    key: fileKey,
+    file_key: fileKey,
+    filename,
+    folder,
+    media_type: inferMediaType(filename || fileKey),
+    label,
+    display_name: label,
+    tags,
+    notes,
+    size_bytes: Math.max(0, Number(row.size_bytes) || 0),
+    created_at: row.created_at || "",
+    last_used_at: row.last_used_at ?? null,
+    use_count: Math.max(0, Number(row.use_count) || 0),
+    is_pinned: row.is_pinned === true,
+    status: row.status || "untracked",
+    eviction_warning_at: row.eviction_warning_at ?? null,
+  };
+}
+
+export function filterR2Assets(assets: R2Asset[], query: string, folder?: string): R2Asset[] {
+  const needle = query.trim().toLowerCase();
+  const terms = needle ? needle.split(/\s+/).filter(Boolean) : [];
+  return assets.filter((asset) => {
+    if (folder && asset.folder !== folder) return false;
+    if (!terms.length) return true;
+    const haystack = [asset.label, asset.filename, asset.notes, ...asset.tags].join(" ").toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
+}
+
+function isMissingNotesColumnError(error: unknown): boolean {
+  const err = error as { code?: string; message?: string; details?: string } | null;
+  const text = `${err?.message || ""} ${err?.details || ""}`;
+  return (err?.code === "PGRST204" || err?.code === "42703" || /column .*notes.* does not exist|could not find the 'notes' column|schema cache/i.test(text))
+    && /notes/i.test(text);
+}
+
+const SELECT_WITH_NOTES = "id,file_key,folder,display_name,tags,notes,size_bytes,created_at,last_used_at,use_count,is_pinned,status,eviction_warning_at";
+const SELECT_BASE = "id,file_key,folder,display_name,tags,size_bytes,created_at,last_used_at,use_count,is_pinned,status,eviction_warning_at";
 
 export async function r2Client() {
   const runtime = (globalThis as typeof globalThis & { __LENSIQ_CLOUDFLARE_ENV__?: RuntimeEnv }).__LENSIQ_CLOUDFLARE_ENV__;
@@ -31,10 +191,24 @@ export async function listObjects(client: S3Client, bucket: string) {
   return all;
 }
 
-async function rows(db: SupabaseClient) {
-  const result = await db.from("r2_assets").select("id,file_key,folder,display_name,tags,size_bytes,created_at,last_used_at,use_count,is_pinned,status,eviction_warning_at").limit(5000);
-  if (result.error) throw new StudioRequestError("The R2 asset inventory is unavailable. Apply the supplied r2_assets migration and try again.", 503);
-  return (result.data || []) as R2Asset[];
+async function rows(db: SupabaseClient): Promise<R2Asset[]> {
+  let { data, error }: { data: unknown; error: unknown } = await db.from("r2_assets").select(SELECT_WITH_NOTES).limit(5000);
+  if (error && isMissingNotesColumnError(error)) {
+    ({ data, error } = await db.from("r2_assets").select(SELECT_BASE).limit(5000));
+  }
+  if (error) throw new StudioRequestError("The R2 asset inventory is unavailable. Apply the supplied r2_assets migration and try again.", 503);
+  return ((data || []) as R2AssetRow[]).map((row) => normalizeR2Asset(row));
+}
+
+export async function listCustomClipCatalog(db: SupabaseClient): Promise<R2Asset[]> {
+  let { data, error }: { data: unknown; error: unknown } = await db.from("r2_assets").select(SELECT_WITH_NOTES).eq("folder", "custom-clips").eq("status", "active").order("created_at", { ascending: true }).limit(5000);
+  if (error && isMissingNotesColumnError(error)) {
+    ({ data, error } = await db.from("r2_assets").select(SELECT_BASE).eq("folder", "custom-clips").eq("status", "active").order("created_at", { ascending: true }).limit(5000));
+  }
+  if (error) return [];
+  return ((data || []) as R2AssetRow[])
+    .map((row) => normalizeR2Asset(row))
+    .filter((asset) => asset.media_type === "image" || asset.media_type === "video");
 }
 
 async function referencedKeys(db: SupabaseClient) {
@@ -58,7 +232,7 @@ async function removeAsset(client: S3Client, bucket: string, db: SupabaseClient,
   if (result.error) throw result.error;
 }
 
-export async function inventory(db: SupabaseClient) {
+export async function inventory(db: SupabaseClient, options?: { folder?: string; query?: string }) {
   const { client, bucket } = await r2Client();
   const [objects, assets] = await Promise.all([listObjects(client, bucket), rows(db)]);
   const byKey = new Map(assets.map((asset) => [asset.file_key, asset]));
@@ -73,11 +247,51 @@ export async function inventory(db: SupabaseClient) {
     const staleWarnings = assets.filter((asset) => asset.folder === "custom-clips" && asset.eviction_warning_at && asset.status === "active");
     if (staleWarnings.length) await db.from("r2_assets").update({ eviction_warning_at: null }).in("id", staleWarnings.map((asset) => asset.id));
   }
-  return { ok: true, used_bytes: tracked, cap_bytes: R2_CAP, soft_threshold_bytes: R2_SOFT,
-    assets: objects.map((object) => ({ ...byKey.get(object.key), file_key: object.key, size_bytes: object.size, folder: object.key.split("/")[0] || "", display_name: byKey.get(object.key)?.display_name || object.key.split("/").pop() || object.key, status: byKey.get(object.key)?.status || "untracked" })) };
+  const normalized = objects.map((object) => {
+    const existing = byKey.get(object.key);
+    return normalizeR2Asset({
+      ...(existing || {}),
+      file_key: object.key,
+      size_bytes: object.size,
+      folder: existing?.folder || object.key.split("/")[0] || "",
+      display_name: existing?.display_name || extractFilename(object.key),
+      status: existing?.status || "untracked",
+    });
+  });
+  const filtered = options?.folder || options?.query
+    ? filterR2Assets(normalized, options.query || "", options.folder || undefined)
+    : normalized;
+  return { ok: true, used_bytes: tracked, cap_bytes: R2_CAP, soft_threshold_bytes: R2_SOFT, assets: filtered };
 }
 
-export async function uploadAsset(db: SupabaseClient, folder: string, displayName: string, mime: string, bytes: Buffer, tags: string[]) {
+export async function readAssetPreview(fileKey: string): Promise<{ bytes: Uint8Array; contentType: string }> {
+  if (!/^(?:custom-clips|avatars)\/[A-Za-z0-9._/-]{1,240}$/.test(fileKey) || fileKey.includes("//") || fileKey.split("/").includes("..")) {
+    throw new StudioRequestError("Invalid asset preview key.", 400);
+  }
+  if (inferMediaType(fileKey) !== "image") {
+    throw new StudioRequestError("Inline preview is only available for image assets.", 415);
+  }
+  const { client, bucket } = await r2Client();
+  const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: fileKey }));
+  if ((response.ContentLength || 0) > 8 * 1024 * 1024) {
+    throw new StudioRequestError("Preview image exceeds size limit.", 413);
+  }
+  if (!response.Body) throw new StudioRequestError("Asset preview not found.", 404);
+  const bytes = await response.Body.transformToByteArray();
+  const ext = fileKey.split(".").pop()?.toLowerCase();
+  const contentType = response.ContentType || (ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg");
+  return { bytes, contentType };
+}
+
+export async function uploadAsset(
+  db: SupabaseClient,
+  folder: string,
+  originalFilename: string,
+  mime: string,
+  bytes: Buffer,
+  tags: string[],
+  options?: { label?: string; notes?: string },
+): Promise<R2Asset> {
   if (!["avatars", "audio-library", "custom-clips", "podcasts"].includes(folder)) throw new StudioRequestError("Choose avatars, audio-library, custom-clips, or podcasts.", 400);
   if (!bytes.length || bytes.length > 300 * 1024 * 1024) throw new StudioRequestError("Upload must be between 1 byte and 300 MiB.", 413);
   const type = mime.toLowerCase().split(";")[0];
@@ -115,15 +329,92 @@ export async function uploadAsset(db: SupabaseClient, folder: string, displayNam
     if (used + bytes.length > R2_CAP) throw new StudioRequestError("R2 storage is at the 9.0 GB limit. Protected or active files prevent cleanup; remove or pin nothing further and retry after freeing space.", 413);
     if (used + bytes.length > R2_TARGET && deleted.size) { /* cap satisfied; target is a cleanup goal where eligible bytes permit it */ }
   }
-  const safe = displayName.replace(/[\\/\0-\x1f]/g, "-").slice(0, 120) || "asset";
-  const key = `${folder}/${crypto.randomUUID()}-${safe}`;
+  const safeFilename = originalFilename.replace(/[\\/\0-\x1f]/g, "-").slice(0, 120) || "asset";
+  const label = sanitizeLabel(options?.label, safeFilename);
+  const cleanTags = normalizeR2Tags(tags);
+  const cleanNotes = sanitizeNotes(options?.notes);
+  const key = `${folder}/${crypto.randomUUID()}-${safeFilename}`;
   await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentLength: bytes.length, ContentType: mime || "application/octet-stream" }));
-  const result = await db.from("r2_assets").insert({ file_key: key, folder, display_name: safe, tags: tags.slice(0, 20), size_bytes: bytes.length, status: "active", use_count: 0, is_pinned: PROTECTED.has(folder) }).select("id,file_key,folder,display_name,tags,size_bytes,created_at,last_used_at,use_count,is_pinned,status,eviction_warning_at").single();
-  if (result.error) { await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })); throw result.error; }
-  return result.data as R2Asset;
+  let { data, error }: { data: unknown; error: unknown } = await db.from("r2_assets").insert({
+    file_key: key, folder, display_name: label, tags: cleanTags, notes: cleanNotes,
+    size_bytes: bytes.length, status: "active", use_count: 0, is_pinned: PROTECTED.has(folder),
+  }).select(SELECT_WITH_NOTES).single();
+  if (error && isMissingNotesColumnError(error)) {
+    ({ data, error } = await db.from("r2_assets").insert({
+      file_key: key, folder, display_name: label, tags: packFallbackTags(cleanTags, cleanNotes),
+      size_bytes: bytes.length, status: "active", use_count: 0, is_pinned: PROTECTED.has(folder),
+    }).select(SELECT_BASE).single());
+  }
+  if (error) { await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })); throw error; }
+  return normalizeR2Asset(data as R2AssetRow);
 }
 
-export async function mutateAsset(db: SupabaseClient, action: string, id: string, pinned?: boolean) {
+export async function updateAssetMetadata(
+  db: SupabaseClient,
+  target: { id?: string; key?: string; file_key?: string; size_bytes?: number },
+  patch: { label?: unknown; tags?: unknown; notes?: unknown },
+): Promise<{ ok: true; asset: R2Asset; message: string }> {
+  const assets = await rows(db);
+  const lookupKey = typeof target.key === "string" && target.key.trim()
+    ? target.key.trim()
+    : typeof target.file_key === "string" && target.file_key.trim()
+      ? target.file_key.trim()
+      : "";
+  const existing = assets.find((item) => (target.id && item.id === target.id) || (lookupKey && item.file_key === lookupKey));
+
+  if (!existing) {
+    if (!lookupKey || !/^(?:avatars|audio-library|custom-clips|podcasts)\/[A-Za-z0-9._/-]{1,240}$/.test(lookupKey) || lookupKey.includes("//") || lookupKey.split("/").includes("..")) {
+      throw new StudioRequestError("That R2 asset was not found.", 404);
+    }
+    const folder = lookupKey.split("/")[0] || "";
+    const filename = extractFilename(lookupKey);
+    const label = sanitizeLabel(patch.label, filename);
+    const cleanTags = normalizeR2Tags(patch.tags);
+    const cleanNotes = sanitizeNotes(patch.notes);
+    let { data, error }: { data: unknown; error: unknown } = await db.from("r2_assets").upsert({
+      file_key: lookupKey, folder, display_name: label, tags: cleanTags, notes: cleanNotes,
+      size_bytes: Math.max(0, Number(target.size_bytes) || 0), status: "active", use_count: 0, is_pinned: PROTECTED.has(folder),
+    }, { onConflict: "file_key" }).select(SELECT_WITH_NOTES).single();
+    if (error && isMissingNotesColumnError(error)) {
+      ({ data, error } = await db.from("r2_assets").upsert({
+        file_key: lookupKey, folder, display_name: label, tags: packFallbackTags(cleanTags, cleanNotes),
+        size_bytes: Math.max(0, Number(target.size_bytes) || 0), status: "active", use_count: 0, is_pinned: PROTECTED.has(folder),
+      }, { onConflict: "file_key" }).select(SELECT_BASE).single());
+    }
+    if (error) throw error;
+    return { ok: true, asset: normalizeR2Asset(data as R2AssetRow), message: "Asset metadata saved." };
+  }
+
+  const label = patch.label !== undefined ? sanitizeLabel(patch.label, existing.filename) : existing.label;
+  const cleanTags = patch.tags !== undefined ? normalizeR2Tags(patch.tags) : existing.tags;
+  const cleanNotes = patch.notes !== undefined ? sanitizeNotes(patch.notes) : existing.notes;
+  let { data, error }: { data: unknown; error: unknown } = await db.from("r2_assets").update({
+    display_name: label,
+    tags: cleanTags,
+    notes: cleanNotes,
+  }).eq("id", existing.id).select(SELECT_WITH_NOTES).single();
+  if (error && isMissingNotesColumnError(error)) {
+    ({ data, error } = await db.from("r2_assets").update({
+      display_name: label,
+      tags: packFallbackTags(cleanTags, cleanNotes),
+    }).eq("id", existing.id).select(SELECT_BASE).single());
+  }
+  if (error) throw error;
+  return { ok: true, asset: normalizeR2Asset(data as R2AssetRow), message: "Asset metadata saved." };
+}
+
+export async function mutateAsset(
+  db: SupabaseClient,
+  action: string,
+  id: string,
+  pinned?: boolean,
+  metadata?: { key?: string; file_key?: string; size_bytes?: number; label?: unknown; tags?: unknown; notes?: unknown },
+) {
+  if (action === "update_metadata") {
+    return updateAssetMetadata(db, { id, key: metadata?.key, file_key: metadata?.file_key, size_bytes: metadata?.size_bytes }, {
+      label: metadata?.label, tags: metadata?.tags, notes: metadata?.notes,
+    });
+  }
   const assets = await rows(db);
   const asset = assets.find((item) => item.id === id);
   if (!asset) throw new StudioRequestError("That R2 asset was not found.", 404);

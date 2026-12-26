@@ -6,6 +6,7 @@ import { studioContext, requestObject, errorResponse, statusFor, StudioRequestEr
 import { evaluateModalBudgetGate } from "@/src/lib/studio-ai-budget";
 import { directAiCinema } from "@/src/lib/studio-ai-director";
 import { modalRequestId } from "@/src/lib/studio-ai-request";
+import { matchCustomVideoDraftServer } from "@/src/lib/studio-custom-match-server";
 import type { AiCinemaStrategy, AiVideoTier } from "@/src/lib/studio";
 
 export const dynamic = "force-dynamic";
@@ -49,6 +50,10 @@ export async function POST(request: Request) {
     const enriched = await enrichImportedDraft(draft, notes);
     if (aiSettings) enriched.draft = await directAiCinema({ ...enriched.draft, ai_cinema_mode: true,
       ai_video_tier: aiSettings.quality, ai_strategy: aiSettings.strategy, ai_include_presenter: aiSettings.includePresenter }, aiSettings);
+    if (enriched.draft.custom_creation === true && enriched.draft.podcast_mode !== true) {
+      const matched = await matchCustomVideoDraftServer(client, enriched.draft);
+      enriched.draft = matched.draft;
+    }
     if (enriched.draft.scenes.length !== originalNarration.length ||
         enriched.draft.scenes.some((scene, index) => scene.narration !== originalNarration[index])) {
       throw new StudioRequestError("Imported narration could not be preserved verbatim.", 400);

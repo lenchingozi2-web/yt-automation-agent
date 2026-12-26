@@ -446,70 +446,403 @@ def video_encoder(custom_creation=False):
             "-bf", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000"]
 
 
-def assign_uploaded_assets(client, scenes: list[dict[str, Any]], footage_fill_mode: str) -> int:
-    """Use active Studio uploads before Pixabay; custom-only reuses uploads across scenes."""
-    try:
-        result = (client.table("r2_assets").select("file_key").eq("folder", "custom-clips")
-                  .eq("status", "active").order("created_at").limit(5000).execute())
-        rows = result.data or []
-    except Exception as error:
-        print(f"[r2] Could not load uploaded scene assets ({type(error).__name__})", flush=True)
-        return 0
-    assets = []
-    for row in rows:
-        key = row.get("file_key") if isinstance(row, dict) else None
-        if (isinstance(key, str) and key.startswith("custom-clips/")
+CUSTOM_FILL_MODES = ("smart_pixabay", "custom_only_cycle", "strict_manual")
+CUSTOM_SEMANTIC_THRESHOLD = 2.5
+_R2_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+_R2_VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
+_R2_UUID_PREFIX = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-", re.I)
+_R2_NOTE_TAG_PREFIX = "__note:"
+_CUSTOM_STOP_WORDS = frozenset(
+    "a an and are as at be been being but by can clip clips custom do does file for from had has have "
+    "her here his how image img in into is it its jpg jpeg just like make may more most mov mp4 not now "
+    "of on one only or our out over photo pic png scene she should show some such than that the their "
+    "them then there these they this those through to too up use used using very vid video was way we "
+    "webm webp were what when where which while who why will with would you your".split()
+)
+
+
+def normalize_custom_fill_mode(custom_fill_mode: Any = None, legacy_footage_fill_mode: Any = None) -> str:
+    """Resolve canonical Custom Video fill mode with backwards-compatible legacy mapping."""
+    if custom_fill_mode in CUSTOM_FILL_MODES:
+        return str(custom_fill_mode)
+    if legacy_footage_fill_mode in ("custom_only", "custom_only_cycle"):
+        return "custom_only_cycle"
+    if legacy_footage_fill_mode == "strict_manual":
+        return "strict_manual"
+    return "smart_pixabay"
+
+
+def _is_r2_image(key: str) -> bool:
+    return Path(key.split("?")[0]).suffix.lower() in _R2_IMAGE_EXTS
+
+
+def _extract_r2_filename(key: str) -> str:
+    base = Path(key).name or key
+    stripped = _R2_UUID_PREFIX.sub("", base).strip()
+    return stripped or base
+
+
+def _split_r2_tags_and_notes(raw_tags: Any, raw_notes: Any) -> tuple[list[str], str]:
+    tags: list[str] = []
+    embedded_note = ""
+    if isinstance(raw_tags, list):
+        for item in raw_tags:
+            if not isinstance(item, str):
+                continue
+            text = item.strip()
+            if not text:
+                continue
+            if text.startswith(_R2_NOTE_TAG_PREFIX):
+                if not embedded_note:
+                    embedded_note = text[len(_R2_NOTE_TAG_PREFIX):].strip()
+            else:
+                tags.append(text)
+    explicit_notes = raw_notes.strip() if isinstance(raw_notes, str) else ""
+    return tags, explicit_notes or embedded_note
+
+
+def _semantic_stem(token: str) -> str:
+    t = token.lower().strip()
+    if len(t) <= 3:
+        return t
+    if t.endswith("ies") and len(t) > 4:
+        return t[:-3] + "y"
+    if t.endswith("ing") and len(t) > 5:
+        return t[:-3]
+    if t.endswith("ied") and len(t) > 4:
+        return t[:-3] + "y"
+    if t.endswith("ed") and len(t) > 4 and not t.endswith("eed"):
+        return t[:-2]
+    if t.endswith("es") and len(t) > 4 and re.search(r"(?:ch|sh|x|z|s)es$", t):
+        return t[:-2]
+    if t.endswith("s") and len(t) > 3 and not t.endswith(("ss", "is", "us")):
+        return t[:-1]
+    return t
+
+
+def _semantic_tokens(text: str) -> list[str]:
+    expanded = re.sub(r"([a-z])([A-Z])", r"\1 \2", text or "")
+    expanded = re.sub(r"\.(?:mp4|mov|webm|m4v|mkv|png|jpe?g|webp|gif)\b", " ", expanded, flags=re.I)
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in re.findall(r"[a-z0-9]{2,}", expanded.lower()):
+        if raw in _CUSTOM_STOP_WORDS or raw.isdigit():
+            continue
+        stemmed = _semantic_stem(raw)
+        if not stemmed or len(stemmed) < 2 or stemmed in _CUSTOM_STOP_WORDS or stemmed in seen:
+            continue
+        seen.add(stemmed)
+        out.append(stemmed)
+    return out
+
+
+def _normalized_phrase(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+
+def score_custom_asset_for_scene(
+    scene: dict[str, Any],
+    asset: dict[str, Any],
+    *,
+    previous_key: str | None = None,
+    use_count: int = 0,
+    asset_count: int = 1,
+) -> tuple[float, float, list[str]]:
+    """Deterministic weighted token scorer mirroring the TS storyboard matcher."""
+    queries = scene.get("search_queries")
+    query_text = " ".join(str(q) for q in queries) if isinstance(queries, list) else str(queries or "")
+    scene_text = " ".join(filter(None, [
+        str(scene.get("narration") or ""),
+        str(scene.get("visual_notes") or ""),
+        query_text,
+        str(scene.get("chapter_title") or ""),
+    ]))
+    scene_tokens = set(_semantic_tokens(scene_text))
+    scene_norm = f" {_normalized_phrase(scene_text)} "
+    matched: list[str] = []
+    raw_score = 0.0
+
+    label = str(asset.get("label") or "")
+    for token in _semantic_tokens(label):
+        if token in scene_tokens:
+            raw_score += 4.0
+            if token not in matched:
+                matched.append(token)
+    label_phrase = _normalized_phrase(label)
+    if len(label_phrase) >= 4 and f" {label_phrase} " in scene_norm:
+        raw_score += 3.0
+
+    for tag in asset.get("tags") or []:
+        tag_str = str(tag)
+        for token in _semantic_tokens(tag_str):
+            if token in scene_tokens:
+                raw_score += 3.2
+                if token not in matched:
+                    matched.append(token)
+        tag_phrase = _normalized_phrase(tag_str)
+        if len(tag_phrase) >= 3 and f" {tag_phrase} " in scene_norm:
+            raw_score += 2.5
+
+    for token in _semantic_tokens(str(asset.get("filename") or "")):
+        if token in scene_tokens:
+            raw_score += 1.8
+            if token not in matched:
+                matched.append(token)
+
+    for token in _semantic_tokens(str(asset.get("notes") or "")):
+        if token in scene_tokens:
+            raw_score += 1.6
+            if token not in matched:
+                matched.append(token)
+
+    adjusted = raw_score
+    if asset_count > 1 and previous_key and previous_key == asset.get("key"):
+        adjusted = adjusted * 0.35 - 5.5
+    if use_count > 0:
+        adjusted -= use_count * 1.5
+    return raw_score, adjusted, matched[:5]
+
+
+def _load_custom_clip_catalog(client) -> list[dict[str, Any]]:
+    rows = None
+    for fields in ("file_key,display_name,tags,notes", "file_key,display_name,tags", "file_key"):
+        try:
+            result = (client.table("r2_assets").select(fields).eq("folder", "custom-clips")
+                      .eq("status", "active").order("created_at").limit(5000).execute())
+            rows = result.data or []
+            break
+        except Exception as error:
+            if fields == "file_key":
+                print(f"[r2] Could not load uploaded scene assets ({type(error).__name__})", flush=True)
+                return []
+    catalog: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        key = row.get("file_key")
+        if not (isinstance(key, str) and key.startswith("custom-clips/")
                 and re.fullmatch(r"custom-clips/[A-Za-z0-9._/-]{1,240}", key)
                 and ".." not in key.split("/") and "//" not in key):
-            assets.append(key)
-    if not assets:
-        return 0
+            continue
+        ext = Path(key).suffix.lower()
+        if ext not in _R2_IMAGE_EXTS and ext not in _R2_VIDEO_EXTS:
+            continue
+        filename = _extract_r2_filename(key)
+        label = str(row.get("display_name") or "").strip() or filename
+        tags, notes = _split_r2_tags_and_notes(row.get("tags"), row.get("notes"))
+        catalog.append({
+            "key": key,
+            "filename": filename,
+            "label": label,
+            "tags": tags,
+            "notes": notes,
+            "is_image": ext in _R2_IMAGE_EXTS,
+        })
+    return catalog
 
-    image_exts = {".png", ".jpg", ".jpeg", ".webp"}
 
-    def is_image(key: str) -> bool:
-        return Path(key).suffix.lower() in image_exts
+def _scene_existing_asset_key(scene: dict[str, Any]) -> str | None:
+    for field in ("r2_asset_key", "custom_clip", "custom_image"):
+        value = scene.get(field)
+        if (isinstance(value, str) and value.startswith("custom-clips/")
+                and re.fullmatch(r"custom-clips/[A-Za-z0-9._/-]{1,240}", value)
+                and ".." not in value.split("/") and "//" not in value):
+            return value
+    return None
 
-    def choose(pool: list[str], source: str | None) -> str | None:
-        if source == "custom_image":
-            return next((key for key in pool if is_image(key)), None)
-        if source == "custom_clip":
-            return next((key for key in pool if not is_image(key)), None)
-        return pool[0] if pool else None
 
-    assigned_keys = {scene.get("custom_clip") or scene.get("custom_image") for scene in scenes
-                     if isinstance(scene, dict)}
-    available = [key for key in assets if key not in assigned_keys]
-    cycle_index = 0
-    assigned = 0
-    for scene in scenes:
+def _apply_custom_asset_to_scene(
+    scene: dict[str, Any],
+    key: str,
+    match_source: str,
+    *,
+    variant_index: int = 0,
+    score: float | None = None,
+    manual_pin: bool | None = None,
+) -> None:
+    scene.pop("custom_clip", None)
+    scene.pop("custom_image", None)
+    scene["r2_asset_key"] = key
+    if _is_r2_image(key):
+        scene["custom_image"] = key
+        scene["source_override"] = "custom_image"
+    else:
+        scene["custom_clip"] = key
+        scene["source_override"] = "custom_clip"
+    scene["asset_match_source"] = match_source
+    scene["asset_variant_index"] = max(0, int(variant_index))
+    if manual_pin is not None:
+        scene["asset_manual_pin"] = manual_pin
+    if score is not None:
+        scene["asset_match_score"] = round(float(score), 2)
+
+
+def assign_uploaded_assets(
+    client,
+    scenes: list[dict[str, Any]],
+    footage_fill_mode: str,
+    *,
+    custom_fill_mode: str | None = None,
+) -> int:
+    """Assign R2 assets semantically, honoring manual pins first and fill-mode contracts."""
+    mode = normalize_custom_fill_mode(custom_fill_mode, footage_fill_mode)
+    legacy_shortage_mode = custom_fill_mode is None and footage_fill_mode == "auto_fill_shortage"
+
+    use_counts: dict[str, int] = {}
+    previous_key: str | None = None
+
+    # Pass 1: normalize pre-assigned scenes (manual pins or storyboard semantic matches)
+    # and never overwrite them.
+    unassigned_indices: list[int] = []
+    for idx, scene in enumerate(scenes):
         if not isinstance(scene, dict):
             continue
-        if scene.get("custom_clip") or scene.get("custom_image"):
+        existing = _scene_existing_asset_key(scene)
+        if existing:
+            is_manual = (scene.get("asset_manual_pin") is True
+                         or scene.get("asset_match_source") == "manual"
+                         or not scene.get("asset_match_source"))
+            source = str(scene.get("asset_match_source") or ("manual" if is_manual else "semantic_llm"))
+            variant_idx = use_counts.get(existing, 0)
+            _apply_custom_asset_to_scene(scene, existing, source, variant_index=variant_idx, manual_pin=is_manual)
+            use_counts[existing] = variant_idx + 1
+            previous_key = existing
+            print(f"[r2] scene {scene.get('scene_number', idx + 1)}: {source} -> {existing}", flush=True)
             continue
-        source = scene.get("source_override")
-        if source in ("avatar_full", "pixabay_fallback") or scene.get("avatar_full") or scene.get("pixabay_fallback"):
+        source_override = scene.get("source_override")
+        if source_override == "avatar_full" or scene.get("avatar_full") is True:
+            previous_key = None
             continue
-        key = choose(available, source)
-        if key is None and footage_fill_mode == "custom_only":
-            cycle = [asset for asset in assets if source not in ("custom_image", "custom_clip") or
-                     is_image(asset) == (source == "custom_image")]
-            if cycle:
-                key = cycle[cycle_index % len(cycle)]
-                cycle_index += 1
-        if key is None:
+        if source_override == "pixabay_fallback" or scene.get("pixabay_fallback") is True:
+            if not scene.get("asset_match_source"):
+                scene["asset_match_source"] = "pixabay_fallback"
+            previous_key = None
             continue
-        if key in available:
-            available.remove(key)
-        scene.pop("custom_clip", None)
-        scene.pop("custom_image", None)
-        if is_image(key):
-            scene["custom_image"] = key
-            scene["source_override"] = "custom_image"
+        unassigned_indices.append(idx)
+
+    if mode == "strict_manual" or not unassigned_indices:
+        return 0
+
+    catalog = _load_custom_clip_catalog(client)
+    if not catalog:
+        if mode == "smart_pixabay":
+            for idx in unassigned_indices:
+                scenes[idx]["asset_match_source"] = "pixabay_fallback"
+                scenes[idx]["pixabay_fallback"] = True
+        return 0
+
+    def compatible(pool: list[dict[str, Any]], source_override: Any) -> list[dict[str, Any]]:
+        if source_override == "custom_image":
+            return [a for a in pool if a["is_image"]]
+        if source_override == "custom_clip":
+            return [a for a in pool if not a["is_image"]]
+        return pool
+
+    # Re-walk scenes in narrative order so previous_key tracks adjacent scenes accurately.
+    assigned = 0
+    previous_key = None
+    running_counts: dict[str, int] = {}
+    for idx, scene in enumerate(scenes):
+        if not isinstance(scene, dict):
+            continue
+        existing = _scene_existing_asset_key(scene)
+        if existing:
+            previous_key = existing
+            running_counts[existing] = running_counts.get(existing, 0) + 1
+            continue
+        if idx not in unassigned_indices:
+            previous_key = None
+            continue
+
+        source_override = scene.get("source_override")
+        pool = compatible(catalog, source_override)
+        if not pool:
+            if mode == "smart_pixabay":
+                scene["asset_match_source"] = "pixabay_fallback"
+                scene["pixabay_fallback"] = True
+            previous_key = None
+            continue
+
+        has_semantic_context = bool(
+            str(scene.get("narration") or "").strip()
+            or str(scene.get("visual_notes") or "").strip()
+            or scene.get("search_queries")
+        )
+
+        # Backwards compatibility for legacy bare scenes without narration/search terms
+        if not has_semantic_context:
+            unused = [asset for asset in pool if running_counts.get(asset["key"], 0) == 0]
+            chosen = unused[0] if unused else None
+            if chosen is None and mode == "custom_only_cycle":
+                non_adj = [a for a in pool if a["key"] != previous_key] if len(pool) > 1 else pool
+                candidates = non_adj or pool
+                chosen = min(candidates, key=lambda a: (running_counts.get(a["key"], 0), pool.index(a)))
+            elif chosen is None and not legacy_shortage_mode:
+                scene["asset_match_source"] = "pixabay_fallback"
+                scene["pixabay_fallback"] = True
+                previous_key = None
+                continue
+            if chosen is None:
+                scene["asset_match_source"] = "pixabay_fallback"
+                previous_key = None
+                continue
+            use_idx = running_counts.get(chosen["key"], 0)
+            match_src = "custom_cycle" if mode == "custom_only_cycle" else "semantic_keyword"
+            _apply_custom_asset_to_scene(scene, chosen["key"], match_src, variant_index=use_idx, manual_pin=False)
+            running_counts[chosen["key"]] = use_idx + 1
+            previous_key = chosen["key"]
+            assigned += 1
+            print(f"[r2] scene {scene.get('scene_number', idx + 1)}: {match_src} -> {chosen['key']}", flush=True)
+            continue
+
+        scored = []
+        for order_index, asset in enumerate(pool):
+            cnt = running_counts.get(asset["key"], 0)
+            raw_score, adj_score, terms = score_custom_asset_for_scene(
+                scene, asset, previous_key=previous_key, use_count=cnt, asset_count=len(pool),
+            )
+            scored.append((asset, order_index, cnt, raw_score, adj_score, terms))
+
+        if mode == "smart_pixabay":
+            qualified = [entry for entry in scored if entry[3] >= CUSTOM_SEMANTIC_THRESHOLD]
+            qualified.sort(key=lambda e: (-e[4], e[2], -e[3], e[1]))
+            if not qualified:
+                scene["asset_match_source"] = "pixabay_fallback"
+                scene["pixabay_fallback"] = True
+                previous_key = None
+                print(f"[r2] scene {scene.get('scene_number', idx + 1)}: pixabay_fallback", flush=True)
+                continue
+            chosen_asset, _, use_idx, raw_score, _, _ = qualified[0]
+            _apply_custom_asset_to_scene(
+                scene, chosen_asset["key"], "semantic_keyword",
+                variant_index=use_idx, score=raw_score, manual_pin=False,
+            )
+            running_counts[chosen_asset["key"]] = use_idx + 1
+            previous_key = chosen_asset["key"]
+            assigned += 1
+            print(f"[r2] scene {scene.get('scene_number', idx + 1)}: semantic_keyword ({raw_score:.1f}) -> {chosen_asset['key']}", flush=True)
+            continue
+
+        # custom_only_cycle: use unused clips first by semantic relevance, then cycle least-used avoiding back-to-back repeats.
+        unused_scored = [entry for entry in scored if entry[2] == 0]
+        if unused_scored:
+            unused_scored.sort(key=lambda e: (-e[4], -e[3], e[1]))
+            chosen_entry = unused_scored[0]
         else:
-            scene["custom_clip"] = key
-            scene["source_override"] = "custom_clip"
+            non_adj = [e for e in scored if e[0]["key"] != previous_key] if len(scored) > 1 else scored
+            candidates = non_adj or scored
+            candidates.sort(key=lambda e: (e[2], -e[3], -e[4], e[1]))
+            chosen_entry = candidates[0]
+        chosen_asset, _, use_idx, raw_score, _, _ = chosen_entry
+        match_src = "semantic_keyword" if use_idx == 0 and raw_score >= CUSTOM_SEMANTIC_THRESHOLD else "custom_cycle"
+        _apply_custom_asset_to_scene(
+            scene, chosen_asset["key"], match_src,
+            variant_index=use_idx, score=raw_score, manual_pin=False,
+        )
+        running_counts[chosen_asset["key"]] = use_idx + 1
+        previous_key = chosen_asset["key"]
         assigned += 1
+        print(f"[r2] scene {scene.get('scene_number', idx + 1)}: {match_src} (variant={use_idx}) -> {chosen_asset['key']}", flush=True)
     return assigned
 
 
@@ -662,13 +995,40 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
         input_options = ["-loop", "1", "-framerate", "30"] if still else ["-stream_loop", "-1"]
         command += [*input_options, "-i", str(source)]
         display_type = str((layout or {}).get("display_type") or "")
-        zoom = 1 if still or presenter else (1.12 if display_type == "zoom_punch" else 1.03)
+        variant = max(0, int(scene.get("asset_variant_index") or 0))
+        zoom = 1 if still or presenter else (1.12 if display_type == "zoom_punch" else (1.03 + 0.03 * (variant % 3)))
         scaled_w, scaled_h = int(width * zoom) // 2 * 2, int(height * zoom) // 2 * 2
-        motion = (f"zoompan=z='1+0.06*on/{max(1, length - 1)}':x='iw/2-iw/(2*zoom)':"
-                  f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30," if still else "")
+        if still:
+            kb_mode = variant % 4
+            if kb_mode == 1:
+                motion = (f"zoompan=z='1.07-0.06*on/{max(1, length - 1)}':x='iw/2-iw/(2*zoom)':"
+                          f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30,")
+            elif kb_mode == 2:
+                motion = (f"zoompan=z='1.06':x='(iw-iw/zoom)*on/{max(1, length - 1)}':"
+                          f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30,")
+            elif kb_mode == 3:
+                motion = (f"zoompan=z='1.06':x='(iw-iw/zoom)*(1-on/{max(1, length - 1)})':"
+                          f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30,")
+            else:
+                motion = (f"zoompan=z='1+0.06*on/{max(1, length - 1)}':x='iw/2-iw/(2*zoom)':"
+                          f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30,")
+            trim_filter = f"trim=end_frame={length}"
+        else:
+            motion = ""
+            start_frame = 0
+            if variant > 0 and not presenter and source.name.startswith("r2_asset_"):
+                try:
+                    clip_frames = max(0, int(ffprobe_duration(source) * 30))
+                    if clip_frames > 60:
+                        start_frame = min(int(clip_frames * ((variant * 0.31) % 0.7)), clip_frames - 30)
+                except Exception:
+                    start_frame = 0
+            trim_filter = (f"trim=start_frame={start_frame}:end_frame={start_frame + length}"
+                           if start_frame > 0 else f"trim=end_frame={length}")
+        pan_phase = i + variant * 1.3
         filters.append(f"[{i}:v:0]scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,"
-                       f"crop={width}:{height}:x='(iw-ow)*(0.5+0.45*sin(t/3+{i}))':y='(ih-oh)/2',"
-                       f"{motion}setsar=1,fps=30,trim=end_frame={length},setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
+                       f"crop={width}:{height}:x='(iw-ow)*(0.5+0.45*sin(t/3+{pan_phase:.2f}))':y='(ih-oh)/2',"
+                       f"{motion}setsar=1,fps=30,{trim_filter},setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
     labels = "".join(f"[v{i}]" for i in range(len(sources)))
     filters.append(labels + f"concat=n={len(sources)}:v=1:a=0[visuals]")
     visual_label = "[visuals]"
@@ -1203,12 +1563,25 @@ def video_details(row: dict[str, Any]) -> tuple[list[dict[str, Any]], str, dict[
             chunks.append(" ".join(current))
         for chunk in chunks:
             layout = scene_layouts[i] if i < len(scene_layouts) and isinstance(scene_layouts[i], dict) else None
+            extra_fields = {key: item[key] for key in (
+                "custom_image", "custom_clip", "r2_asset_key", "asset_manual_pin", "asset_match_source",
+                "asset_match_score", "asset_match_reason", "visual_notes", "chapter_title",
+                "avatar_full", "pixabay_fallback", "source_override",
+            ) if key in item}
+            if extra_fields.get("r2_asset_key") and not (extra_fields.get("custom_image") or extra_fields.get("custom_clip")):
+                key_val = str(extra_fields["r2_asset_key"])
+                if _is_r2_image(key_val):
+                    extra_fields["custom_image"] = key_val
+                    extra_fields.setdefault("source_override", "custom_image")
+                else:
+                    extra_fields["custom_clip"] = key_val
+                    extra_fields.setdefault("source_override", "custom_clip")
             result.append({"scene_number": len(result) + 1, "narration": chunk,
                            "search_queries": queries, "format": ratio, "logical_scene": i + 1,
                            "clip_audio_mode": clip_audio_mode, "layout": layout,
                            "footage_override": item.get("footage_override") is True,
                            "ai_beats": ai_beats,
-                           **{key: item[key] for key in ("custom_image", "custom_clip", "avatar_full", "pixabay_fallback", "source_override") if key in item}})
+                           **extra_fields})
     return result, ratio, merged
 
 
@@ -1692,13 +2065,17 @@ def process(video: dict[str, Any], supabase) -> None:
     scenes, ratio, details = video_details(video)
     custom_creation = details.get("custom_creation") is True
     template = details.get("template") if isinstance(details.get("template"), dict) else {}
-    footage_fill_mode = str(details.get("footage_fill_mode") or template.get("footage_fill_mode") or "auto_fill_shortage")
-    if footage_fill_mode not in ("custom_only", "auto_fill_shortage", "augment_scenes"):
-        footage_fill_mode = "auto_fill_shortage"
+    raw_legacy_fill = str(details.get("footage_fill_mode") or template.get("footage_fill_mode") or "auto_fill_shortage")
+    if raw_legacy_fill not in ("custom_only", "auto_fill_shortage", "augment_scenes"):
+        raw_legacy_fill = "auto_fill_shortage"
+    explicit_custom_fill = details.get("custom_fill_mode") if details.get("custom_fill_mode") in CUSTOM_FILL_MODES else None
+    custom_fill_mode = normalize_custom_fill_mode(explicit_custom_fill, raw_legacy_fill)
     if custom_creation and details.get("podcast_mode") is not True and not details.get("revision"):
-        assigned_assets = assign_uploaded_assets(supabase, scenes, footage_fill_mode)
+        assigned_assets = assign_uploaded_assets(
+            supabase, scenes, raw_legacy_fill, custom_fill_mode=explicit_custom_fill,
+        )
         if assigned_assets:
-            print(f"[r2] assigned {assigned_assets} uploaded custom asset(s) to unassigned scenes", flush=True)
+            print(f"[r2] assigned {assigned_assets} uploaded custom asset(s) to unassigned scenes (mode={custom_fill_mode})", flush=True)
     fingerprint = checkpoint_fingerprint(scenes, ratio, details)
     saved_checkpoint = stored_metadata(video).get("render_checkpoint")
     if saved_checkpoint is not None or recovery_exists(video_id):
@@ -1852,6 +2229,7 @@ def process(video: dict[str, Any], supabase) -> None:
             "fallback_seconds": metadata["fallback_seconds"],
             "longest_fallback_seconds": metadata["longest_fallback_seconds"],
             "subscription_presenter_seconds": metadata["subscription_presenter_seconds"],
+            **({"asset_match_source": metadata["asset_match_source"]} if metadata.get("asset_match_source") else {}),
         })
         visual_windows.extend(metadata["visual_windows"])
 
@@ -1906,7 +2284,8 @@ def process(video: dict[str, Any], supabase) -> None:
                     continue
                 source_override = scene.get("source_override")
                 asset_key = (scene.get("custom_image") if source_override == "custom_image" else
-                             scene.get("custom_clip") if source_override == "custom_clip" else None)
+                             scene.get("custom_clip") if source_override == "custom_clip" else
+                             _scene_existing_asset_key(scene))
                 scene_ai = ai_sources.get(int(logical), [])
                 if scene_ai and shot < len(scene_ai):
                     source = scene_ai[shot]
@@ -1916,10 +2295,18 @@ def process(video: dict[str, Any], supabase) -> None:
                     scene_windows.append((frames / 30, True))
                     fallback_run = 0.0
                     continue
-                use_augmented_cutaway = custom_creation and footage_fill_mode == "augment_scenes" and shot > 0
-                allow_pixabay = (scene.get("pixabay_fallback") is True or source_override == "pixabay_fallback" or
-                                 (custom_creation and footage_fill_mode != "custom_only"))
-                if custom_creation and footage_fill_mode == "custom_only" and not asset_key and source_override != "avatar_full" and not scene.get("avatar_full"):
+                use_augmented_cutaway = (
+                    custom_creation and explicit_custom_fill is None
+                    and raw_legacy_fill == "augment_scenes" and shot > 0
+                )
+                allow_pixabay = (
+                    scene.get("pixabay_fallback") is True
+                    or source_override == "pixabay_fallback"
+                    or (custom_creation and custom_fill_mode == "smart_pixabay")
+                )
+                if custom_creation and custom_fill_mode == "strict_manual" and not asset_key and source_override != "avatar_full" and not scene.get("avatar_full") and not allow_pixabay:
+                    raise ValueError(f"Scene {logical} has no assigned R2 asset (strict_manual mode). Assign an asset in Scene Editor before rendering.")
+                if custom_creation and custom_fill_mode == "custom_only_cycle" and not asset_key and source_override != "avatar_full" and not scene.get("avatar_full"):
                     raise ValueError(f"Scene {logical} needs an uploaded custom clip or image because Pixabay filling is disabled.")
                 if custom_creation and source_override in ("custom_image", "custom_clip") and not asset_key and not allow_pixabay:
                     raise ValueError(f"Scene {logical} needs a selected R2 image or clip, or you must enable Pixabay fallback.")
@@ -1972,7 +2359,8 @@ def process(video: dict[str, Any], supabase) -> None:
                         "clip_ids": clip_ids, "presenter_shots": len(windows) - len(clip_ids),
                         "fallback_seconds": fallback_seconds, "longest_fallback_seconds": longest_fallback,
                         "subscription_presenter_seconds": cta_seconds,
-                        "visual_windows": scene_windows}
+                        "visual_windows": scene_windows,
+                        "asset_match_source": scene.get("asset_match_source")}
             pipeline.submit(render_scene, metadata, scene, raw, audio, srt, directory, duration=seconds,
                             normalized_audio=keep_audio, size=size, bitrate=bitrate, tempo=tempo, shot_frames=lengths,
                             music=None,

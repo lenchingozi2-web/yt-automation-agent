@@ -5,8 +5,10 @@ import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
 import { BarChart3, Clapperboard, Film, FolderOpen, LoaderCircle, Moon, Newspaper, Plus, Sun } from "lucide-react";
 import { getSupabaseClient } from "@/src/lib/supabase";
-import { DEFAULT_FEMALE_CO_HOST_AVATAR_KEY, DEFAULT_USER_HOST_AVATAR_KEY, normalizeDraft, normalizeVideo, toSafeMessage, type Draft, type StudioVideo } from "@/src/lib/studio";
+import { DEFAULT_FEMALE_CO_HOST_AVATAR_KEY, DEFAULT_USER_HOST_AVATAR_KEY, normalizeDraft, normalizeVideo, toSafeMessage, type CustomFillMode, type Draft, type StudioVideo } from "@/src/lib/studio";
 import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
+import type { R2Asset } from "@/src/lib/studio-r2";
+import { normalizeCustomFillMode, unassignedStrictManualScenes } from "@/src/lib/studio-custom-match";
 import { Brand, Notice, PolicyLinks, SignIn, type Feedback } from "./components/studio-shell";
 import { Composer } from "./components/composer";
 import { ProductionQueue, type RevisionInput } from "./components/production-queue";
@@ -138,8 +140,8 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   const [workflowMode, setWorkflowMode] = useState<"auto" | "cinema" | "custom" | "podcast">("auto");
   const [mobileSection, setMobileSection] = useState<MobileSection>("overview");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const [r2Assets, setR2Assets] = useState<{ file_key: string; folder: string; display_name: string }[]>([]);
-  const rememberAssets = useCallback((assets: { file_key: string; folder: string; display_name: string }[]) => setR2Assets(assets), []);
+  const [r2Assets, setR2Assets] = useState<R2Asset[]>([]);
+  const rememberAssets = useCallback((assets: R2Asset[]) => setR2Assets(assets), []);
   const actionLock = useRef(false);
   const draftId = useRef<string | null>(null);
   const request = useCallback(async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
@@ -226,12 +228,12 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   type GenerateResult = { draft: Draft; video?: StudioVideo; message: string; note?: string };
   type RenderResult = { message: string; note?: string; video?: StudioVideo };
 
-  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }) {
+  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode) {
     return action("generate", async () => {
       setTopic(prompt);
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, skip_source_verification: customCreation && !podcastMode, ...aiSettings });
+      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode, skip_source_verification: customCreation && !podcastMode, ...aiSettings });
       if (review || !result.video) {
-        edit({ ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, ...aiSettings });
+        edit({ ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode ?? normalizeCustomFillMode(result.draft.custom_fill_mode, footageFillMode), ...aiSettings });
         if (!review) {
           draftId.current = requestId;
           setEditorFeedback({ kind: "error", message: result.message, detail: result.note });
@@ -259,6 +261,12 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       if (draft.podcast_mode === true && (!draft.podcast_source_key || !draft.podcast_source_key.startsWith("podcasts/"))) {
         throw new Error("Select an uploaded podcast audio file before approving this Podcast Studio render.");
       }
+      if (draft.custom_creation === true && draft.podcast_mode !== true && normalizeCustomFillMode(draft.custom_fill_mode, draft.footage_fill_mode) === "strict_manual") {
+        const missing = unassignedStrictManualScenes(draft.scenes);
+        if (missing.length) {
+          throw new Error(`Assign an R2 asset to scene(s) ${missing.join(", ")} before rendering in Strict manual mode.`);
+        }
+      }
       const result = await post<RenderResult>("/api/render", { ...draft, requestId: draftId.current });
       setDraft(null);
       setFeedback({ kind: "success", message: result.message, detail: result.note });
@@ -271,8 +279,10 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     await action("regenerate", async () => {
       const result = await post<GenerateResult>("/api/generate", { prompt: topic || draft.title, duration: draft.duration_seconds, format: draft.format,
         custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
+        custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,
         podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only" });
       edit({ ...normalizeDraft(result.draft), custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
+        custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,
         podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only" });
       setEditorFeedback({ kind: "success", message: "Script regenerated." });
     }, true);
@@ -384,7 +394,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       <nav className="mobile-bottom-nav" aria-label="Studio navigation">{([["create", Clapperboard, "Create"], ["queue", Film, "Queue"], ["briefing", Newspaper, "Briefing"], ["assets", FolderOpen, "Assets"], ["overview", BarChart3, "Overview"]] as const).map(([value, Icon, label]) => <button type="button" key={value} className={mobileSection === value ? "active" : ""} onClick={() => setMobileSection(value)}><Icon size={19} /><span>{label}</span></button>)}</nav>
       <footer className="studio-footer"><span>LenxiQ Studio</span><PolicyLinks /></footer>
       {draft && <SceneEditor draft={draft} assets={r2Assets} change={setDraft} busy={busy} close={() => setDraft(null)}
-        save={() => void saveDraft()} regenerate={() => void regenerate()} feedback={editorFeedback} />}
+        save={() => void saveDraft()} regenerate={() => void regenerate()} feedback={editorFeedback} request={request} />}
     </div>
   );
 }

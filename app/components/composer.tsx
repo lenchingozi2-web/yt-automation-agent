@@ -1,10 +1,11 @@
 import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
 import { ArrowRight, Clapperboard, FileText, Layers, LoaderCircle, Mic, Monitor, Smartphone, Sparkles, WandSparkles, Zap } from "lucide-react";
-import { durationFromBrief, type Draft } from "@/src/lib/studio";
+import { durationFromBrief, type CustomFillMode, type Draft } from "@/src/lib/studio";
 import { parseFullScript } from "@/src/lib/studio-import";
 import { MAX_AI_CINEMA_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
 import { estimateModalVideo, MODAL_APP_HARD_CAP_USD, MODAL_SOFT_WARNING_USD } from "@/src/lib/studio-ai-budget";
 import { DEFAULT_TEMPLATE, type ClipAudioMode, type CustomVideoTemplate, type FootageFillMode, validateTemplate } from "@/src/lib/custom-video-templates";
+import { normalizeCustomFillMode, toLegacyFootageFillMode } from "@/src/lib/studio-custom-match";
 
 const DURATIONS = [[60, "1m"], [90, "90s"], [180, "3m"], [300, "5m"], [480, "8m"], [600, "10m"], [720, "12m"], [900, "15m"], [1200, "20m"], [1500, "25m"], [1800, "30m"], [0, "Custom"]] as const;
 
@@ -12,7 +13,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   id: string;
   busy: boolean;
   disabled: boolean;
-  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: CustomVideoTemplate, clipAudioMode?: ClipAudioMode, footageFillMode?: FootageFillMode, aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }) => Promise<boolean>;
+  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: CustomVideoTemplate, clipAudioMode?: ClipAudioMode, footageFillMode?: FootageFillMode, aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode) => Promise<boolean>;
   edit: (draft: Draft, notes?: string[]) => void;
   enrich: (draft: Draft, notes: string[]) => Promise<{draft: Draft; notes: string[]}>;
   onWorkflowModeChange?: (mode: "auto" | "cinema" | "custom" | "podcast") => void;
@@ -32,7 +33,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   const [template, setTemplate] = useState<CustomVideoTemplate>(DEFAULT_TEMPLATE);
   const [templates, setTemplates] = useState<CustomVideoTemplate[]>([DEFAULT_TEMPLATE]);
   const [clipAudioMode, setClipAudioMode] = useState<ClipAudioMode>(DEFAULT_TEMPLATE.clip_audio_mode);
-  const [footageFillMode, setFootageFillMode] = useState<FootageFillMode>(DEFAULT_TEMPLATE.footage_fill_mode);
+  const [customFillMode, setCustomFillMode] = useState<CustomFillMode>("smart_pixabay");
+  const footageFillMode: FootageFillMode = toLegacyFootageFillMode(customFillMode);
   const customCreation = workflowMode === "custom";
   const cinemaMode = workflowMode === "cinema";
   const podcastMode = workflowMode === "podcast";
@@ -47,7 +49,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     onWorkflowModeChange?.(next);
   }
   const request = useRef<{ signature: string; id: string } | null>(null);
-  function importTemplate(event: ChangeEvent<HTMLInputElement>) { const file = event.target.files?.[0]; if (!file) return; void file.text().then((text) => { const next = validateTemplate(JSON.parse(text)); setTemplates((current) => [next, ...current.filter((item) => item.name !== next.name)]); setTemplate(next); setClipAudioMode(next.clip_audio_mode); setFootageFillMode(next.footage_fill_mode); }).catch(() => setPasteError("That template JSON could not be imported.")); event.target.value = ""; }
+  function importTemplate(event: ChangeEvent<HTMLInputElement>) { const file = event.target.files?.[0]; if (!file) return; void file.text().then((text) => { const next = validateTemplate(JSON.parse(text)); setTemplates((current) => [next, ...current.filter((item) => item.name !== next.name)]); setTemplate(next); setClipAudioMode(next.clip_audio_mode); setCustomFillMode(normalizeCustomFillMode(undefined, next.footage_fill_mode)); }).catch(() => setPasteError("That template JSON could not be imported.")); event.target.value = ""; }
   function exportTemplate() { const url = URL.createObjectURL(new Blob([JSON.stringify(template, null, 2)], { type: "application/json" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = template.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".json"; anchor.click(); URL.revokeObjectURL(url); }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -62,13 +64,14 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         });
         setPasteError("");
         // Explicit JSON drafts already contain creator-selected visual searches.
-        if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit({ ...imported.drafts[0], custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, imported.notes);
+        const customFields = customCreation ? { template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode } : {};
+        if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit({ ...imported.drafts[0], ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, imported.notes);
         else {
           try {
-            const prepared = await enrich(imported.drafts[0], imported.notes);
-            edit({ ...prepared.draft, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, prepared.notes);
+            const prepared = await enrich({ ...imported.drafts[0], ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, imported.notes);
+            edit({ ...prepared.draft, ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, prepared.notes);
           } catch {
-            edit({ ...imported.drafts[0], custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
+            edit({ ...imported.drafts[0], ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
           }
         }
       } catch (error) {
@@ -78,10 +81,10 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     }
     const safeSeconds = cinemaMode ? Math.min(seconds, MAX_AI_CINEMA_SECONDS) : seconds;
     const needsReview = review || customCreation || cinemaMode;
-    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, template.name, clipAudioMode, footageFillMode, aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter]);
+    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, template.name, clipAudioMode, customFillMode, aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter]);
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() };
     const current = request.current;
-    void generate(prompt.trim(), safeSeconds, customCreation ? template.aspect_ratio : format, needsReview, current.id, customCreation, podcastMode, template, clipAudioMode, footageFillMode, { ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }).then((completed) => {
+    void generate(prompt.trim(), safeSeconds, customCreation ? template.aspect_ratio : format, needsReview, current.id, customCreation, podcastMode, template, clipAudioMode, footageFillMode, { ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, customFillMode).then((completed) => {
       if (completed && request.current === current) request.current = null;
     });
   }
@@ -110,9 +113,9 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       <label className="checkbox"><input type="checkbox" checked={includePresenter} onChange={(event) => setIncludePresenter(event.target.checked)} /> Include presenter <small>Off by default</small></label>
     </section>}
     {workflowMode === "custom" && <>
-      <div className="template-strip"><div><span className="eyebrow">Template</span><strong>{template.name}</strong><small>{template.aspect_ratio} · {template.scene_layouts.length} scene layouts</small></div><select aria-label="Template" value={template.name} onChange={(event) => { const next = templates.find((item) => item.name === event.target.value) || DEFAULT_TEMPLATE; setTemplate(next); setClipAudioMode(next.clip_audio_mode); setFootageFillMode(next.footage_fill_mode); }}>{templates.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select><label className="template-file button button-secondary">Import<input type="file" accept="application/json,.json" onChange={importTemplate} /></label><button type="button" className="button button-quiet" onClick={exportTemplate}>Export</button></div>
+      <div className="template-strip"><div><span className="eyebrow">Template</span><strong>{template.name}</strong><small>{template.aspect_ratio} · {template.scene_layouts.length} scene layouts</small></div><select aria-label="Template" value={template.name} onChange={(event) => { const next = templates.find((item) => item.name === event.target.value) || DEFAULT_TEMPLATE; setTemplate(next); setClipAudioMode(next.clip_audio_mode); setCustomFillMode(normalizeCustomFillMode(undefined, next.footage_fill_mode)); }}>{templates.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select><label className="template-file button button-secondary">Import<input type="file" accept="application/json,.json" onChange={importTemplate} /></label><button type="button" className="button button-quiet" onClick={exportTemplate}>Export</button></div>
       <fieldset className="audio-mode-picker"><legend>Clip audio mode</legend><div className="duration-chips" role="group" aria-label="Clip audio mode">{([["keep_native", "Keep Native"], ["replace_tts", "Replace with AI Voice"], ["hybrid", "Hybrid"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={clipAudioMode === value} onClick={() => setClipAudioMode(value)}>{label}</button>)}</div><small>{clipAudioMode === "keep_native" ? "Use native clip audio when it exists." : clipAudioMode === "replace_tts" ? "Strip clip audio and use AI voice." : "Blend native audio with AI voice using short crossfades."}</small></fieldset>
-      <fieldset className="audio-mode-picker"><legend>Pixabay footage</legend><div className="duration-chips" role="group" aria-label="Pixabay footage fill mode">{([["custom_only", "Custom only"], ["auto_fill_shortage", "Fill shortage"], ["augment_scenes", "Augment cutaways"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={footageFillMode === value} onClick={() => setFootageFillMode(value)}>{label}</button>)}</div><small>Uploaded assets are assigned in order. Custom only reuses them if scenes outnumber uploads; other modes let Pixabay fill gaps. {prompt.trim() ? `B-roll hint: ${prompt.trim().replace(/\s+/g, " ").slice(0, 90)}` : ""}</small></fieldset>
+      <fieldset className="audio-mode-picker"><legend>Unmatched scene fallback</legend><div className="duration-chips" role="group" aria-label="Unmatched scene fallback mode">{([["smart_pixabay", "Smart + Pixabay"], ["custom_only_cycle", "Custom only (Cycle)"], ["strict_manual", "Strict manual"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={customFillMode === value} onClick={() => setCustomFillMode(value)}>{label}</button>)}</div><small>{customFillMode === "smart_pixabay" ? "Semantically matches your R2 clips by label, tags & notes; fills unmatched scenes with topic-matched Pixabay stock." : customFillMode === "custom_only_cycle" ? "Uses only your R2 assets, intelligently cycling highest-scoring clips with varied framing when clips are fewer than scenes." : "Honors explicit assignments only and warns before rendering if any scene has no assigned asset."}</small></fieldset>
     </>}
     <form onSubmit={submit}>
       <label>{mode === "generate" ? (podcastMode ? "Podcast title or topic" : "Video brief") : "Your full video content — paste everything once"}
@@ -145,7 +148,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
           : <button type="button" className="text-button" disabled={disabled} onClick={() => edit({
               title: "New production", description: "", tags: [], format,
               duration_seconds: duration || Math.round(Number(custom) * 60) || 180,
-              custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off", template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
+              custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off", template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode, scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
             })}>Start with a blank scene</button>}
       </div>
       {(() => {
