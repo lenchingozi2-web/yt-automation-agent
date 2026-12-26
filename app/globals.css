@@ -721,3 +721,12 @@ html, body { max-width: 100%; overflow-x: clip; scroll-padding-top: 72px; }
   .cinema-cta, .cinema-submit-bar { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); z-index: 20; }
 }
 @media (max-width: 480px) { .workspace { padding-inline: 10px; } .resource-row { grid-template-columns: minmax(0, 1fr) minmax(118px, .9fr); gap: 8px; padding: 9px 12px; } .resources-panel > h2 { padding: 10px 12px 7px; } .resource-value { font-size: .78rem; } }
+
+/* Queue readability and narrow-screen filter wrapping. */
+.queue-progress { gap: 6px; }
+.queue-progress span { color: #a1a7b3; background: transparent; border-top: 4px solid #343944; padding: 7px 3px 0; font-weight: 650; }
+.queue-progress span.done { color: #f3f4f6; background: transparent; border-top-color: #4f8cff; }
+@media (max-width: 480px) {
+  .filters { flex-wrap: wrap; overflow: visible; gap: 6px; }
+  .filters button { padding-inline: 7px; }
+}
