@@ -8,7 +8,8 @@ export type AiBeat = { beat_index: number; source: AiBeatSource; prompt: string;
 export type Scene = { scene_number: number; narration: string; search_queries: string[]; estimated_duration?: number; source_ids?: number[]; chapter_title?: string; visual_notes?: string; footage_override?: boolean; custom_image?: string; custom_clip?: string; avatar_full?: boolean; pixabay_fallback?: boolean; source_override?: "custom_image" | "custom_clip" | "avatar_full" | "pixabay_fallback"; ai_beats?: AiBeat[] };
 export const DEFAULT_USER_HOST_AVATAR_KEY = "avatars/user_host_avatar.jpg";
 export const DEFAULT_FEMALE_CO_HOST_AVATAR_KEY = "avatars/female_co_presenter.jpg";
-export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; thumbnail_asset_key?: string; sources?: ResearchSource[]; community_post?: string; custom_creation?: boolean; podcast_mode?: boolean; ai_cinema_mode?: boolean; ai_video_tier?: AiVideoTier; ai_strategy?: AiCinemaStrategy; ai_style_bible?: string; ai_fallback_on_cap?: boolean; ai_include_presenter?: boolean; podcast_cutaway_mode?: "hosts_only" | "sparse_cutaways"; podcast_host_a_asset_key?: string; podcast_host_b_asset_key?: string; youtube_library?: boolean; avatar_mode?: "off" | "pip" | "full-scene"; avatar_asset_key?: string; audio_track_key?: string; podcast_source_key?: string; template_id?: string; template?: CustomVideoTemplate; clip_audio_mode?: ClipAudioMode; footage_fill_mode?: FootageFillMode };
+export type PodcastStudioSettings = { host_a_name?: string; host_b_name?: string; speaker_count?: 1 | 2; speaker_layout?: "dynamic_studio" | "wide_only" | "solo_host"; studio_wide_asset_key?: string; host_a_talk_asset_key?: string; host_b_talk_asset_key?: string; studio_theme?: "warm_studio" | "obsidian_studio" | "daylight_loft"; cutaway_r2_keys?: string[]; auto_cutaways?: boolean; show_waveform?: boolean; show_captions?: boolean; show_title_card?: boolean; studio_grade?: boolean; listener_reactions?: boolean; audio_mastering?: boolean };
+export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; thumbnail_asset_key?: string; sources?: ResearchSource[]; community_post?: string; custom_creation?: boolean; podcast_mode?: boolean; ai_cinema_mode?: boolean; ai_video_tier?: AiVideoTier; ai_strategy?: AiCinemaStrategy; ai_style_bible?: string; ai_fallback_on_cap?: boolean; ai_include_presenter?: boolean; podcast_cutaway_mode?: "hosts_only" | "sparse_cutaways"; podcast_host_a_asset_key?: string; podcast_host_b_asset_key?: string; youtube_library?: boolean; avatar_mode?: "off" | "pip" | "full-scene"; avatar_asset_key?: string; audio_track_key?: string; podcast_source_key?: string; template_id?: string; template?: CustomVideoTemplate; clip_audio_mode?: ClipAudioMode; footage_fill_mode?: FootageFillMode } & PodcastStudioSettings;
 export type ResearchSource = { id?: number; title: string; url: string; publisher: string };
 export const PUBMED_SOURCE = /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)\/$/;
 export const ERIC_SOURCE = /^https:\/\/eric\.ed\.gov\/\?id=(E[JD]\d+)$/;
@@ -168,6 +169,8 @@ export function normalizeDraft(value: unknown): Draft {
     if (!title || !(isBriefingSource(url) || /^https:\/\/(?:pubmed\.ncbi\.nlm\.nih\.gov\/\d+|en\.wikipedia\.org\/\?curid=\d+)$/.test(url))) return [];
     return [{ id: Number.isSafeInteger(raw.id) ? Number(raw.id) : undefined, url, title, publisher: stringOf(raw.publisher).slice(0, 120) }];
   }).slice(0, 120);
+  const studioTheme = source.studio_theme === "obsidian_studio" || source.studio_theme === "daylight_loft" ? source.studio_theme : "warm_studio";
+  const speakerLayout = source.speaker_layout === "wide_only" || source.speaker_layout === "solo_host" ? source.speaker_layout : "dynamic_studio";
   return { title: stringOf(source.title, "Untitled production"), description: stringOf(source.description || nested.description),
     tags: (Array.isArray(source.tags) ? source.tags : Array.isArray(nested.tags) ? nested.tags : stringOf(source.tags).split(",")).filter((t: unknown): t is string => typeof t === "string" && !!t.trim()),
     format: ratio === "9:16" ? "9:16" : "16:9",
@@ -189,6 +192,14 @@ export function normalizeDraft(value: unknown): Draft {
     podcast_cutaway_mode: source.podcast_cutaway_mode === "sparse_cutaways" ? "sparse_cutaways" : "hosts_only",
     podcast_host_a_asset_key: safeAssetKey(source.podcast_host_a_asset_key, "avatars") ? source.podcast_host_a_asset_key as string : (source.podcast_mode === true ? DEFAULT_USER_HOST_AVATAR_KEY : undefined),
     podcast_host_b_asset_key: safeAssetKey(source.podcast_host_b_asset_key, "avatars") ? source.podcast_host_b_asset_key as string : (source.podcast_mode === true ? DEFAULT_FEMALE_CO_HOST_AVATAR_KEY : undefined),
+    host_a_name: stringOf(source.host_a_name, "Host A").slice(0, 80), host_b_name: stringOf(source.host_b_name, "Host B").slice(0, 80),
+    speaker_count: source.speaker_count === 1 ? 1 : 2, speaker_layout: speakerLayout,
+    studio_wide_asset_key: safeAssetKey(source.studio_wide_asset_key, "custom-clips") ? source.studio_wide_asset_key as string : undefined,
+    host_a_talk_asset_key: safeAssetKey(source.host_a_talk_asset_key, "custom-clips") ? source.host_a_talk_asset_key as string : undefined,
+    host_b_talk_asset_key: safeAssetKey(source.host_b_talk_asset_key, "custom-clips") ? source.host_b_talk_asset_key as string : undefined,
+    studio_theme: studioTheme, cutaway_r2_keys: Array.isArray(source.cutaway_r2_keys) ? source.cutaway_r2_keys.filter((key: unknown): key is string => safeAssetKey(key, "custom-clips")).slice(0, 30) : [],
+    auto_cutaways: source.auto_cutaways !== false, show_waveform: source.show_waveform !== false, show_captions: source.show_captions === true,
+    show_title_card: source.show_title_card !== false, studio_grade: source.studio_grade !== false, listener_reactions: source.listener_reactions !== false, audio_mastering: source.audio_mastering !== false,
     youtube_library: source.youtube_library === true, template_id: typeof source.template_id === "string" ? source.template_id : undefined,
     template: source.template && typeof source.template === "object" ? source.template as CustomVideoTemplate : undefined,
     clip_audio_mode: source.clip_audio_mode === "keep_native" || source.clip_audio_mode === "replace_tts" ? source.clip_audio_mode : "hybrid",
