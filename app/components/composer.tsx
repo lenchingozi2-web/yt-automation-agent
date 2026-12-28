@@ -69,7 +69,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         else {
           try {
             const prepared = await enrich({ ...imported.drafts[0], ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, imported.notes);
-            edit({ ...prepared.draft, ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, prepared.notes);
+            edit({ ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter, ...prepared.draft }, prepared.notes);
           } catch {
             edit({ ...imported.drafts[0], ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
           }

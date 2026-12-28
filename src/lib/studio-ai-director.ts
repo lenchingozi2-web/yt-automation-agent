@@ -1,5 +1,6 @@
 import type { AiBeat, AiCinemaStrategy, AiVideoTier, Draft, Scene } from "./studio.ts";
 import { MODAL_BEAT_SECONDS } from "./studio-ai-budget.ts";
+import { runtimeEnv } from "./studio-env.ts";
 
 const MAX_PROMPT_LENGTH = 2200;
 const MAX_STYLE_BIBLE_LENGTH = 5000;
@@ -93,9 +94,10 @@ function parseResponse(value: unknown): DirectorResponse | undefined {
 
 async function requestJson(prompt: string, timeoutMs = 18000): Promise<DirectorResponse | undefined> {
   if (typeof window !== "undefined") throw new Error("AI visual direction is server-only.");
-  const gemini = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || "")
+  const gemini = (runtimeEnv("GEMINI_API_KEY") || runtimeEnv("GOOGLE_API_KEY") || runtimeEnv("GOOGLE_GENERATIVE_AI_API_KEY"))
     .trim().replace(/^['"]|['"]$/g, "");
-  const groq = (process.env.GROQ_API_KEY || "").trim();
+  const groq = runtimeEnv("GROQ_API_KEY").trim();
+  const groqModel = runtimeEnv("GROQ_CHAT_MODEL") || "openai/gpt-oss-20b";
   if (!gemini && !groq) return undefined;
   if (gemini) {
     try {
@@ -118,9 +120,9 @@ async function requestJson(prompt: string, timeoutMs = 18000): Promise<DirectorR
       const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST", cache: "no-store", signal: AbortSignal.timeout(timeoutMs),
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + groq },
-        body: JSON.stringify({ model: process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b",
+        body: JSON.stringify({ model: groqModel,
           messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" }, max_completion_tokens: 7200,
-          ...(String(process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b").startsWith("openai/gpt-oss-") ? { reasoning_effort: "low" } : {}) }),
+          ...(groqModel.startsWith("openai/gpt-oss-") ? { reasoning_effort: "low" } : {}) }),
       });
       if (response.ok) {
         const data = await response.json() as { choices?: { message?: { content?: string } }[] };
@@ -175,7 +177,8 @@ export async function directAiCinema(
   const strategy = options.strategy || draft.ai_strategy || "hybrid";
   const includePresenter = options.includePresenter ?? draft.ai_include_presenter === true;
   const planned = allocateAiCinemaBeats(draft.scenes, draft.duration_seconds, strategy);
-  const fallback = buildFallbackAiStyleBible(draft.title, draft.scenes, includePresenter);
+  const suppliedBible = safeText(draft.ai_style_bible, MAX_STYLE_BIBLE_LENGTH);
+  const fallback = suppliedBible.length >= 20 ? suppliedBible : buildFallbackAiStyleBible(draft.title, draft.scenes, includePresenter);
   const selected = planned.filter(beat => beat.source === "ai_t2v");
   if (!selected.length) return attachDirection(draft, planned, fallback, undefined, includePresenter);
   const prompt = [

@@ -8,6 +8,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import re
 import subprocess
 import time
 import uuid
@@ -27,6 +28,10 @@ MAX_CLIPS = {"eco_480p": 10, "hd_720p": 5}
 DIMENSIONS = {"eco_480p": (832, 480), "hd_720p": (1280, 704)}
 FPS = 24
 FRAMES = 121
+AI_BEAT_SOURCES = frozenset({"ai_t2v", "ai_i2v_chain"})
+_URL_QUERY_RE = re.compile(r"(https?://[^\s\"'<>?]+)\?[^\s\"'<>]+")
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
 class ModalVideoError(RuntimeError):
@@ -44,6 +49,59 @@ class Beat:
     prompt: str
     duration_sec: float = 5.0
     scene_number: int = 1
+
+
+def _sanitize_error_detail(raw: str, limit: int = 300) -> str:
+    cleaned = _HTML_TAG_RE.sub(" ", str(raw or ""))
+    cleaned = _URL_QUERY_RE.sub(r"\1?<redacted>", cleaned)
+    cleaned = _BEARER_RE.sub("Bearer <redacted>", cleaned)
+    token = os.getenv("LENXIQ_MODAL_AUTH_TOKEN", "").strip()
+    if token:
+        cleaned = cleaned.replace(token, "<redacted>")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:limit]
+
+
+def _extract_upstream_error(response: Any) -> str:
+    try:
+        payload = response.json()
+    except Exception:
+        payload = None
+    if isinstance(payload, dict):
+        stage = str(payload.get("stage") or "").strip()
+        detail = payload.get("error") or payload.get("detail") or payload.get("message")
+        if isinstance(detail, dict):
+            stage = stage or str(detail.get("stage") or "").strip()
+            detail = detail.get("error") or detail.get("detail") or detail.get("message")
+        if detail:
+            prefix = f"[{stage}] " if stage else ""
+            return _sanitize_error_detail(prefix + str(detail))
+    text = getattr(response, "text", None)
+    if isinstance(text, str) and text.strip():
+        return _sanitize_error_detail(text)
+    reason = getattr(response, "reason", None)
+    if isinstance(reason, str) and reason.strip():
+        return _sanitize_error_detail(reason)
+    return "No upstream error detail returned."
+
+
+def _normalize_endpoint(endpoint: str) -> str:
+    normalized = endpoint.strip().rstrip("/")
+    for suffix in ("/submit", "/status"):
+        if normalized.endswith(suffix):
+            normalized = normalized[:-len(suffix)].rstrip("/")
+    return normalized
+
+
+def filter_ai_beats(beats: Iterable[Beat | dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
+    """Return (0-based beat slot, beat dict) pairs for Modal-rendered AI beats only."""
+    selected: list[tuple[int, dict[str, Any]]] = []
+    for slot, beat in enumerate(beats):
+        item = beat if isinstance(beat, dict) else beat.__dict__.copy()
+        source = item.get("source")
+        if source is None or source == "" or source in AI_BEAT_SOURCES:
+            selected.append((slot, item))
+    return selected
 
 
 def chunk_beats(beats: Iterable[Beat | dict[str, Any]], quality: str) -> list[list[dict[str, Any]]]:
@@ -92,6 +150,59 @@ def _safe_id(value: str) -> str:
     return value
 
 
+def build_modal_job(
+    video_id: str,
+    scene_number: int,
+    item: dict[str, Any],
+    quality: str,
+    *,
+    portrait: bool = False,
+    r2_put_url: str,
+) -> dict[str, Any]:
+    """Construct one Modal /submit job matching modal_worker/wan_engine.py."""
+    index = int(item["beat_index"])
+    prompt = str(item.get("prompt") or "").strip()[:4000]
+    if not prompt:
+        raise ModalVideoError(f"AI beat {index} in scene {scene_number} is missing a prompt.")
+    width, height = _dimensions(quality, portrait)
+    return {
+        "beat_id": f"{_safe_id(video_id)}-{int(scene_number)}-{index}",
+        "prompt": prompt,
+        "width": width,
+        "height": height,
+        "frames": FRAMES,
+        "fps": FPS,
+        "r2_put_url": r2_put_url,
+        "r2_put_headers": {"Content-Type": "video/mp4"},
+        "seed": index,
+    }
+
+
+def build_modal_submit_payload(
+    video_id: str,
+    scene_number: int,
+    chunk: list[dict[str, Any]],
+    quality: str,
+    *,
+    portrait: bool = False,
+    presign_put: Callable[[dict[str, Any]], str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Construct the exact JSON payload sent to Modal POST /submit."""
+    return {
+        "jobs": [
+            build_modal_job(
+                video_id,
+                scene_number,
+                item,
+                quality,
+                portrait=portrait,
+                r2_put_url=presign_put(item),
+            )
+            for item in chunk
+        ]
+    }
+
+
 def validate_clip(path: Path, expected: tuple[int, int], *, ffprobe: Callable[..., Any] = subprocess.run) -> bool:
     """Validate a staging MP4 without trusting its name or object metadata."""
     try:
@@ -109,8 +220,8 @@ def validate_clip(path: Path, expected: tuple[int, int], *, ffprobe: Callable[..
 
 class ModalHttpClient:
     def __init__(self, endpoint: str | None = None, token: str | None = None, *, session: Any = requests):
-        self.endpoint = (endpoint or os.getenv("MODAL_ENDPOINT_URL", "")).rstrip("/")
-        self.token = token or os.getenv("LENXIQ_MODAL_AUTH_TOKEN", "")
+        self.endpoint = _normalize_endpoint(endpoint or os.getenv("MODAL_ENDPOINT_URL", ""))
+        self.token = (token or os.getenv("LENXIQ_MODAL_AUTH_TOKEN", "")).strip()
         self.session = session
         if not self.endpoint or not self.token:
             raise ModalVideoError("Modal HTTP configuration is missing")
@@ -118,9 +229,24 @@ class ModalHttpClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": "Bearer " + self.token, "Content-Type": "application/json"}
 
+    def _check_response(self, response: Any, route: str) -> None:
+        status_code = getattr(response, "status_code", None)
+        if isinstance(status_code, int) and status_code >= 400:
+            detail = _extract_upstream_error(response)
+            raise ModalVideoError(f"AI Cinema Modal /{route} returned HTTP {status_code}: {detail}")
+        try:
+            response.raise_for_status()
+        except Exception as error:
+            upstream = getattr(error, "response", None) or response
+            code = getattr(upstream, "status_code", None)
+            detail = _extract_upstream_error(upstream)
+            if isinstance(code, int):
+                raise ModalVideoError(f"AI Cinema Modal /{route} returned HTTP {code}: {detail}") from error
+            raise ModalVideoError(f"AI Cinema Modal /{route} failed: {_sanitize_error_detail(str(error))}") from error
+
     def submit(self, jobs: list[dict[str, Any]]) -> str:
         response = self.session.post(self.endpoint + "/submit", headers=self._headers(), json={"jobs": jobs}, timeout=30)
-        response.raise_for_status()
+        self._check_response(response, "submit")
         call_id = response.json().get("call_id")
         if not isinstance(call_id, str) or not call_id.startswith("fc-"):
             raise ModalVideoError("Modal returned an invalid call id")
@@ -128,26 +254,39 @@ class ModalHttpClient:
 
     def status(self, call_id: str) -> list[dict[str, Any]]:
         response = self.session.get(self.endpoint + "/status", headers=self._headers(), params={"call_id": call_id}, timeout=30)
-        response.raise_for_status()
+        self._check_response(response, "status")
         body = response.json()
         state = body.get("status")
         if state == "running":
             raise TimeoutError("Modal render is still running")
         if state != "completed":
-            raise ModalVideoError("Modal render failed")
+            stage = str(body.get("stage") or "").strip()
+            detail = _sanitize_error_detail(str(body.get("error") or body.get("detail") or "Unknown Modal failure"))
+            prefix = f"[{stage}] " if stage else ""
+            raise ModalVideoError(f"Modal render failed: {prefix}{detail}")
         return body.get("results") if isinstance(body.get("results"), list) else []
 
 
 def _r2_client():
     import boto3
+    from botocore.config import Config
+
     account = os.getenv("CLOUDFLARE_R2_ACCOUNT_ID", "")
     access = os.getenv("CLOUDFLARE_R2_ACCESS_KEY_ID", "")
     secret = os.getenv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "")
     bucket = os.getenv("CLOUDFLARE_R2_BUCKET_NAME", "")
     if not all((account, access, secret, bucket)):
         raise ModalVideoError("R2 configuration is missing")
+    try:
+        config = Config(
+            signature_version="s3v4",
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        )
+    except TypeError:
+        config = Config(signature_version="s3v4")
     return boto3.client("s3", region_name="auto", endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
-                        aws_access_key_id=access, aws_secret_access_key=secret), bucket
+                        aws_access_key_id=access, aws_secret_access_key=secret, config=config), bucket
 
 
 def staging_key(video_id: str, scene_number: int, beat_index: int) -> str:
@@ -261,14 +400,19 @@ def render_ai_beats(video_id: str, beats: Iterable[Beat | dict[str, Any]], quali
     max_containers = min(max(1, len(chunks)), MAX_CONCURRENT_CHUNKS)
 
     def dispatch(chunk: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        jobs = []
-        for item in chunk:
-            index = int(item["beat_index"])
-            jobs.append({"beat_id": f"{video_id}-{scene_number}-{index}", "prompt": str(item["prompt"])[:4000],
-                         "width": expected[0], "height": expected[1], "frames": FRAMES, "fps": FPS,
-                         "r2_put_url": s3.generate_presigned_url("put_object", Params={"Bucket": bucket, "Key": item["_key"], "ContentType": "video/mp4"}, ExpiresIn=900),
-                         "r2_put_headers": {"Content-Type": "video/mp4"}, "seed": index})
-        call_id = modal.submit(jobs)
+        payload = build_modal_submit_payload(
+            video_id,
+            scene_number,
+            chunk,
+            quality,
+            portrait=portrait,
+            presign_put=lambda item: s3.generate_presigned_url(
+                "put_object",
+                Params={"Bucket": bucket, "Key": item["_key"], "ContentType": "video/mp4"},
+                ExpiresIn=900,
+            ),
+        )
+        call_id = modal.submit(payload["jobs"])
         deadline = time.monotonic() + max_poll_seconds
         while True:
             try:
@@ -300,7 +444,8 @@ def render_ai_beats(video_id: str, beats: Iterable[Beat | dict[str, Any]], quali
                         retry_results = dispatch([item])
                         result = next((entry for entry in retry_results if entry.get("beat_id") == beat_id), {})
                     if result.get("status") != "uploaded":
-                        raise ModalVideoError("Modal beat failed")
+                        detail = _sanitize_error_detail(str(result.get("error") or result.get("status") or "unknown beat error"))
+                        raise ModalVideoError(f"Modal beat {beat_id} failed: {detail}")
                     key = str(item["_key"])
                     ready[int(item["beat_index"])] = key
                     if db is not None:

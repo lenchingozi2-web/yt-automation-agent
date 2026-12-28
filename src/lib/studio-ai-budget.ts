@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { runtimeEnv, sanitizeUpstreamError } from "./studio-env.ts";
 
 /** Modal Starter plan's currently advertised monthly compute credit. */
 export const MODAL_FREE_CREDIT_USD = 30.0;
@@ -314,8 +315,8 @@ export function monthlyPendingRowsFromRows(rows: ModalLedgerRow[]): number {
 
 function createModalAdminClient(): SupabaseClient {
   if (typeof window !== "undefined") throw new Error("Modal budget admin access is server-only.");
-  const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "";
+  const url = runtimeEnv("SUPABASE_URL") || runtimeEnv("NEXT_PUBLIC_SUPABASE_URL");
+  const key = runtimeEnv("SUPABASE_SERVICE_ROLE_KEY") || runtimeEnv("SUPABASE_SECRET_KEY");
   if (!url || !key) throw new ModalBudgetConfigurationError();
   return createClient(url, key, {
     auth: { autoRefreshToken: false, persistSession: false },
@@ -331,7 +332,10 @@ function isMissingLedger(error: unknown): boolean {
 
 function throwLedgerError(error: unknown): never {
   if (isMissingLedger(error)) throw new ModalLedgerUnavailableError();
-  throw error instanceof Error ? error : new Error("Modal usage ledger request failed.");
+  if (error instanceof Error) throw error;
+  const value = error as { code?: string; message?: string; details?: string } | null;
+  const summary = sanitizeUpstreamError([value?.code, value?.message, value?.details].filter(Boolean).join(": "), 240);
+  throw new Error(summary ? `Modal usage ledger request failed (${summary}).` : "Modal usage ledger request failed.");
 }
 
 /** Server-only read; defaults to a Supabase service-role admin client. */

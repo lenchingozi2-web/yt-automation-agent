@@ -1,3 +1,5 @@
+import { readUpstreamErrorDetail } from "./studio-env.ts";
+
 export type StudioWorkflow = "studio_worker.yml" | "nightly_research.yml" | "studio_maintenance.yml";
 const base = "https://api.github.com/repos/lenchingozi2-web/yt-automation-agent/actions/workflows/";
 
@@ -12,7 +14,10 @@ export async function dispatchWorkflow(token: string, workflow: StudioWorkflow,
       const active = await request(base + workflow + "/runs?branch=main&status=" + status + "&per_page=1", {
         headers, cache: "no-store", signal: AbortSignal.timeout(8000),
       });
-      if (!active.ok) throw new Error("Studio worker status failed: HTTP " + active.status);
+      if (!active.ok) {
+        const detail = await readUpstreamErrorDetail(active);
+        throw new Error("Studio worker status failed: HTTP " + active.status + (detail ? ": " + detail : ""));
+      }
       const runs = await active.json() as { workflow_runs?: unknown[] };
       if (runs.workflow_runs?.length) return { dispatched: false, active: true };
     }
@@ -21,6 +26,9 @@ export async function dispatchWorkflow(token: string, workflow: StudioWorkflow,
     method: "POST", headers, body: JSON.stringify({ ref: "main", ...(inputs ? { inputs } : {}) }),
     cache: "no-store", signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) throw new Error("Studio worker dispatch failed: HTTP " + response.status);
+  if (!response.ok) {
+    const detail = await readUpstreamErrorDetail(response);
+    throw new Error("Studio worker dispatch failed: HTTP " + response.status + (detail ? ": " + detail : ""));
+  }
   return { dispatched: true, active: false };
 }

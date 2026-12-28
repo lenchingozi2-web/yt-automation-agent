@@ -3,6 +3,7 @@ import { ERIC_SOURCE, PUBMED_SOURCE, isBriefingSource, normalizeDraft, type Draf
 import { rankTopicOptions, type TopicOption } from "./studio-topic-scoring.ts";
 import { alignedThumbnail, selectPackaging } from "./studio-packaging.ts";
 import { chapterWordBudgets, deepenResearch, depthExcerpt, depthProfile, validateResearchChapters, type ResearchChapter } from "./studio-depth.ts";
+import { runtimeEnv } from "./studio-env.ts";
 
 type Json = Record<string, unknown>;
 type Evidence = ResearchSource & { text: string; year?: string };
@@ -80,11 +81,11 @@ async function fetchJson<T>(url: string, init: RequestInit = {}, timeout = 12000
 
 export async function modelJson(instruction: string, maxTokens = 1400, timeout = 16000): Promise<Json> {
   const prompt = instruction + "\nReturn only a valid JSON object.";
-  const gemini = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || "").trim().replace(/^["']|["']$/g, "");
-  const groq = process.env.GROQ_API_KEY?.trim();
+  const gemini = (runtimeEnv("GEMINI_API_KEY") || runtimeEnv("GOOGLE_API_KEY") || runtimeEnv("GOOGLE_GENERATIVE_AI_API_KEY")).trim().replace(/^["']|["']$/g, "");
+  const groq = runtimeEnv("GROQ_API_KEY").trim();
   const parse = (value: string) => object(JSON.parse(value.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, "")));
   const providers: { name: string; run: () => Promise<Json> }[] = [];
-  const configuredModel = process.env.STUDIO_SCRIPT_MODEL?.trim();
+  const configuredModel = runtimeEnv("STUDIO_SCRIPT_MODEL").trim();
   if (gemini) for (const model of new Set([configuredModel || "gemini-3.1-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.6-flash"])) {
     providers.push({ name: "Gemini " + model, run: async () => {
       const data = await fetchJson<GeminiReply>(API + encodeURIComponent(model) + ":generateContent", {
@@ -97,7 +98,7 @@ export async function modelJson(instruction: string, maxTokens = 1400, timeout =
       return parse(data.candidates?.[0]?.content?.parts?.filter((part) => !part.thought).map((part) => part.text || "").join("") || "");
     } });
   }
-  if (groq) for (const model of new Set([process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-20b", "openai/gpt-oss-120b"])) providers.push({ name: "Groq " + model, run: async () => {
+  if (groq) for (const model of new Set([runtimeEnv("GROQ_CHAT_MODEL") || "openai/gpt-oss-20b", "openai/gpt-oss-120b"])) providers.push({ name: "Groq " + model, run: async () => {
     const data = await fetchJson<GroqReply>("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + groq },
       body: JSON.stringify({ model,
@@ -106,7 +107,7 @@ export async function modelJson(instruction: string, maxTokens = 1400, timeout =
     }, timeout);
     return parse(data.choices?.[0]?.message?.content || "");
   } });
-  const daily = process.env.STUDIO_PREFER_GROQ === "1";
+  const daily = runtimeEnv("STUDIO_PREFER_GROQ") === "1";
   if (daily) providers.sort((a, b) => Number(b.name.startsWith("Groq")) - Number(a.name.startsWith("Groq")));
   for (let cycle = 0; cycle < 2; cycle++) {
     let retryIn = Infinity;

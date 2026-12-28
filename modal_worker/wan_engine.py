@@ -59,6 +59,24 @@ GPU_IMAGE = (
 API_IMAGE = modal.Image.debian_slim(python_version="3.12").pip_install("fastapi==0.129.0")
 
 
+_URL_QUERY_RE = re.compile(r"(https?://[^\s\"'<>?]+)\?[^\s\"'<>]+")
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+
+
+def _safe_error_message(error: BaseException | str, limit: int = 400) -> str:
+    """Return a concise, secret-free error summary safe for HTTP responses."""
+    raw = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
+    cleaned = _URL_QUERY_RE.sub(r"\1?<redacted>", raw)
+    cleaned = _BEARER_RE.sub("Bearer <redacted>", cleaned)
+    token = os.environ.get("LENXIQ_MODAL_AUTH_TOKEN", "").strip()
+    if token:
+        cleaned = cleaned.replace(token, "<redacted>")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return "Unexpected error."
+    return cleaned[:limit]
+
+
 def _validate_job(job: object) -> dict[str, Any]:
     if not isinstance(job, dict):
         raise ValueError("Every render job must be a JSON object.")
@@ -83,6 +101,11 @@ def _validate_job(job: object) -> dict[str, Any]:
         raise ValueError("Frame count must be 4k+1 and between 5 and 121 frames.")
     if type(fps) is not int or fps != FPS:
         raise ValueError("Wan2.2-TI2V-5B output is fixed at 24 fps.")
+    seed = job.get("seed", 0)
+    if seed is None:
+        seed = 0
+    if type(seed) is not int:
+        raise ValueError("seed must be an integer.")
     dry_run = job.get("dry_run", False)
     if type(dry_run) is not bool:
         raise ValueError("dry_run must be a boolean.")
@@ -105,9 +128,20 @@ def _validate_job(job: object) -> dict[str, Any]:
         "height": height,
         "frames": frames,
         "fps": fps,
+        "seed": seed,
         "dry_run": dry_run,
         "r2_put_headers": headers,
     }
+
+
+def parse_submit_payload(body: object) -> list[dict[str, Any]]:
+    """Validate and normalize the JSON payload sent to POST /submit."""
+    if not isinstance(body, dict):
+        raise ValueError("Request body must be a JSON object.")
+    jobs = body.get("jobs")
+    if not isinstance(jobs, list) or not jobs or len(jobs) > MAX_JOBS_PER_CHUNK:
+        raise ValueError(f"jobs must contain 1–{MAX_JOBS_PER_CHUNK} beats.")
+    return [_validate_job(job) for job in jobs]
 
 
 def _uint8_frame(frame: Any) -> Any:
@@ -153,17 +187,19 @@ def _upload_r2(job: dict[str, Any], path: Path) -> None:
 
     headers = {"Content-Type": "video/mp4", **job["r2_put_headers"]}
     timeout = httpx.Timeout(180.0, connect=15.0)
-    # A presigned URL is a bearer capability. Do not log it and do not follow
-    # redirects, which could disclose the URL or turn a PUT into another host.
-    with path.open("rb") as video_file:
-        response = httpx.put(
-            job["r2_put_url"],
-            content=video_file,
-            headers=headers,
-            timeout=timeout,
-            follow_redirects=False,
-        )
-    response.raise_for_status()
+    # Read bytes so httpx sends an exact Content-Length header rather than
+    # Transfer-Encoding: chunked, which Cloudflare R2 presigned PUT rejects.
+    # A presigned URL is a bearer capability: never log it or follow redirects.
+    payload = path.read_bytes()
+    response = httpx.put(
+        job["r2_put_url"],
+        content=payload,
+        headers=headers,
+        timeout=timeout,
+        follow_redirects=False,
+    )
+    if response.status_code >= 400:
+        raise RuntimeError(f"R2 upload returned HTTP {response.status_code}")
 
 
 @app.cls(
@@ -318,7 +354,7 @@ class Wan22Engine:
                     "width": width,
                     "height": height,
                     "frames": frame_count,
-                    "error": f"{type(error).__name__}: {error}"[:1000],
+                    "error": _safe_error_message(error, limit=1000),
                     "peak_vram_gb": round(peak_vram_gb, 3),
                 })
             finally:
@@ -332,6 +368,81 @@ class Wan22Engine:
         return results
 
 
+def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None):
+    from fastapi import FastAPI, HTTPException, Request
+    from fastapi.responses import JSONResponse
+
+    web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    def error_response(status_code: int, stage: str, message: str) -> JSONResponse:
+        safe = _safe_error_message(message)
+        return JSONResponse(
+            status_code=status_code,
+            content={"ok": False, "stage": stage, "error": safe, "detail": safe},
+        )
+
+    @web.exception_handler(HTTPException)
+    async def handle_http_exception(_request: Request, exc: HTTPException) -> JSONResponse:
+        if isinstance(exc.detail, dict):
+            stage = str(exc.detail.get("stage") or "http")
+            message = str(exc.detail.get("error") or exc.detail.get("detail") or "Request failed.")
+        else:
+            stage = "auth" if exc.status_code == 401 else "request"
+            message = str(exc.detail or "Request failed.")
+        return error_response(exc.status_code, stage, message)
+
+    @web.exception_handler(Exception)
+    async def handle_unexpected_exception(_request: Request, exc: Exception) -> JSONResponse:
+        return error_response(500, "unhandled", _safe_error_message(exc))
+
+    def authorize(request: Request) -> None:
+        expected = os.environ.get("LENXIQ_MODAL_AUTH_TOKEN", "").strip()
+        supplied = request.headers.get("authorization", "")
+        bearer = supplied[7:].strip() if supplied.lower().startswith("bearer ") else ""
+        if not expected:
+            raise HTTPException(
+                status_code=500,
+                detail={"stage": "auth", "error": "LENXIQ_MODAL_AUTH_TOKEN is not configured on the Modal worker."},
+            )
+        if not bearer or not hmac.compare_digest(bearer, expected):
+            raise HTTPException(status_code=401, detail={"stage": "auth", "error": "Unauthorized"})
+
+    @web.post("/submit")
+    async def submit(request: Request):
+        authorize(request)
+        try:
+            body = await request.json()
+        except Exception:
+            return error_response(400, "parse_json", "Expected a JSON body.")
+        try:
+            validated_jobs = parse_submit_payload(body)
+        except ValueError as error:
+            return error_response(400, "validate_payload", str(error))
+        try:
+            spawner = spawn_render if spawn_render is not None else Wan22Engine().render_chunk.spawn
+            call = spawner(validated_jobs)
+        except Exception as error:
+            return error_response(500, "spawn_render", _safe_error_message(error))
+        return {"call_id": call.object_id}
+
+    @web.get("/status")
+    async def status(request: Request, call_id: str = ""):
+        authorize(request)
+        if not re.fullmatch(r"fc-[A-Za-z0-9]+", call_id):
+            return error_response(400, "validate_call_id", "call_id is invalid.")
+        try:
+            lookup = get_function_call if get_function_call is not None else modal.FunctionCall.from_id
+            call = lookup(call_id)
+            results = call.get(timeout=0)
+            return {"status": "completed", "results": results}
+        except TimeoutError:
+            return {"status": "running"}
+        except Exception as error:
+            return {"status": "failed", "stage": "poll_status", "error": _safe_error_message(error, limit=1000)}
+
+    return web
+
+
 @app.function(
     image=API_IMAGE,
     secrets=[AUTH_SECRET],
@@ -342,47 +453,4 @@ class Wan22Engine:
 )
 @modal.asgi_app()
 def modal_http_app():
-    from fastapi import FastAPI, HTTPException, Request
-
-    web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-
-    def authorize(request: Request) -> None:
-        expected = os.environ.get("LENXIQ_MODAL_AUTH_TOKEN", "")
-        supplied = request.headers.get("authorization", "")
-        bearer = supplied[7:] if supplied.lower().startswith("bearer ") else ""
-        if not expected or not bearer or not hmac.compare_digest(bearer, expected):
-            raise HTTPException(status_code=401, detail="Unauthorized")
-
-    @web.post("/submit")
-    async def submit(request: Request) -> dict[str, str]:
-        authorize(request)
-        try:
-            body = await request.json()
-        except Exception as error:
-            raise HTTPException(status_code=400, detail="Expected a JSON body.") from error
-        jobs = body.get("jobs") if isinstance(body, dict) else None
-        if not isinstance(jobs, list) or not jobs or len(jobs) > MAX_JOBS_PER_CHUNK:
-            raise HTTPException(status_code=400, detail=f"jobs must contain 1–{MAX_JOBS_PER_CHUNK} beats.")
-        try:
-            for job in jobs:
-                _validate_job(job)
-            call = Wan22Engine().render_chunk.spawn(jobs)
-        except Exception as error:
-            raise HTTPException(status_code=400, detail=f"Could not submit Wan render: {type(error).__name__}.") from error
-        return {"call_id": call.object_id}
-
-    @web.get("/status")
-    async def status(request: Request, call_id: str = "") -> dict[str, Any]:
-        authorize(request)
-        if not re.fullmatch(r"fc-[A-Za-z0-9]+", call_id):
-            raise HTTPException(status_code=400, detail="call_id is invalid.")
-        try:
-            call = modal.FunctionCall.from_id(call_id)
-            results = call.get(timeout=0)
-            return {"status": "completed", "results": results}
-        except TimeoutError:
-            return {"status": "running"}
-        except Exception as error:
-            return {"status": "failed", "error": f"{type(error).__name__}: {error}"[:1000]}
-
-    return web
+    return _create_fastapi_app()

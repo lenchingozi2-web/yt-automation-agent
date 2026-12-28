@@ -151,8 +151,17 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       ...init, cache: "no-store",
       headers: { Authorization: "Bearer " + data.session.access_token, ...(init.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : {}) },
     });
-    const result = await response.json().catch(() => null) as { ok?: unknown; error?: unknown } | null;
-    if (!response.ok || (result && "ok" in result && result.ok === false)) throw new Error(toSafeMessage(result?.error, "Studio could not complete the request. Try again."));
+    const rawText = await response.text().catch(() => "");
+    let result: { ok?: unknown; stage?: unknown; error?: unknown; detail?: unknown } | null = null;
+    if (rawText.trim()) {
+      try { result = JSON.parse(rawText) as { ok?: unknown; stage?: unknown; error?: unknown; detail?: unknown }; } catch { result = null; }
+    }
+    if (!response.ok || (result && "ok" in result && result.ok === false)) {
+      const stage = typeof result?.stage === "string" && result.stage.trim() ? `[${result.stage.trim()}] ` : "";
+      const safeBody = rawText.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 220);
+      const detail = toSafeMessage(result?.error ?? result?.detail, safeBody || response.statusText || "Studio could not complete the request. Try again.");
+      throw new Error(result ? `${stage}${detail}` : `HTTP ${response.status}: ${detail}`);
+    }
     return result as T;
   }, []);
   const { data, storage, aiBudget, aiBudgetError, error, refreshing, storageLoading, refresh, refreshStorage, updateVideo } = useWorkspace(user, request);
@@ -233,7 +242,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       setTopic(prompt);
       const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode, skip_source_verification: customCreation && !podcastMode, ...aiSettings });
       if (review || !result.video) {
-        edit({ ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode ?? normalizeCustomFillMode(result.draft.custom_fill_mode, footageFillMode), ...aiSettings });
+        edit({ ...aiSettings, ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode ?? normalizeCustomFillMode(result.draft.custom_fill_mode, footageFillMode) });
         if (!review) {
           draftId.current = requestId;
           setEditorFeedback({ kind: "error", message: result.message, detail: result.note });
@@ -277,11 +286,19 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   async function regenerate() {
     if (!draft) return;
     await action("regenerate", async () => {
+      const aiFields = draft.ai_cinema_mode === true ? {
+        ai_cinema_mode: true,
+        ai_video_tier: draft.ai_video_tier,
+        ai_strategy: draft.ai_strategy,
+        ai_style_bible: draft.ai_style_bible,
+        ai_fallback_on_cap: draft.ai_fallback_on_cap,
+        ai_include_presenter: draft.ai_include_presenter,
+      } : {};
       const result = await post<GenerateResult>("/api/generate", { prompt: topic || draft.title, duration: draft.duration_seconds, format: draft.format,
         custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
         custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,
-        podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only" });
-      edit({ ...normalizeDraft(result.draft), custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
+        podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", ...aiFields });
+      edit({ ...aiFields, ...normalizeDraft(result.draft), custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
         custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,
         podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only" });
       setEditorFeedback({ kind: "success", message: "Script regenerated." });

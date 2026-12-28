@@ -1,4 +1,5 @@
 import { dispatchWorkflow } from "./studio-dispatch.ts";
+import { readUpstreamErrorDetail } from "./studio-env.ts";
 type ResearchSchedule = { url: string; key: string; token: string };
 type BriefingRow = { briefing_date: string; topic_area: string; references: string[]; research_ready: boolean };
 export const lagosDay = (now: Date) => new Date(now.getTime() + 3600_000).toISOString().slice(0, 10);
@@ -15,7 +16,10 @@ export async function scheduledResearch(config: ResearchSchedule, now = new Date
   const response = await request(config.url.replace(/\/$/, "") + "/rest/v1/research_ideas?select=briefing_date,topic_area,references,research_ready&order=briefing_date.desc&limit=3", {
     headers, signal: AbortSignal.timeout(10_000),
   });
-  if (!response.ok) throw new Error("Daily research freshness check failed: HTTP " + response.status);
+  if (!response.ok) {
+    const detail = await readUpstreamErrorDetail(response);
+    throw new Error("Daily research freshness check failed: HTTP " + response.status + (detail ? ": " + detail : ""));
+  }
   if (freshBriefing(await response.json() as BriefingRow[], lagosDay(now))) return { dispatched: false, fresh: true };
   await dispatchWorkflow(config.token, "nightly_research.yml", { preview_only: "false" }, request);
   console.log(JSON.stringify({ event: "daily-research-dispatched", day: lagosDay(now) }));
@@ -31,7 +35,10 @@ export async function scheduledQueue(config: ResearchSchedule, request: typeof f
     const result = await request(config.url.replace(/\/$/, "") + "/rest/v1/videos?" + query, {
       headers, signal: AbortSignal.timeout(10_000),
     });
-    if (!result.ok) throw new Error("Studio queue recovery read failed: HTTP " + result.status);
+    if (!result.ok) {
+      const detail = await readUpstreamErrorDetail(result);
+      throw new Error("Studio queue recovery read failed: HTTP " + result.status + (detail ? ": " + detail : ""));
+    }
     return await result.json() as { id: string }[];
   };
   let work = await read("select=id&status=in.(pending,rendering)&limit=1");
