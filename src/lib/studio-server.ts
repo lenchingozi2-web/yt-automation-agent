@@ -4,11 +4,12 @@ import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECON
 import { addViewerPrompt } from "./studio-growth.ts";
 import { dispatchWorkflow } from "./studio-dispatch.ts";
 import { normalizeCustomFillMode, toLegacyFootageFillMode, unassignedStrictManualScenes } from "./studio-custom-match.ts";
+import { runtimeEnv, sanitizeUpstreamError } from "./studio-env.ts";
 
 export class StudioAuthError extends Error { constructor(message = "Please sign in to use Studio.") { super(message); } }
-const url = () => process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || "";
-const anon = () => process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-const role = () => process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "";
+const url = () => runtimeEnv("NEXT_PUBLIC_SUPABASE_URL") || runtimeEnv("SUPABASE_URL");
+const anon = () => runtimeEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY");
+const role = () => runtimeEnv("SUPABASE_SERVICE_ROLE_KEY") || runtimeEnv("SUPABASE_SECRET_KEY");
 export class StudioRequestError extends Error {
   readonly status: number;
   constructor(message: string, status: number) { super(message); this.status = status; }
@@ -25,7 +26,7 @@ export async function studioContext(request: Request): Promise<{ client: Supabas
   if (error || !data.user) throw new StudioAuthError("Your session has expired. Please sign in again.");
   if (!role()) throw new Error("Studio storage credentials are missing.");
   // A service-role key bypasses RLS: never grant it to arbitrary authenticated users.
-  const allowed = (process.env.STUDIO_ALLOWED_EMAILS || process.env.STUDIO_OWNER_EMAIL || "")
+  const allowed = (runtimeEnv("STUDIO_ALLOWED_EMAILS") || runtimeEnv("STUDIO_OWNER_EMAIL"))
     .split(/[,;]/).map(email => email.trim().toLowerCase()).filter(Boolean);
   if (!allowed.length) throw new Error("Set STUDIO_ALLOWED_EMAILS to the studio owner's sign-in email before enabling service-role access.");
   if (!data.user.email || !allowed.includes(data.user.email.toLowerCase())) {
@@ -63,7 +64,10 @@ export async function findVideo(client: SupabaseClient, id: string) {
   return data;
 }
 
-export function errorResponse(error: unknown) { return { ok: false, error: toSafeMessage(error, "The request failed.") }; }
+export function errorResponse(error: unknown, stage?: string) {
+  const message = sanitizeUpstreamError(toSafeMessage(error, "The request failed."), 400) || "The request failed.";
+  return { ok: false, ...(stage ? { stage } : {}), error: message };
+}
 const missingColumn = (error: unknown) => {
   const x = error as { code?: string } | null;
   return x?.code === "PGRST204" || /column .* does not exist|could not find the .* column|schema cache/i.test(toSafeMessage(error, ""));
@@ -211,7 +215,7 @@ export function studioDispatchAvailable() {
 }
 
 function dispatchToken() {
-  return (process.env.STUDIO_GITHUB_DISPATCH_TOKEN || process.env.GITHUB_TOKEN || process.env.GH_PAT || process.env.GH_TOKEN || "").trim();
+  return (runtimeEnv("STUDIO_GITHUB_DISPATCH_TOKEN") || runtimeEnv("GITHUB_TOKEN") || runtimeEnv("GH_PAT") || runtimeEnv("GH_TOKEN")).trim();
 }
 
 export async function dispatchStudioAction(

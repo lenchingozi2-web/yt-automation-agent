@@ -17,8 +17,10 @@ export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
+  let stage = "auth";
   try {
     const { client, userId } = await studioContext(request);
+    stage = "validate";
     const body = await requestObject(request);
     const autoRender = body.autoRender === true;
     const podcastMode = body.podcast_mode === true;
@@ -26,7 +28,7 @@ export async function POST(request: Request) {
     const storyId = jobIdOf(body.researchIdeaId);
     if (body.researchIdeaId !== undefined && !storyId) throw new StudioRequestError("Choose a valid briefing story.", 400);
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
-    if (!storyId && (prompt.length < 3 || prompt.length > 4000)) return NextResponse.json({ ok: false, error: "Enter a topic between 3 and 4000 characters." }, { status: 400 });
+    if (!storyId && (prompt.length < 3 || prompt.length > 4000)) return NextResponse.json({ ok: false, stage, error: "Enter a topic between 3 and 4000 characters." }, { status: 400 });
     const requestId = storyId || jobIdOf(body.requestId);
     if (requestId && await archivedUpload(client, requestId)) throw new StudioRequestError("This production was already uploaded to YouTube.", 409);
     if (autoRender) {
@@ -40,16 +42,18 @@ export async function POST(request: Request) {
           video: normalizeVideo(existing), note: dispatch?.note });
       }
       const quota = await quotaOf(client);
-      if (quota.used >= quota.limit) return NextResponse.json({ ok: false, error: "Daily production allowance reached. You can retry existing failed videos." }, { status: 429 });
+      if (quota.used >= quota.limit) return NextResponse.json({ ok: false, stage: "quota", error: "Daily production allowance reached. You can retry existing failed videos." }, { status: 429 });
     }
     const aiCinemaMode = body.ai_cinema_mode === true && !customCreation && !podcastMode && !storyId;
     if (storyId && !podcastMode && !validVideoDuration(body.duration)) throw new StudioRequestError("Select a video length between 1 and 30 minutes before drafting this story.", 400);
     const seconds = podcastMode ? Math.max(60, Math.round(Number(body.duration) || 60)) : Math.round(Math.max(60, Math.min(MAX_VIDEO_SECONDS, Number(body.duration) || 180)));
     if (aiCinemaMode && !validAiCinemaDuration(seconds)) throw new StudioRequestError("AI Cinema supports durations from 1 to 10 minutes.", 400);
     const format = body.format === "9:16" ? "9:16" : "16:9";
+    stage = "research";
     const story = storyId ? await getResearchIdea(client, storyId) : undefined;
     const brief = story ? "Create a video script from this story. Naturally cite its references in the voiceover and append the exact URLs to the YouTube description." : prompt;
     if (story && autoRender) {
+      stage = "queue";
       const saved = await queueBriefingResearch(client, userId, story, seconds, format);
       await markBriefingQueued(client, story.id);
       const dispatch = await dispatchStudioWorker();
@@ -72,15 +76,18 @@ export async function POST(request: Request) {
           : toLegacyFootageFillMode(customFillMode!))
         : undefined };
     if (customCreation) {
+      stage = "custom_match";
       const matched = await matchCustomVideoDraftServer(client, draft, customFillMode);
       draft = matched.draft;
     }
     let aiBudgetNote = "";
     if (aiCinemaMode) {
+      stage = "ai_budget";
       const quality: AiVideoTier = body.ai_video_tier === "hd_720p" ? "hd_720p" : "eco_480p";
       const strategy: AiCinemaStrategy = body.ai_strategy === "hook_only" || body.ai_strategy === "full_cinema" ? body.ai_strategy : "hybrid";
       const fallbackOnCap = body.ai_fallback_on_cap !== false;
       const includePresenter = body.ai_include_presenter === true;
+      const suppliedStyleBible = typeof body.ai_style_bible === "string" ? body.ai_style_bible.trim().slice(0, 5000) : "";
       const gate = await evaluateModalBudgetGate({ durationMinutes: Math.ceil(seconds / 60), quality, mode: strategy, format,
         requestId: modalRequestId("generate", userId, requestId, { prompt, seconds, format, quality, strategy }),
         videoId: requestId || null, ai_fallback_on_cap: fallbackOnCap }, client);
@@ -93,13 +100,15 @@ export async function POST(request: Request) {
           scenes: draft.scenes.map(scene => ({ ...scene, ai_beats: undefined })) };
         aiBudgetNote = "The monthly Modal safe budget cap was reached; this draft will use non-AI visuals instead.";
       } else {
+        stage = "ai_direction";
         draft = await directAiCinema({ ...draft, ai_cinema_mode: true, ai_video_tier: quality, ai_strategy: strategy,
-          ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, { tier: quality, strategy, includePresenter });
+          ai_style_bible: suppliedStyleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, { tier: quality, strategy, includePresenter });
         if (gate.warning) aiBudgetNote = "Modal usage is at or above the $22 soft-warning threshold; this request was reserved under the $26.50 safe cap.";
       }
     }
     if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft,
       ...(aiBudgetNote ? { note: aiBudgetNote } : {}) });
+    stage = "queue";
     try {
       const saved = await safeInsertVideo(client, draft, userId, requestId);
       if (storyId) await markBriefingQueued(client, storyId);
@@ -112,7 +121,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, draft, message: "Script generated. The render could not be queued.", note: toSafeMessage(error) });
     }
   } catch (error) {
-    console.error("Studio script generation failed", error);
-    return NextResponse.json(errorResponse(error), { status: statusFor(error) });
+    console.error("Studio script generation failed", { stage, error });
+    return NextResponse.json(errorResponse(error, stage), { status: statusFor(error) });
   }
 }

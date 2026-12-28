@@ -2180,24 +2180,29 @@ def process(video: dict[str, Any], supabase) -> None:
                                                        os.getenv("SUPABASE_VIDEO_BUCKET", "renders"))
             bitrate = min(bitrate, storage_cap) if storage_cap is not None else bitrate
             print(f"[storage] final scene bitrate ceiling: {bitrate} kb/s; voice unchanged", flush=True)
-    ai_sources: dict[int, list[Path]] = {}
+    ai_sources: dict[int, dict[int, Path]] = {}
+    ai_shot_cursor: dict[int, int] = {}
     if details.get("ai_cinema_mode") is True and (not parent or mode != "audio"):
-        from studio_modal_video import ModalBudgetCapReached, download_staged, render_ai_beats
+        from studio_modal_video import ModalBudgetCapReached, download_staged, filter_ai_beats, render_ai_beats
         ai_seen: set[int] = set()
         for scene in selected:
-            if int(scene["logical_scene"]) in ai_seen:
+            logical_scene = int(scene["logical_scene"])
+            if logical_scene in ai_seen:
                 continue
-            ai_seen.add(int(scene["logical_scene"]))
-            requested = scene.get("ai_beats") or []
+            ai_seen.add(logical_scene)
+            requested = filter_ai_beats(scene.get("ai_beats") or [])
             if not requested:
                 continue
             try:
-                keys = render_ai_beats(video_id, requested, str(details.get("ai_video_tier") or "eco_480p"),
-                                       scene_number=int(scene["logical_scene"]), portrait=ratio == "9:16", db=supabase)
-                ai_sources[int(scene["logical_scene"])] = [
-                    download_staged(key, directory / f"ai_{scene['logical_scene']:03d}_{index:02d}.mp4")
-                    for index, key in sorted(keys.items())
-                ]
+                keys = render_ai_beats(video_id, [beat for _, beat in requested], str(details.get("ai_video_tier") or "eco_480p"),
+                                       scene_number=logical_scene, portrait=ratio == "9:16", db=supabase)
+                slot_paths: dict[int, Path] = {}
+                for slot, beat in requested:
+                    beat_index = int(beat["beat_index"])
+                    key = keys.get(beat_index)
+                    if key:
+                        slot_paths[slot] = download_staged(key, directory / f"ai_{logical_scene:03d}_{beat_index:02d}.mp4")
+                ai_sources[logical_scene] = slot_paths
             except ModalBudgetCapReached:
                 if details.get("ai_fallback_on_cap") is False:
                     raise
@@ -2286,9 +2291,11 @@ def process(video: dict[str, Any], supabase) -> None:
                 asset_key = (scene.get("custom_image") if source_override == "custom_image" else
                              scene.get("custom_clip") if source_override == "custom_clip" else
                              _scene_existing_asset_key(scene))
-                scene_ai = ai_sources.get(int(logical), [])
-                if scene_ai and shot < len(scene_ai):
-                    source = scene_ai[shot]
+                scene_ai = ai_sources.get(int(logical), {})
+                ai_slot = ai_shot_cursor.get(int(logical), 0)
+                ai_shot_cursor[int(logical)] = ai_slot + 1
+                if ai_slot in scene_ai:
+                    source = scene_ai[ai_slot]
                     clip_ids.append("ai:" + source.name)
                     raw.append(source)
                     lengths.append(frames)
