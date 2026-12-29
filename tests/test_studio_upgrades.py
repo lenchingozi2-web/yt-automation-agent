@@ -219,15 +219,28 @@ class FullCinemaAndModalTests(unittest.TestCase):
         self.assertEqual(quality["subscription_presenter_seconds"], 0.0)
 
     def test_cinema_beat_prompt_and_mode_selection(self):
-        prompt = studio_modal_video.build_cinema_beat_prompt(
-            "Engineers assemble a mirror segment.",
-            "Anamorphic 35mm documentary realism",
-            beat_offset=1,
-            include_presenter=False,
-            is_cta=False,
-        )
-        self.assertIn("Anamorphic 35mm documentary realism", prompt)
-        self.assertIn("no presenter", prompt.lower())
+        prompts = [
+            studio_modal_video.build_cinema_beat_prompt(
+                "Stonecutters carve a ventilation shaft deep underground.",
+                "Anamorphic 35mm documentary realism",
+                beat_offset=offset,
+                include_presenter=False,
+                is_cta=False,
+            )
+            for offset in range(4)
+        ]
+        # Story beats with include_presenter=False must NEVER emit face-suppressing "no presenter"
+        for p in prompts:
+            self.assertIn("Anamorphic 35mm documentary realism", p)
+            self.assertNotIn("no presenter", p.lower())
+            self.assertIn("crystal-clear air", p.lower())
+            self.assertIn("visible faces", p.lower())
+        # Consecutive beats must vary across wide, medium, medium close-up, and tight close-up
+        joined = "\n".join(p.lower() for p in prompts)
+        self.assertIn("wide establishing shot", joined)
+        self.assertIn("medium shot", joined)
+        self.assertIn("medium close-up", joined)
+        self.assertIn("tight expressive close-up", joined)
 
         cta_prompt = studio_modal_video.build_cinema_beat_prompt(
             "Like this video and subscribe to LenxiQ for more.",
@@ -238,12 +251,13 @@ class FullCinemaAndModalTests(unittest.TestCase):
             title="Mirror Engineering",
         )
         self.assertIn("Anamorphic 35mm documentary realism", cta_prompt)
-        self.assertIn("no on-screen presenter", cta_prompt.lower())
+        self.assertIn("no studio host speaking to camera", cta_prompt.lower())
+        self.assertIn("crystal-clear air", cta_prompt.lower())
 
         t2v_job = studio_modal_video.build_modal_job(
             "vid-1",
             1,
-            {"beat_index": 1, "source": "ai_t2v", "prompt": prompt, "duration_sec": 5},
+            {"beat_index": 1, "source": "ai_t2v", "prompt": prompts[0], "duration_sec": 5},
             "hd_720p",
             portrait=False,
             r2_put_url="https://r2.example/1",
@@ -258,6 +272,120 @@ class FullCinemaAndModalTests(unittest.TestCase):
         )
         self.assertEqual(t2v_job["mode"], "t2v")
         self.assertEqual(i2v_job["mode"], "i2v")
+        for term in ("hazy", "foggy", "blurry", "distant tiny figures", "faceless"):
+            self.assertIn(term, t2v_job["negative_prompt"].lower())
+
+    def test_no_empty_or_ai_cinema_drawbox_stripe_and_thumbnail_band_rejection(self):
+        # 1. AI Cinema must NEVER emit a callout drawbox even if a stale template layout was attached
+        steps, out_label = worker._callout_card_filters(
+            "[visuals]",
+            {"display_type": "text_callout_card", "callout_text": "Subscribe now"},
+            custom_creation=False,
+            ai_cinema=True,
+            width=1920,
+            height=1080,
+        )
+        self.assertEqual(steps, [])
+        self.assertEqual(out_label, "[visuals]")
+
+        # 2. Even in Custom Video, an empty text_callout_card (no callout_text) must NEVER emit an empty drawbox
+        steps_empty, out_empty = worker._callout_card_filters(
+            "[visuals]",
+            {"display_type": "text_callout_card", "overlay_text_style": "high-contrast CTA card"},
+            custom_creation=True,
+            ai_cinema=False,
+            width=1920,
+            height=1080,
+        )
+        self.assertEqual(steps_empty, [])
+        self.assertEqual(out_empty, "[visuals]")
+
+        # 3. Custom Video with explicit callout_text emits BOTH drawbox AND drawtext together
+        steps_text, out_text = worker._callout_card_filters(
+            "[visuals]",
+            {"display_type": "text_callout_card", "callout_text": "Key Takeaway"},
+            custom_creation=True,
+            ai_cinema=False,
+            width=1920,
+            height=1080,
+        )
+        self.assertEqual(out_text, "[callout]")
+        self.assertIn("drawbox=", steps_text[0])
+        self.assertIn("drawtext=", steps_text[0])
+
+        # 4. Real AI Cinema render_scene with a stale Scene 4 text_callout_card layout must have NO dark horizontal stripe
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ai_clip = root / "ai_004_01.mp4"
+            pcm = root / "voice.wav"
+            srt = root / "subs.srt"
+            _make_solid_clip(ai_clip, color="0xb8a890", width=640, height=360, duration=2.0)
+            _make_wav(pcm, duration=2.0)
+            srt.write_text("1\n00:00:00,000 --> 00:00:01,500\nClean cinema frame.\n", encoding="utf-8")
+
+            rendered = worker.render_scene(
+                {"scene_number": 4, "format": "16:9", "narration": "Clean cinema frame."},
+                [ai_clip],
+                pcm,
+                srt,
+                root,
+                duration=2.0,
+                size=(640, 360),
+                shot_frames=[60],
+                ai_cinema=True,
+                custom_creation=False,
+                layout={"display_type": "text_callout_card"},
+            )
+            frame_png = root / "frame.png"
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-ss", "1.0", "-i", str(rendered), "-frames:v", "1", str(frame_png)],
+                check=True,
+                timeout=20,
+            )
+            with Image.open(frame_png) as img:
+                gray = np.asarray(img.convert("L"), dtype=np.float32)
+            # Middle band (y=38%..62%) should remain bright (~170+), NOT darkened to ~55 by an empty drawbox!
+            top_luma = float(gray[40:100, 120:520].mean())
+            mid_luma = float(gray[145:215, 120:520].mean())
+            self.assertLess(abs(top_luma - mid_luma), 12.0, "AI Cinema Scene 4 must not have a dark horizontal stripe")
+
+        # 5. Thumbnail frame scorer must strongly penalize frames with a semi-transparent dark horizontal stripe
+        clean_arr = np.zeros((360, 640, 3), dtype=np.uint8)
+        yy, xx = np.mgrid[0:360, 0:640]
+        clean_arr[:, :, 0] = np.clip(110 + 40 * np.sin(xx / 18.0) + 30 * np.cos(yy / 20.0), 30, 220).astype(np.uint8)
+        clean_arr[:, :, 1] = np.clip(130 + 35 * np.cos(xx / 15.0) - 25 * np.sin(yy / 17.0), 30, 220).astype(np.uint8)
+        clean_arr[:, :, 2] = np.clip(105 + 30 * np.sin((xx + yy) / 22.0), 30, 220).astype(np.uint8)
+        striped_arr = clean_arr.copy()
+        striped_arr[137:223, 35:605] = (striped_arr[137:223, 35:605].astype(np.float32) * 0.32).astype(np.uint8)
+        clean_score = studio_media._score_video_frame(Image.fromarray(clean_arr, mode="RGB"))
+        striped_score = studio_media._score_video_frame(Image.fromarray(striped_arr, mode="RGB"))
+        self.assertGreater(clean_score - striped_score, 150.0, "Banded frame must be heavily penalized vs clean frame")
+
+    def test_bt709_color_metadata_and_resolution_flow_shift(self):
+        enc_args = worker.video_encoder(ai_cinema=True)
+        self.assertIn("-colorspace", enc_args)
+        self.assertIn("bt709", enc_args)
+        self.assertIn("-color_range", enc_args)
+        self.assertIn("tv", enc_args)
+        self.assertEqual(wan_engine._flow_shift_for(832, 480), 3.0)
+        self.assertEqual(wan_engine._flow_shift_for(1280, 704), 5.0)
+
+        with TemporaryDirectory() as tmp:
+            clip = Path(tmp) / "wan_bt709.mp4"
+            frames = [np.full((64, 64, 3), 128, dtype=np.uint8) for _ in range(5)]
+            wan_engine._encode_h264(frames, clip, 64, 64, 24)
+            probe_out = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=color_space,color_primaries,color_transfer,color_range",
+                 "-of", "json", str(clip)],
+                text=True,
+                timeout=15,
+            )
+            stream = json.loads(probe_out)["streams"][0]
+            self.assertEqual(stream.get("color_space"), "bt709")
+            self.assertEqual(stream.get("color_primaries"), "bt709")
+            self.assertEqual(stream.get("color_transfer"), "bt709")
+            self.assertEqual(stream.get("color_range"), "tv")
 
     def test_wan_engine_respects_explicit_t2v_vs_i2v_mode(self):
         engine = wan_engine.Wan22Engine()

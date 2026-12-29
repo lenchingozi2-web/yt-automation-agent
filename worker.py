@@ -447,7 +447,9 @@ def video_encoder(custom_creation=False, ai_cinema=False):
     preset = "fast" if custom_creation else "medium"
     crf = "17" if ai_cinema else ("19" if custom_creation else "18")
     return ["-c:v", "libx264", "-threads", "2", "-preset", preset, "-crf", crf,
-            "-bf", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000"]
+            "-bf", "0", "-pix_fmt", "yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+            "-video_track_timescale", "90000"]
 
 
 CUSTOM_FILL_MODES = ("smart_pixabay", "custom_only_cycle", "strict_manual")
@@ -969,6 +971,35 @@ def _extract_exact_scene_audio(video: Path, output: Path, samples: int) -> Path:
     return output
 
 
+def _callout_card_filters(
+    visual_label: str,
+    layout: dict[str, Any] | None,
+    *,
+    custom_creation: bool,
+    ai_cinema: bool,
+    width: int,
+    height: int,
+) -> tuple[list[str], str]:
+    """Emit a callout box ONLY in Custom Video when explicit non-empty callout text is rendered inside it."""
+    if not custom_creation or ai_cinema or not isinstance(layout, dict):
+        return [], visual_label
+    if str(layout.get("display_type") or "") != "text_callout_card":
+        return [], visual_label
+    raw_text = str(layout.get("callout_text") or layout.get("overlay_text") or "").strip()
+    if not raw_text:
+        # Never draw an empty semi-transparent dark horizontal stripe without actual callout text.
+        return [], visual_label
+    safe_text = raw_text[:120].replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("%", "\\%")
+    font_file = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    font_arg = f"fontfile='{font_file}':" if Path(font_file).is_file() else ""
+    font_size = max(24, round(min(width, height) * 0.048))
+    return [
+        f"{visual_label}drawbox=x=70:y=ih*0.38:w=iw-140:h=ih*0.24:color=black@0.68:t=fill,"
+        f"drawtext={font_arg}text='{safe_text}':fontcolor=white:fontsize={font_size}:"
+        f"x=(w-text_w)/2:y=(h-text_h)/2[callout]"
+    ], "[callout]"
+
+
 def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt: Path, directory: Path,
                  *, duration: float | None = None, normalized_audio=False, size=None, bitrate=None, tempo=1, shot_frames=None,
                  music: Path | None = None, avatar: Path | None = None, custom_creation=False, ai_cinema=False,
@@ -1046,17 +1077,18 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
                            if start_frame > 0 else f"trim=end_frame={length}")
         pan_phase = i + variant * 1.3
         if is_ai_clip:
-            # Clean aspect-preserving Lanczos upscale + subtle deband & optical crispness,
-            # keeping Wan2.2's own generated camera movement rock-steady without synthetic pan wobble.
+            # Clean aspect-preserving Lanczos upscale into explicit BT.709 TV range +
+            # detail-preserving Contrast Adaptive Sharpening (no texture-smearing deband)
+            # and crisp black-point discipline, keeping Wan2.2's own camera movement rock-steady.
             crop_expr = f"crop={width}:{height}:(iw-ow)/2:(ih-oh)/2"
-            cinema_polish = "deband=1thr=0.02:2thr=0.02:3thr=0.02:blur=1,unsharp=3:3:0.35:3:3:0.0,"
+            cinema_polish = "cas=0.35,eq=contrast=1.05:brightness=-0.012:saturation=1.05,"
             filters.append(
-                f"[{i}:v:0]{ai_pts_stretch}scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,"
+                f"[{i}:v:0]{ai_pts_stretch}scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos:out_color_matrix=bt709:out_range=tv,"
                 f"{crop_expr},{cinema_polish}setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=0.2,"
                 f"{trim_filter},setpts=PTS-STARTPTS,format=yuv420p[v{i}]"
             )
         else:
-            filters.append(f"[{i}:v:0]scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,"
+            filters.append(f"[{i}:v:0]scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos:out_color_matrix=bt709:out_range=tv,"
                            f"crop={width}:{height}:x='(iw-ow)*(0.5+0.45*sin(t/3+{pan_phase:.2f}))':y='(ih-oh)/2',"
                            f"{motion}setsar=1,fps=30,{trim_filter},setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
     labels = "".join(f"[v{i}]" for i in range(len(sources)))
@@ -1071,9 +1103,10 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
                     f"pad={max(2, width // 4)}:{max(2, height // 4)}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,trim=end_frame={frames},setpts=PTS-STARTPTS[avatarpip]",
                     f"[visuals][avatarpip]overlay=W-w-40:H-h-40:eof_action=repeat[withavatar]"]
         visual_label = "[withavatar]"
-    if str((layout or {}).get("display_type") or "") == "text_callout_card":
-        filters.append(f"{visual_label}drawbox=x=70:y=ih*0.38:w=iw-140:h=ih*0.24:color=black@0.68:t=fill[callout]")
-        visual_label = "[callout]"
+    callout_steps, visual_label = _callout_card_filters(
+        visual_label, layout, custom_creation=custom_creation, ai_cinema=ai_cinema, width=width, height=height,
+    )
+    filters.extend(callout_steps)
     font_size, margin_v = (64, 300) if height > width else (54, 100)
     filters.append(f"{visual_label}fps=30,tpad=stop_mode=clone:stop_duration=0.2,"
                    f"trim=end_frame={frames},setpts=N/(30*TB),subtitles='" + escaped + "':force_style='"
@@ -1574,7 +1607,8 @@ def video_details(row: dict[str, Any]) -> tuple[list[dict[str, Any]], str, dict[
         if not math.isfinite(seconds) or seconds <= 0 or seconds > 1800:
             raise ValueError("The saved video duration is invalid.")
         merged["duration_seconds"] = seconds
-    template = merged.get("template") if isinstance(merged.get("template"), dict) else {}
+    use_custom_template = merged.get("custom_creation") is True and merged.get("podcast_mode") is not True
+    template = merged.get("template") if use_custom_template and isinstance(merged.get("template"), dict) else {}
     scene_layouts = template.get("scene_layouts") if isinstance(template.get("scene_layouts"), list) else []
     clip_audio_mode = str(merged.get("clip_audio_mode") or template.get("default_clip_audio_mode") or "replace_tts")
     if clip_audio_mode not in ("keep_native", "replace_tts", "hybrid"):
@@ -1762,8 +1796,9 @@ def storage_preview(path: Path, timeline=()) -> Path:
         # AAC mono is sufficient for narration review; original stereo remains in the master.
         run(["ffmpeg", "-y", "-v", "error", "-threads", "2", "-i", str(path),
              "-map", "0:v:0", "-map", "0:a:0", "-map_metadata", "-1",
-             "-vf", f"scale={target_width}:{target_height}:flags=lanczos,setsar=1",
+             "-vf", f"scale={target_width}:{target_height}:flags=lanczos:out_color_matrix=bt709:out_range=tv,setsar=1",
              "-c:v", "libx264", "-threads", "2", "-preset", "fast", "-pix_fmt", "yuv420p",
+             "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
              "-bf", "0", "-g", "120", "-video_track_timescale", "90000",
              "-b:v", f"{bitrate}k", "-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate * 2}k",
              *keyframe_options([entry["duration"] for entry in timeline]),

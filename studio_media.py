@@ -439,8 +439,61 @@ def _candidate_frame_timestamps(duration: float, timeline: list[dict] | None = N
     return ordered
 
 
+def _horizontal_dark_band_penalty(gray: Image.Image) -> float:
+    """Detect stray semi-transparent or solid dark horizontal stripes across the frame."""
+    import numpy as np
+
+    arr = np.asarray(gray, dtype=np.float32)
+    h, w = arr.shape
+    if h < 40 or w < 40:
+        return 0.0
+    # Inspect the horizontal interior (10%..90% width) where callout cards or bars span.
+    core = arr[:, int(w * 0.10):int(w * 0.90)]
+    row_means = core.mean(axis=1)
+    row_stds = core.std(axis=1)
+    # 2-row step transitions catch both crisp 1px edges and slightly anti-aliased resized edges.
+    y_min = max(4, int(h * 0.18))
+    y_max = min(h - 4, int(h * 0.90))
+    min_band = max(8, int(h * 0.10))
+    max_band = max(min_band + 6, int(h * 0.42))
+
+    top_edges: list[tuple[int, float]] = []
+    bot_edges: list[tuple[int, float]] = []
+    for y in range(y_min, y_max):
+        drop_step = float(row_means[y - 2] - row_means[y + 1])
+        if drop_step >= 18.0:
+            top_edges.append((y, drop_step))
+        rise_step = float(row_means[y + 1] - row_means[y - 2])
+        if rise_step >= 18.0:
+            bot_edges.append((y, rise_step))
+
+    if not top_edges or not bot_edges:
+        return 0.0
+
+    penalty = 0.0
+    overall_std = float(row_stds.mean())
+    for y0, _ in top_edges:
+        for y1, _ in bot_edges:
+            bh = y1 - y0
+            if bh < min_band or bh > max_band:
+                continue
+            top_ctx = row_means[max(0, y0 - 8):max(1, y0 - 1)]
+            bot_ctx = row_means[min(h - 1, y1 + 2):min(h, y1 + 9)]
+            inside = row_means[y0 + 1:y1 - 1]
+            if not top_ctx.size or not bot_ctx.size or not inside.size:
+                continue
+            surround = 0.5 * (float(top_ctx.mean()) + float(bot_ctx.mean()))
+            inside_mean = float(inside.mean())
+            drop = surround - inside_mean
+            flat_band = float(inside.std()) < max(12.0, drop * 0.42)
+            low_texture = float(row_stds[y0 + 1:y1 - 1].mean()) < max(26.0, overall_std * 0.78)
+            if drop >= 22.0 and (flat_band or low_texture):
+                penalty = max(penalty, 260.0 + drop * 3.0)
+    return penalty
+
+
 def _score_video_frame(image: Image.Image) -> float:
-    """Score sharpness, balanced exposure, color richness, and clean lower-third framing."""
+    """Score sharpness, balanced exposure, color richness, and clean framing without overlay bands."""
     probe_img = image.resize((240, 135) if image.width >= image.height else (135, 240), Image.Resampling.BILINEAR)
     gray = ImageOps.grayscale(probe_img)
     stats = ImageStat.Stat(gray)
@@ -462,12 +515,15 @@ def _score_video_frame(image: Image.Image) -> float:
     lower_edges = ImageStat.Stat(lower_region.filter(ImageFilter.FIND_EDGES)).mean[0]
     caption_penalty = max(0.0, (lower_edges - subject_edges.mean[0] * 1.35) * 0.75)
 
+    # Strongly penalize frames containing dark horizontal overlay stripes / callout bars.
+    band_penalty = _horizontal_dark_band_penalty(gray)
+
     # Measure color richness via HSV saturation so vivid frames beat washed-out grey transitions.
     hsv = probe_img.convert("HSV")
     sat_mean = ImageStat.Stat(hsv).mean[1]
     exposure_penalty = max(0.0, 58.0 - mean_luma, mean_luma - 196.0) * 1.4
 
-    return (sharpness * 1.75) + (std_luma * 0.9) + (sat_mean * 0.22) - exposure_penalty - caption_penalty
+    return (sharpness * 1.75) + (std_luma * 0.9) + (sat_mean * 0.22) - exposure_penalty - caption_penalty - band_penalty
 
 
 def extract_video_frame_thumbnail(

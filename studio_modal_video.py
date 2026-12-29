@@ -150,12 +150,28 @@ def _safe_id(value: str) -> str:
     return value
 
 
-_CAMERA_MOVES = (
-    "a slow, steady 35mm dolly-in with natural cinematic depth of field",
-    "a smooth, restrained lateral tracking glide on a stabilized gimbal",
-    "a subtle push-in medium close-up with crisp rack focus on the main subject",
-    "a calm, slow crane elevation revealing the environment with a level horizon",
-    "a gentle, controlled arc around the subject preserving natural eyeline",
+ANTI_HAZE_NEGATIVE_PROMPT = (
+    "hazy, foggy, misty, smoky, blurry, out of focus, soft focus, muddy, washed out, "
+    "low contrast, grainy smear, distant tiny figures, faceless, deformed face, "
+    "black bar, horizontal stripe, overlay box, subtitle, watermark, legible text"
+)
+_SHOT_PROFILES = (
+    (
+        "Wide establishing shot (35mm lens), slow steady dolly-in with level horizon and deep sharp focus",
+        "clear architectural and environmental scale with crisp foreground-to-background separation",
+    ),
+    (
+        "Medium shot (50mm lens), smooth restrained lateral tracking glide on a stabilized gimbal",
+        "waist-up framing keeping human subjects large, well-lit, and clearly readable in purposeful physical motion",
+    ),
+    (
+        "Medium close-up (65mm lens), subtle controlled push-in with razor-sharp focus on the subject's eyes and expression",
+        "chest-up portrait framing with clean directional key light on the face, visible eyes, natural human expression, and rich skin texture",
+    ),
+    (
+        "Tight expressive close-up (85mm lens), gentle controlled arc highlighting intricate tactile detail",
+        "close-up of face, eyes, hands, or physical mechanism filling the frame cleanly with zero tiny distant figures",
+    ),
 )
 _TRANSIENT_STATUS_CODES = frozenset({408, 429, 502, 503, 504})
 MAX_HTTP_RETRIES = 3
@@ -170,40 +186,41 @@ def build_cinema_beat_prompt(
     is_cta: bool = False,
     beat_offset: int = 0,
 ) -> str:
-    """Build a crisp, Style-Bible-consistent Wan2.2 positive prompt for any beat or CTA."""
+    """Build a crisp, Style-Bible-consistent, anti-haze Wan2.2 positive prompt with shot variety."""
     clean_bible = re.sub(r"\s+", " ", str(style_bible or "")).strip()[:650]
     if not clean_bible:
         clean_bible = (
-            "Documentary realism: natural motivated lighting, rich shadows, balanced cinematic color grade, "
+            "Documentary realism: crisp motivated lighting, deep clean blacks, high-clarity cinematic color grade, "
             "grounded human detail, coherent environment continuity."
         )
     subject_title = re.sub(r"\s+", " ", str(title or "")).strip()[:120] or "the story world"
     if is_cta:
         presenter = (
-            "The consistent documentary presenter stands calmly in the story environment, offering a warm, "
+            "The consistent documentary presenter stands calmly in the story environment in a crisp medium shot, offering a warm, "
             "understated closing gesture toward the lens while natural ambient motion continues."
             if include_presenter
-            else f"A serene closing wide-to-medium cinematic tableau anchored to {subject_title}, with subtle "
-            "atmospheric motion such as drifting light rays and gentle environmental movement, with no on-screen presenter."
+            else f"A crisp, radiant closing medium-to-wide cinematic tableau anchored to {subject_title}, with clear "
+            "architectural and human-scale detail, gentle natural environmental movement, and no studio host speaking to camera."
         )
         return (
-            "Camera move: a smooth, graceful slow pull-back dolly shot with rock-steady horizon and shallow cinematic depth of field. "
+            "Camera move: a smooth, graceful slow pull-back dolly shot (35mm lens) with rock-steady horizon and crisp optical depth of field. "
             f"Subject & action: {presenter} "
-            f"Setting: an atmospheric, uncluttered closing environment directly continuing the visual world of {subject_title}. "
-            "Lighting: warm golden-hour rim light balanced with soft motivated ambient fill, rich shadow detail, and consistent color grade. "
-            f"Style: {clean_bible} High-clarity 24fps cinema look, sharp optical focus, fluid realistic motion, clean frame with no legible text, buttons, watermarks, or signage."
+            f"Setting: a clean, uncluttered, sharply defined closing environment directly continuing the visual world of {subject_title}, with crystal-clear air and zero fog or smoke. "
+            "Lighting: crisp warm golden-hour key and rim light balanced with clean motivated fill, deep clean blacks, high micro-contrast, and consistent color grade. "
+            f"Style: {clean_bible} Ultra-sharp 24fps cinema look, crisp optical focus, fluid realistic motion, clean frame with no legible text, buttons, watermarks, or signage."
         )[:2200]
 
     clean_spoken = re.sub(r"https?://\S+", "", str(spoken or ""))
     clean_spoken = re.sub(r"\s+", " ", clean_spoken).strip()[:260] or subject_title
-    presenter = "A composed documentary presenter may appear naturally if fitting;" if include_presenter else "No presenter;"
-    move = _CAMERA_MOVES[abs(int(beat_offset)) % len(_CAMERA_MOVES)]
+    # Never inject "No presenter;" on story beats — that suppresses human faces and close-ups.
+    presenter_cue = "A composed documentary presenter may appear naturally in frame; " if include_presenter else ""
+    move, framing_cue = _SHOT_PROFILES[abs(int(beat_offset)) % len(_SHOT_PROFILES)]
     return (
         f"Camera move: {move}. "
-        f"Subject & action: {presenter} depict {clean_spoken} with fluid, lifelike physical motion and crisp focal framing. "
-        f"Setting: a credible, uncluttered environment consistent with the visual world of {subject_title}. "
-        "Lighting: soft motivated practical light, gentle natural fill, balanced cinematic contrast, and cohesive color palette. "
-        f"Style: {clean_bible} High-clarity cinematic documentary, sharp optical focus, coherent anatomy and textures, smooth continuous movement, clean frame with no legible text, overlays, or signage."
+        f"Subject & action: {presenter_cue}depict {clean_spoken} using {framing_cue}, with lifelike natural physical motion, clearly visible faces and expressions when people are present, and no talking-to-camera lip movement. "
+        f"Setting: a credible, richly detailed, uncluttered environment consistent with the visual world of {subject_title}, with crystal-clear air and zero fog, smoke, or haze. "
+        "Lighting: crisp motivated key light illuminating faces and fine textures, deep clean blacks, high cinematic contrast, and cohesive color palette. "
+        f"Style: {clean_bible} Ultra-sharp 24fps cinematic documentary, razor-sharp optical focus, crisp surface textures, coherent anatomy, smooth continuous movement, clean frame with no legible text, overlays, or signage."
     )[:2200]
 
 
@@ -223,9 +240,11 @@ def build_modal_job(
         raise ModalVideoError(f"AI beat {index} in scene {scene_number} is missing a prompt.")
     width, height = _dimensions(quality, portrait)
     mode = "i2v" if item.get("source") == "ai_i2v_chain" else "t2v"
+    negative_prompt = str(item.get("negative_prompt") or ANTI_HAZE_NEGATIVE_PROMPT).strip()[:1200]
     return {
         "beat_id": f"{_safe_id(video_id)}-{int(scene_number)}-{index}",
         "prompt": prompt,
+        "negative_prompt": negative_prompt,
         "mode": mode,
         "width": width,
         "height": height,

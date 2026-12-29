@@ -306,9 +306,24 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode, thumbnailMode: ThumbnailMode = "brand") {
     return action("generate", async () => {
       setTopic(prompt);
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode, thumbnail_mode: thumbnailMode, skip_source_verification: (customCreation || Boolean(aiSettings?.ai_cinema_mode)) && !podcastMode, ...aiSettings });
+      const customFields = customCreation
+        ? { template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode }
+        : {};
+      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, ...customFields, thumbnail_mode: thumbnailMode, skip_source_verification: (customCreation || Boolean(aiSettings?.ai_cinema_mode)) && !podcastMode, ...aiSettings });
       if (review || !result.video) {
-        edit({ ...aiSettings, ...normalizeDraft(result.draft), thumbnail_mode: thumbnailMode, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode ?? normalizeCustomFillMode(result.draft.custom_fill_mode, footageFillMode) });
+        edit({
+          ...aiSettings,
+          ...normalizeDraft(result.draft),
+          thumbnail_mode: thumbnailMode,
+          custom_creation: customCreation || podcastMode,
+          podcast_mode: podcastMode,
+          ...(customCreation ? {
+            template,
+            clip_audio_mode: clipAudioMode,
+            footage_fill_mode: footageFillMode,
+            custom_fill_mode: customFillMode ?? normalizeCustomFillMode(result.draft.custom_fill_mode, footageFillMode),
+          } : { template: undefined }),
+        });
         if (!review) {
           draftId.current = requestId;
           setEditorFeedback({ kind: "error", message: result.message, detail: result.note });
