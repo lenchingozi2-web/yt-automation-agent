@@ -10,6 +10,7 @@ import hmac
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -17,6 +18,16 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import modal
+
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from modal_worker.musetalk_engine import (  # noqa: E402
+    _attach_local_package,
+    parse_lipsync_submit_payload,
+    register_musetalk_engine,
+)
 
 APP_NAME = "lenxiq-wan22-engine"
 VOLUME_NAME = "lenxiq-wan22-weights"
@@ -47,7 +58,7 @@ AUTH_SECRET = modal.Secret.from_name("lenxiq-worker-auth", required_keys=["LENXI
 
 # Python 3.12 is the pinned CUDA inference image; the owner's local Modal CLI
 # can use the installed CPython 3.14.10 independently.
-GPU_IMAGE = (
+GPU_IMAGE = _attach_local_package(
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("ffmpeg")
     .pip_install(
@@ -67,7 +78,9 @@ GPU_IMAGE = (
         "httpx==0.28.1",
     )
 )
-API_IMAGE = modal.Image.debian_slim(python_version="3.12").pip_install("fastapi==0.129.0")
+API_IMAGE = _attach_local_package(
+    modal.Image.debian_slim(python_version="3.12").pip_install("fastapi==0.129.0")
+)
 
 
 _URL_QUERY_RE = re.compile(r"(https?://[^\s\"'<>?]+)\?[^\s\"'<>]+")
@@ -417,7 +430,10 @@ class Wan22Engine:
         return results
 
 
-def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None):
+MuseTalkEngine = register_musetalk_engine(app)
+
+
+def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None, spawn_lipsync: Any = None):
     from fastapi import FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse
 
@@ -456,6 +472,19 @@ def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None)
         if not bearer or not hmac.compare_digest(bearer, expected):
             raise HTTPException(status_code=401, detail={"stage": "auth", "error": "Unauthorized"})
 
+    def poll_call_status(call_id: str) -> dict[str, Any] | JSONResponse:
+        if not re.fullmatch(r"fc-[A-Za-z0-9]+", call_id):
+            return error_response(400, "validate_call_id", "call_id is invalid.")
+        try:
+            lookup = get_function_call if get_function_call is not None else modal.FunctionCall.from_id
+            call = lookup(call_id)
+            results = call.get(timeout=0)
+            return {"status": "completed", "results": results}
+        except TimeoutError:
+            return {"status": "running"}
+        except Exception as error:
+            return {"status": "failed", "stage": "poll_status", "error": _safe_error_message(error, limit=1000)}
+
     @web.post("/submit")
     async def submit(request: Request):
         authorize(request)
@@ -477,17 +506,30 @@ def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None)
     @web.get("/status")
     async def status(request: Request, call_id: str = ""):
         authorize(request)
-        if not re.fullmatch(r"fc-[A-Za-z0-9]+", call_id):
-            return error_response(400, "validate_call_id", "call_id is invalid.")
+        return poll_call_status(call_id)
+
+    @web.post("/lipsync/submit")
+    async def lipsync_submit(request: Request):
+        authorize(request)
         try:
-            lookup = get_function_call if get_function_call is not None else modal.FunctionCall.from_id
-            call = lookup(call_id)
-            results = call.get(timeout=0)
-            return {"status": "completed", "results": results}
-        except TimeoutError:
-            return {"status": "running"}
+            body = await request.json()
+        except Exception:
+            return error_response(400, "parse_json", "Expected a JSON body.")
+        try:
+            validated_jobs = parse_lipsync_submit_payload(body)
+        except ValueError as error:
+            return error_response(400, "validate_payload", str(error))
+        try:
+            spawner = spawn_lipsync if spawn_lipsync is not None else MuseTalkEngine().render_batch.spawn
+            call = spawner(validated_jobs)
         except Exception as error:
-            return {"status": "failed", "stage": "poll_status", "error": _safe_error_message(error, limit=1000)}
+            return error_response(500, "spawn_lipsync", _safe_error_message(error))
+        return {"call_id": call.object_id}
+
+    @web.get("/lipsync/status")
+    async def lipsync_status(request: Request, call_id: str = ""):
+        authorize(request)
+        return poll_call_status(call_id)
 
     return web
 

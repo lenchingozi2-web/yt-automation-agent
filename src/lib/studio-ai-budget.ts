@@ -14,6 +14,10 @@ export const MODAL_BEAT_SECONDS = 5;
 export const MODAL_FRAMES_PER_BEAT = 121;
 export const MODAL_FRAME_DERIVED_CLIP_SECONDS = MODAL_FRAMES_PER_BEAT / MODAL_VIDEO_FPS;
 export const MODAL_L40S_GPU_RATE_USD_PER_SEC = 0.000553;
+export const MODAL_L4_GPU_RATE_USD_PER_SEC = 0.000222;
+export const MODAL_T4_GPU_RATE_USD_PER_SEC = 0.000164;
+export const MUSETALK_GPU_SEC_PER_SPEAKING_SEC = 0.75;
+export const MUSETALK_COLD_START_SECONDS = 18;
 export const MODAL_CONTAINER_COLD_START_SECONDS = 27;
 export const MODAL_L40S_SECONDS_PER_CLIP: Record<ModalQuality, number> = {
   eco_480p: 16.6,
@@ -29,8 +33,29 @@ export const MODAL_QUALITY_DIMENSIONS: Record<ModalQuality, { width: number; hei
 };
 
 export type ModalGpuType = "L40S";
+export type MuseTalkGpuType = "L4" | "T4";
 export type ModalQuality = "eco_480p" | "hd_720p";
 export type ModalCinemaMode = "hook_only" | "hybrid" | "full_cinema";
+
+export type MuseTalkEstimateInput = {
+  speakingSeconds?: number;
+  scriptWordCount?: number;
+  /** Fraction of speaking time with host visible on camera (0.0–1.0). Default 0.85 for broadcast showcase/PiP. */
+  visibleHostRatio?: number;
+  talkingBeatCount?: number;
+  gpuType?: MuseTalkGpuType;
+  includeColdStart?: boolean;
+};
+
+export type MuseTalkEstimate = {
+  speaking_seconds: number;
+  visible_speaking_seconds: number;
+  gpu_type: MuseTalkGpuType;
+  gpu_seconds: number;
+  estimated_usd: number;
+  reserved_usd: number;
+  per_speaking_minute_usd: number;
+};
 
 export type ModalBeatForChunk = {
   beat_index: number;
@@ -245,6 +270,64 @@ export function estimateModalVideo(input: ModalEstimateInput): ModalVideoEstimat
     gpu_seconds: gpuSeconds,
     estimated_usd: estimatedUsd,
     reserved_usd: reservedUsd,
+  };
+}
+
+/** Estimate active speaking seconds from a dialogue script/prompt (at ~150 WPM). */
+export function estimatePodcastSpeakingSeconds(scriptOrPrompt: string, fallbackMinutes = 3): number {
+  const cleaned = String(scriptOrPrompt || "")
+    .replace(/\[(?:ASSET|DISPLAY|TALK)[^\]]*\]/gi, " ")
+    .replace(/^(?:HOST_[AB]|Host\s+[AB]|Speaker\s+[AB12])\s*[:\-–—]/gim, " ")
+    .trim();
+  const words = cleaned ? cleaned.split(/\s+/).filter(Boolean).length : 0;
+  // Short topic prompts (< 25 words) use fallbackMinutes; real scripts compute exact WPM runtime.
+  if (words < 25) return Math.max(30, Math.round(fallbackMinutes * 60));
+  return Math.max(15, Math.round((words / 150) * 60));
+}
+
+/** Estimate budget-safe MuseTalk v1.5 GPU seconds and USD cost on L4 (or T4 fallback). */
+export function estimateMuseTalkLipSync(input: MuseTalkEstimateInput): MuseTalkEstimate {
+  const gpuType: MuseTalkGpuType = input.gpuType === "T4" ? "T4" : "L4";
+  const rate = gpuType === "T4" ? MODAL_T4_GPU_RATE_USD_PER_SEC : MODAL_L4_GPU_RATE_USD_PER_SEC;
+  const perMinuteUsd = roundUsd(60 * MUSETALK_GPU_SEC_PER_SPEAKING_SEC * rate);
+
+  let rawSpeaking = 0;
+  if (typeof input.talkingBeatCount === "number" && Number.isFinite(input.talkingBeatCount) && input.talkingBeatCount > 0) {
+    rawSpeaking = Math.max(0, input.talkingBeatCount) * MODAL_BEAT_SECONDS;
+  } else if (typeof input.speakingSeconds === "number" && Number.isFinite(input.speakingSeconds)) {
+    rawSpeaking = Math.max(0, input.speakingSeconds);
+  } else if (typeof input.scriptWordCount === "number" && Number.isFinite(input.scriptWordCount)) {
+    rawSpeaking = Math.max(0, (input.scriptWordCount / 150) * 60);
+  }
+
+  const visibleRatio = input.visibleHostRatio === undefined
+    ? 0.85
+    : Math.max(0, Math.min(1, Number(input.visibleHostRatio)));
+  const visibleSpeaking = Math.round(rawSpeaking * visibleRatio * 100) / 100;
+  if (visibleSpeaking <= 0) {
+    return {
+      speaking_seconds: Math.round(rawSpeaking * 100) / 100,
+      visible_speaking_seconds: 0,
+      gpu_type: gpuType,
+      gpu_seconds: 0,
+      estimated_usd: 0,
+      reserved_usd: 0,
+      per_speaking_minute_usd: perMinuteUsd,
+    };
+  }
+
+  const coldStart = input.includeColdStart === false ? 0 : MUSETALK_COLD_START_SECONDS;
+  const gpuSeconds = Math.round((visibleSpeaking * MUSETALK_GPU_SEC_PER_SPEAKING_SEC + coldStart) * 1000) / 1000;
+  const estimatedUsd = roundUsd(gpuSeconds * rate);
+  const reservedUsd = roundUsd(estimatedUsd * RESERVATION_SAFETY_MULTIPLIER);
+  return {
+    speaking_seconds: Math.round(rawSpeaking * 100) / 100,
+    visible_speaking_seconds: visibleSpeaking,
+    gpu_type: gpuType,
+    gpu_seconds: gpuSeconds,
+    estimated_usd: estimatedUsd,
+    reserved_usd: reservedUsd,
+    per_speaking_minute_usd: perMinuteUsd,
   };
 }
 

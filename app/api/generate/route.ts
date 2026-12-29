@@ -74,6 +74,7 @@ export async function POST(request: Request) {
       body.podcast_display_mode === "popup_callout" || body.podcast_display_mode === "detail_pip"
         ? body.podcast_display_mode
         : "showcase_panel";
+    const podcastLipsyncEnabled = podcastMode ? body.lipsync_enabled !== false : false;
     let draft: Draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story, (customCreation || aiCinemaMode) && body.skip_source_verification === true),
       thumbnail_mode: thumbnailMode,
       custom_creation: body.custom_creation === true || body.podcast_mode === true,
@@ -81,6 +82,7 @@ export async function POST(request: Request) {
       podcast_cutaway_mode: podcastMode ? podcastCutawayMode : "hosts_only",
       podcast_display_mode: podcastMode ? podcastDisplayMode : "showcase_panel",
       podcast_script_mode: podcastMode ? "dual_kokoro" : undefined,
+      lipsync_enabled: podcastLipsyncEnabled,
       ...(podcastMode && typeof body.host_a_voice === "string" ? { host_a_voice: body.host_a_voice } : {}),
       ...(podcastMode && typeof body.host_b_voice === "string" ? { host_b_voice: body.host_b_voice } : {}),
       ...(podcastMode ? { show_captions: true } : {}),
@@ -104,6 +106,7 @@ export async function POST(request: Request) {
       const strategy: AiCinemaStrategy = body.ai_strategy === "hook_only" || body.ai_strategy === "full_cinema" ? body.ai_strategy : "hybrid";
       const fallbackOnCap = body.ai_fallback_on_cap !== false;
       const includePresenter = body.ai_include_presenter === true;
+      const aiLipsyncEnabled = body.ai_lipsync_enabled === true;
       const suppliedStyleBible = typeof body.ai_style_bible === "string" ? body.ai_style_bible.trim().slice(0, 5000) : "";
       const gate = await evaluateModalBudgetGate({ durationMinutes: Math.ceil(seconds / 60), quality, mode: strategy, format,
         requestId: modalRequestId("generate", userId, requestId, { prompt, seconds, format, quality, strategy }),
@@ -113,13 +116,14 @@ export async function POST(request: Request) {
       }
       if (!gate.allowed) {
         draft = { ...draft, ai_cinema_mode: false, ai_video_tier: quality, ai_strategy: strategy,
-          ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter, ai_style_bible: "",
+          ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter, ai_lipsync_enabled: false, ai_style_bible: "",
           scenes: draft.scenes.map(scene => ({ ...scene, ai_beats: undefined })) };
         aiBudgetNote = "The monthly Modal safe budget cap was reached; this draft will use non-AI visuals instead.";
       } else {
         stage = "ai_direction";
         draft = await directAiCinema({ ...draft, ai_cinema_mode: true, ai_video_tier: quality, ai_strategy: strategy,
-          ai_style_bible: suppliedStyleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, { tier: quality, strategy, includePresenter });
+          ai_style_bible: suppliedStyleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter,
+          ai_lipsync_enabled: aiLipsyncEnabled }, { tier: quality, strategy, includePresenter, aiLipsyncEnabled });
         if (gate.warning) aiBudgetNote = "Modal usage is at or above the $22 soft-warning threshold; this request was reserved under the $26.50 safe cap.";
       }
     }

@@ -54,13 +54,21 @@ This document records the agreed 4-phase production architecture for **LenxiQ St
 
 ---
 
-## Phase 3 — Budget-Safe MuseTalk v1.5 Modal Lip-Sync
+## Phase 3 — Budget-Safe MuseTalk v1.5 Modal Lip-Sync (Complete)
 
 **Goal:** Add realistic, affordable audio-driven lip-sync for talking characters without inflating GPU costs.
 
-- **Primary Model:** **MuseTalk v1.5** (MIT code, ~4–6 GB VRAM) deployed as a lightweight Modal GPU worker on **T4 / L4** GPUs.
-- **Selective Application Rule:** Apply lip-sync **only** to active on-camera speaking turns (never during Tier 1 lecture slide cutaways, Tier 2 Pixabay B-roll, or silent listener shots).
-- **Cross-Mode Reuse:** Reuse the same Modal lip-sync endpoint for AI Cinema talking beats when enabled, and optionally layer **LatentSync 1.6** (512×512 on L40S) later for short hero close-ups where maximum facial crispness is desired.
+- **Shared Modal GPU Worker (`modal_worker/musetalk_engine.py`, registered in `modal_worker/wan_engine.py`):**
+  - Runs **MuseTalk v1.5** (MIT code, ~4–6 GB VRAM) on **Modal L4** by default (**T4** fallback) with `scaledown_window=20` for **$0 idle cost**.
+  - Lazily downloads and caches MuseTalk v1.5, SD-VAE, Whisper-tiny, and inference weights onto a persistent Modal Volume (`lenxiq-musetalk-weights`) on first run (never baked into image layers).
+  - Exposes authenticated `POST /lipsync/submit` and `GET /lipsync/status` on the existing `lenxiq-wan22-engine` Modal FastAPI app, reusing `MODAL_ENDPOINT_URL` and `LENXIQ_MODAL_AUTH_TOKEN` with zero new secrets required.
+  - Preserves upper-face stability with feathered lower-face elliptical blending (`blend_lipsync_face`) and outputs BT.709 limited-range (`tv`) H.264 MP4s (`encode_lipsync_h264`) plus measured `gpu_seconds` and `estimated_cost_usd`.
+- **Selective Podcast Studio Routing & Zero-Drift Compositing (`studio_lipsync.py` + `studio_podcast.py`):**
+  - Strictly filters active on-camera speaking windows via `select_podcast_lipsync_windows`: skips silence gaps, listener reaction shots, and off-camera frames; crops single-host slots (`host_slot_rect`) and composites lip-synced clips at exact millisecond PTS timestamps *before* `showcase_panel`, `popup_callout`, `detail_pip`, ASS captions, and the top-right LenxiQ watermark.
+  - Local `(host_visual_hash, audio_turn_hash)` cache prevents double-billing on retries/re-renders; bounded retries on `{408, 429, 502, 503, 504}`, `$26.50` `modal_usage_ledger` cap enforcement, and graceful per-turn fallback to Phase 2 studio visuals.
+- **Opt-In AI Cinema Talking Close-Ups (`ai_lipsync_enabled`, off by default):**
+  - Applies MuseTalk only to beats explicitly marked `[TALK]` or `talking_closeup: true` using each beat's exact voiceover audio slice; skips gracefully (`status="no_face"`) without error if no clear frontal face is present.
+- **Optional Future Upgrade:** **LatentSync 1.6** (512×512 on L40S) remains an optional future tier for short hero close-ups where maximum facial crispness is desired.
 
 ---
 

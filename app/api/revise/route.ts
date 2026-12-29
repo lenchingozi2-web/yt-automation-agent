@@ -95,6 +95,7 @@ export async function POST(request: Request) {
       } else {
         const directed = await directAiCinemaScene({ ...target, visual_notes: [target.visual_notes, direction].filter(Boolean).join(". ") }, {
           title: draft.title, styleBible: video.ai_style_bible || "", includePresenter: video.ai_include_presenter,
+          aiLipsyncEnabled: body.ai_lipsync_enabled !== undefined ? body.ai_lipsync_enabled === true : video.ai_lipsync_enabled === true,
         });
         target.ai_beats = directed.map((beat, offset) => ({ ...beat, beat_index: firstBeatIndex + offset }));
       }

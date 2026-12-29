@@ -185,6 +185,7 @@ def build_cinema_beat_prompt(
     include_presenter: bool = False,
     is_cta: bool = False,
     beat_offset: int = 0,
+    talking_closeup: bool = False,
 ) -> str:
     """Build a crisp, Style-Bible-consistent, anti-haze Wan2.2 positive prompt with shot variety."""
     clean_bible = re.sub(r"\s+", " ", str(style_bible or "")).strip()[:650]
@@ -210,8 +211,17 @@ def build_cinema_beat_prompt(
             f"Style: {clean_bible} Ultra-sharp 24fps cinema look, crisp optical focus, fluid realistic motion, clean frame with no legible text, buttons, watermarks, or signage."
         )[:2200]
 
-    clean_spoken = re.sub(r"https?://\S+", "", str(spoken or ""))
+    clean_spoken = re.sub(r"\[\s*TALK\s*\]", " ", str(spoken or ""), flags=re.IGNORECASE)
+    clean_spoken = re.sub(r"https?://\S+", "", clean_spoken)
     clean_spoken = re.sub(r"\s+", " ", clean_spoken).strip()[:260] or subject_title
+    if talking_closeup:
+        return (
+            "Camera move: steady locked-off medium close-up (65mm lens) with gentle breathing room and razor-sharp optical focus on the speaker's face. "
+            f"Subject & action: a single front-facing speaker centered in chest-up portrait framing addressing the camera calmly while illustrating {clean_spoken}, with full frontal face unobstructed, clear eyes, natural subtle head poise, and steady posture suitable for crisp lip-sync. "
+            f"Setting: a clean, uncluttered, credible environment consistent with {subject_title}, softly separated in depth behind the speaker, with crystal-clear air and zero fog or smoke. "
+            "Lighting: clean directional key light illuminating the frontal face evenly, crisp catchlights in the eyes, deep clean blacks, and cohesive color palette. "
+            f"Style: {clean_bible} Ultra-sharp 24fps cinematic documentary portrait, razor-sharp facial clarity, coherent anatomy, clean frame with no legible text, overlays, or signage."
+        )[:2200]
     # Never inject "No presenter;" on story beats — that suppresses human faces and close-ups.
     presenter_cue = "A composed documentary presenter may appear naturally in frame; " if include_presenter else ""
     move, framing_cue = _SHOT_PROFILES[abs(int(beat_offset)) % len(_SHOT_PROFILES)]
