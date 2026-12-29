@@ -20,7 +20,7 @@ import unicodedata
 import wave
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import httpx
 from dotenv import load_dotenv
@@ -854,7 +854,7 @@ def assign_uploaded_assets(
 
 def r2_download_asset(file_key: str, directory: Path) -> Path:
     """Fetch a validated private R2 key to a deterministic per-job cache path."""
-    if (not isinstance(file_key, str) or not re.fullmatch(r"(?:custom-clips|audio-library|avatars|podcasts)/[A-Za-z0-9._/-]{1,240}", file_key)
+    if (not isinstance(file_key, str) or not re.fullmatch(r"(?:custom-clips|audio-library|avatars|podcasts|podcast-assets)/[A-Za-z0-9._/-]{1,240}", file_key)
             or ".." in file_key.split("/") or "//" in file_key):
         raise ValueError("The selected R2 asset key is invalid.")
     account, access, secret, bucket = r2_credentials()
@@ -2064,12 +2064,55 @@ def resume_checkpoint(client, video, directory, fingerprint, checkpoint):
     cleanup_podcast_source(client, video)
 
 
+def fetch_verified_podcast_assets(supabase, owner_email: str | None = None) -> list[dict[str, Any]]:
+    """Load verified podcast_visual_assets rows for strict Tier 1 podcast cutaways."""
+    try:
+        query = supabase.table("podcast_visual_assets").select("*").eq("verified", True)
+        if owner_email and owner_email.strip():
+            query = query.eq("owner_email", owner_email.strip().lower())
+        rows = query.order("updated_at", desc=True).limit(500).execute().data or []
+        return [row for row in rows if isinstance(row, dict) and row.get("verified") is True]
+    except Exception:
+        return []
+
+
+def increment_podcast_asset_usage(supabase, asset_ids: Sequence[str]) -> None:
+    """Increment usage_count for verified podcast_visual_assets used in a completed render."""
+    for asset_id in dict.fromkeys(str(item).strip() for item in asset_ids if str(item).strip()):
+        try:
+            row = supabase.table("podcast_visual_assets").select("usage_count").eq("id", asset_id).limit(1).execute().data
+            current = int((row[0] or {}).get("usage_count") or 0) if row else 0
+            supabase.table("podcast_visual_assets").update({"usage_count": current + 1}).eq("id", asset_id).execute()
+        except Exception:
+            continue
+
+
+def _podcast_pixabay_broll(turn_text: str, directory: Path, ratio: str) -> dict[str, Any] | None:
+    """Fetch one contextual Pixabay B-roll clip/image for broad framing beats only."""
+    try:
+        queries = contextual_searches(turn_text, turn_text)
+        if not queries:
+            return None
+        candidate = download_pixabay(queries[0], directory, ratio, used=set(), spoken=turn_text, narration=turn_text)
+        if candidate and Path(candidate).is_file():
+            return {"local_path": str(candidate), "title": queries[0], "caption_label": "", "score": 25}
+    except Exception:
+        return None
+    return None
+
+
 def process_podcast(video: dict[str, Any], supabase, directory: Path, details: dict[str, Any], ratio: str, fingerprint: str) -> None:
-    """Render an uploaded podcast track as a two-host studio video."""
-    source_key = details.get("podcast_source_key")
-    if not isinstance(source_key, str) or not source_key.startswith("podcasts/"):
-        raise ValueError("Podcast Studio requires an uploaded source audio file in the podcasts folder.")
-    audio = r2_download_asset(source_key, directory)
+    """Render a Podcast Studio episode via Dual-Host Kokoro scripts (primary) or uploaded audio (fallback)."""
+    from studio_podcast_cutaways import normalize_cutaway_mode, normalize_display_mode, resolve_podcast_cutaways
+    from studio_podcast_engine import (
+        DEFAULT_HOST_A_VOICE,
+        DEFAULT_HOST_B_VOICE,
+        parse_podcast_dialogue,
+        synthesize_dual_host_turns,
+        validate_podcast_voice,
+        write_podcast_captions_ass,
+    )
+
     root = Path(__file__).resolve().parent
     bundled_male = root / "public" / "assets" / "avatars" / "user_host_avatar.jpg"
     if not bundled_male.is_file():
@@ -2087,30 +2130,142 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
         female = bundled_female
     if not male.is_file() or not female.is_file():
         raise ValueError("Podcast Studio presenter artwork is unavailable.")
-    save_fields(supabase, video, progress_note="Rendering Podcast Studio hosts")
+
+    host_a_name = str(details.get("host_a_name") or "Host A")
+    host_b_name = str(details.get("host_b_name") or "Host B")
+    host_a_voice = validate_podcast_voice(details.get("host_a_voice"), DEFAULT_HOST_A_VOICE)
+    host_b_voice = validate_podcast_voice(details.get("host_b_voice"), DEFAULT_HOST_B_VOICE)
+    speaker_count = 1 if details.get("speaker_count") == 1 else 2
+    cutaway_mode = normalize_cutaway_mode(details.get("podcast_cutaway_mode") or "verified_and_pixabay")
+    display_mode = normalize_display_mode(details.get("podcast_display_mode") or "showcase_panel")
+
+    source_key = details.get("podcast_source_key")
+    has_uploaded_audio = isinstance(source_key, str) and source_key.startswith("podcasts/")
+    use_uploaded_audio = has_uploaded_audio and details.get("podcast_script_mode") != "dual_kokoro"
+
+    turns_timeline: dict[str, Any] | None = None
+    captions_ass: Path | None = None
+    resolved_cutaways: list[dict[str, Any]] = []
+    used_asset_ids: list[str] = []
+    voice_summary = "uploaded podcast"
+    engine_summary = "source audio"
+
+    if use_uploaded_audio:
+        audio = r2_download_asset(source_key, directory)
+    else:
+        raw_turns = details.get("podcast_turns") if isinstance(details.get("podcast_turns"), list) else None
+        raw_scenes = details.get("scenes") or video.get("scenes") or []
+        if isinstance(raw_scenes, str):
+            try:
+                raw_scenes = json.loads(raw_scenes)
+            except Exception:
+                raw_scenes = []
+        turns = parse_podcast_dialogue(
+            raw_scenes if isinstance(raw_scenes, list) else str(raw_scenes or ""),
+            host_a_name=host_a_name,
+            host_b_name=host_b_name,
+            host_a_voice=host_a_voice,
+            host_b_voice=host_b_voice,
+            speaker_count=speaker_count,
+            structured_turns=raw_turns,
+        )
+        if not turns:
+            raise ValueError("Podcast Studio needs either a dialogue script/scenes or an uploaded source audio file.")
+
+        bed_audio = None
+        if isinstance(details.get("audio_track_key"), str) and details["audio_track_key"].startswith("audio-library/"):
+            try:
+                bed_audio = r2_download_asset(details["audio_track_key"], directory)
+            except Exception:
+                bed_audio = None
+
+        save_fields(supabase, video, progress_note=f"Synthesizing Dual-Host Kokoro voices ({len(turns)} turns)")
+        synth = synthesize_dual_host_turns(
+            turns,
+            directory / "podcast_audio",
+            host_a_name=host_a_name,
+            host_b_name=host_b_name,
+            host_a_voice=host_a_voice,
+            host_b_voice=host_b_voice,
+            bed_audio=bed_audio,
+            audio_mastering=details.get("audio_mastering") is not False,
+        )
+        audio = Path(synth["master_audio"])
+        turns_timeline = synth["timeline"]
+        voice_summary = f"{host_a_voice} + {host_b_voice}"
+        engine_summary = "dual_kokoro"
+
+        width, height = video_size({"format": ratio})
+        if details.get("show_captions") is not False:
+            captions_ass = write_podcast_captions_ass(
+                turns_timeline,
+                directory / "podcast_captions.ass",
+                width=width,
+                height=height,
+            )
+
+        if cutaway_mode != "hosts_only":
+            save_fields(supabase, video, progress_note="Matching verified Podcast Assets (strict negative-tag filter)")
+            owner_email = os.getenv("STUDIO_OWNER_EMAIL") or (os.getenv("STUDIO_ALLOWED_EMAILS") or "").split(",")[0].strip() or None
+            verified_assets = fetch_verified_podcast_assets(supabase, owner_email=owner_email)
+            resolution = resolve_podcast_cutaways(
+                turns_timeline.get("turns") or [],
+                verified_assets,
+                cutaway_mode=cutaway_mode,
+                default_display_mode=display_mode,
+                exclude_restricted=True,
+                pixabay_resolver=(
+                    (lambda text: _podcast_pixabay_broll(text, directory, ratio))
+                    if cutaway_mode == "verified_and_pixabay"
+                    else None
+                ),
+            )
+            used_asset_ids = list(resolution.get("used_asset_ids") or [])
+            for item in resolution.get("cutaways") or []:
+                if item.get("r2_key") and not item.get("local_path"):
+                    try:
+                        local_file = r2_download_asset(str(item["r2_key"]), directory)
+                        item["local_path"] = str(local_file)
+                    except Exception:
+                        continue
+                if item.get("local_path") and Path(str(item["local_path"])).is_file():
+                    resolved_cutaways.append(item)
+
+    save_fields(supabase, video, progress_note="Rendering Podcast Studio hosts & broadcast cutaways")
     final = directory / "final_video.mp4"
-    render_podcast_studio(audio, final, male_source=male, female_source=female, ratio=ratio,
-                          title=str(details.get("thumbnail_title") or details.get("title") or "Podcast Studio"),
-                          avatar_provider=configured_podcast_avatar_provider(),
-                          cutaways=[] if details.get("podcast_cutaway_mode", "hosts_only") == "hosts_only" else None,
-                          speaker_count=1 if details.get("speaker_count") == 1 else 2,
-                          speaker_layout=str(details.get("speaker_layout") or "dynamic_studio"),
-                          host_a_name=str(details.get("host_a_name") or "Host A"),
-                          host_b_name=str(details.get("host_b_name") or "Host B"),
-                          show_title_card=details.get("show_title_card") is not False,
-                          studio_theme=str(details.get("studio_theme") or "warm_studio"),
-                          show_waveform=details.get("show_waveform") is not False,
-                          audio_mastering=details.get("audio_mastering") is not False,
-                          studio_grade=details.get("studio_grade") is not False,
-                          listener_reactions=details.get("listener_reactions") is not False)
+    render_podcast_studio(
+        audio,
+        final,
+        male_source=male,
+        female_source=female,
+        ratio=ratio,
+        title=str(details.get("thumbnail_title") or details.get("title") or "Podcast Studio"),
+        avatar_provider=configured_podcast_avatar_provider(),
+        cutaways=resolved_cutaways,
+        turns_timeline=turns_timeline,
+        captions_ass=captions_ass,
+        speaker_count=speaker_count,
+        speaker_layout=str(details.get("speaker_layout") or "dynamic_studio"),
+        host_a_name=host_a_name,
+        host_b_name=host_b_name,
+        show_title_card=details.get("show_title_card") is not False,
+        studio_theme=str(details.get("studio_theme") or "warm_studio"),
+        show_waveform=details.get("show_waveform") is not False,
+        audio_mastering=details.get("audio_mastering") is not False,
+        studio_grade=details.get("studio_grade") is not False,
+        listener_reactions=details.get("listener_reactions") is not False,
+    )
     actual_ratio, seconds = verify_render_geometry(final, video_size({"format": ratio}))
+    if used_asset_ids:
+        increment_podcast_asset_usage(supabase, used_asset_ids)
     timeline = [{"scene_number": 1, "start": 0.0, "duration": seconds, "captions": [], "footage": [],
                  "subscription_presenter_seconds": 0}]
-    checkpoint = {"version": 1, "fingerprint": fingerprint, "master": None, "timeline": timeline,
+    checkpoint = {"version": 2, "fingerprint": fingerprint, "master": None, "timeline": timeline,
                   "seconds": seconds, "expected_seconds": seconds, "ratio": actual_ratio,
                   "size": list(video_size({"format": ratio})),
                   "headline": str(details.get("thumbnail_title") or details.get("title") or "Podcast Studio"),
-                  "chapters": [], "voice": "uploaded podcast", "engine": "source audio", "rate": 1, "pitch": "0Hz"}
+                  "chapters": [], "voice": voice_summary, "engine": engine_summary, "rate": 1, "pitch": "0Hz",
+                  "podcast_cutaways_count": len(resolved_cutaways), "used_podcast_asset_ids": used_asset_ids}
     preserve_recovery(str(video["id"]), final, checkpoint)
     save_fields(supabase, video, render_checkpoint=checkpoint, progress_note="Podcast render preserved — saving master")
     checkpoint = persist_prepared_checkpoint(supabase, video, final, checkpoint)

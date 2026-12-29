@@ -1052,4 +1052,49 @@ html, body { max-width: 100%; overflow-x: clip; scroll-padding-top: 72px; }
   .pv-editor-save-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* Phase 2: Dual-Host Kokoro Podcast controls & Bulk Import CLI helper */
+.podcast-studio-controls { display: grid; gap: 12px; margin-bottom: 14px; }
+.podcast-studio-controls .podcast-vault-shortcut { margin-bottom: 0; }
+.podcast-vault-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pv-count-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--field);
+  color: var(--muted);
+  font-size: .72rem;
+  font-weight: 650;
+}
+.pv-count-pill.is-ready {
+  color: #d6f8e5;
+  background: rgba(20, 88, 56, .68);
+  border-color: rgba(126, 224, 173, .55);
+}
+.pv-bulk-guide {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--field);
+  font-size: .82rem;
+}
+.pv-bulk-guide summary { cursor: pointer; font-weight: 620; color: var(--text); }
+.pv-bulk-guide p { margin: 8px 0; color: var(--muted); font-size: .78rem; }
+.pv-bulk-guide small { display: block; margin-top: 6px; color: var(--muted); font-size: .74rem; }
+.pv-bulk-cmd-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.pv-bulk-cmd-row code { flex: 1 1 220px; font-size: .76rem; overflow-wrap: anywhere; color: var(--accent); }
+.pv-bulk-cmd-row .button { flex: none; min-height: 36px; padding: 5px 10px; font-size: .76rem; }
+
+
 

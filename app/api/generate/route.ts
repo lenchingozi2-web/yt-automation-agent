@@ -64,11 +64,26 @@ export async function POST(request: Request) {
       ? normalizeCustomFillMode(body.custom_fill_mode, body.footage_fill_mode || (body.template && typeof body.template === "object" ? (body.template as Record<string, unknown>).footage_fill_mode : undefined))
       : undefined;
     const thumbnailMode = body.thumbnail_mode === "video_frame" ? "video_frame" : "brand";
+    const podcastCutawayMode =
+      body.podcast_cutaway_mode === "verified_only" ||
+      body.podcast_cutaway_mode === "hosts_only" ||
+      body.podcast_cutaway_mode === "sparse_cutaways"
+        ? body.podcast_cutaway_mode
+        : "verified_and_pixabay";
+    const podcastDisplayMode =
+      body.podcast_display_mode === "popup_callout" || body.podcast_display_mode === "detail_pip"
+        ? body.podcast_display_mode
+        : "showcase_panel";
     let draft: Draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story, (customCreation || aiCinemaMode) && body.skip_source_verification === true),
       thumbnail_mode: thumbnailMode,
       custom_creation: body.custom_creation === true || body.podcast_mode === true,
       podcast_mode: podcastMode,
-      podcast_cutaway_mode: body.podcast_cutaway_mode === "sparse_cutaways" ? "sparse_cutaways" : "hosts_only",
+      podcast_cutaway_mode: podcastMode ? podcastCutawayMode : "hosts_only",
+      podcast_display_mode: podcastMode ? podcastDisplayMode : "showcase_panel",
+      podcast_script_mode: podcastMode ? "dual_kokoro" : undefined,
+      ...(podcastMode && typeof body.host_a_voice === "string" ? { host_a_voice: body.host_a_voice } : {}),
+      ...(podcastMode && typeof body.host_b_voice === "string" ? { host_b_voice: body.host_b_voice } : {}),
+      ...(podcastMode ? { show_captions: true } : {}),
       template: customCreation && body.template && typeof body.template === "object" ? body.template as CustomVideoTemplate : undefined,
       clip_audio_mode: customCreation && ["keep_native", "replace_tts", "hybrid"].includes(String(body.clip_audio_mode)) ? body.clip_audio_mode as ClipAudioMode : undefined,
       custom_fill_mode: customFillMode,

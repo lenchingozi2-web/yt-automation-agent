@@ -191,13 +191,16 @@ function TagChipEditor({
 
 export function PodcastAssetVault({
   request,
+  onCountsChange,
 }: {
   request: <T,>(path: string, init?: RequestInit) => Promise<T>;
+  onCountsChange?: (counts: { total: number; verified: number; unverified: number }) => void;
 }) {
   const [assets, setAssets] = useState<PodcastVisualAsset[]>([]);
   const [counts, setCounts] = useState({ total: 0, verified: 0, unverified: 0 });
   const [loading, setLoading] = useState(true);
   const [migrationMissing, setMigrationMissing] = useState(false);
+  const [copiedBulkCmd, setCopiedBulkCmd] = useState(false);
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<"all" | "verified" | "unverified">("all");
@@ -229,8 +232,10 @@ export function PodcastAssetVault({
     setLoading(true);
     try {
       const result = await request<ListResponse>("/api/podcast-assets");
+      const nextCounts = result.counts || { total: 0, verified: 0, unverified: 0 };
       setAssets(result.assets || []);
-      setCounts(result.counts || { total: 0, verified: 0, unverified: 0 });
+      setCounts(nextCounts);
+      onCountsChange?.(nextCounts);
       setMigrationMissing(false);
       setError("");
     } catch (e) {
@@ -240,7 +245,7 @@ export function PodcastAssetVault({
     } finally {
       setLoading(false);
     }
-  }, [request]);
+  }, [request, onCountsChange]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void refresh(); }, 0);
@@ -550,6 +555,28 @@ export function PodcastAssetVault({
           )}
         </div>
       </form>
+
+      <details className="pv-bulk-guide">
+        <summary>Bulk Import (.zip or folder with <code>manifest.json</code> + <code>images/</code>)</summary>
+        <p>
+          Ingest curated lecture packs deterministically (zero LLM calls, SHA-256 deduplicated, R2-only image storage, lands in <strong>Needs Review</strong>):
+        </p>
+        <div className="pv-bulk-cmd-row">
+          <code>node scripts/import-podcast-assets.mjs ./lecture-batch.zip --owner-email your@email.com</code>
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={() => {
+              void navigator.clipboard?.writeText("node scripts/import-podcast-assets.mjs ./lecture-batch.zip --owner-email your@email.com");
+              setCopiedBulkCmd(true);
+              window.setTimeout(() => setCopiedBulkCmd(false), 2000);
+            }}
+          >
+            {copiedBulkCmd ? "Copied" : "Copy CLI"}
+          </button>
+        </div>
+        <small>Add <code>--dry-run</code> first to validate schema, dimensions, and duplicate hashes without uploading.</small>
+      </details>
 
       {message && <p className="r2-success" role="status">{message}</p>}
       {error && <p className="queue-warning" role="alert">{error}</p>}
