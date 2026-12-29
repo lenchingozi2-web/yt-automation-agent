@@ -5,6 +5,7 @@ import { ChevronDown, Download, Film, HardDrive, LoaderCircle, Workflow, Zap } f
 import type { StudioVideo } from "../../src/lib/studio";
 import type { DownloadVariant } from "../../src/lib/studio-download";
 import { STUDIO_STORAGE_BUDGET_BYTES } from "../../src/lib/studio-limits";
+import { JarvisPanel } from "./jarvis-panel";
 
 export type StorageInfo = {
   buckets: { name: string; bytes: number; count: number; available: boolean; partial: boolean; error?: string }[];
@@ -27,6 +28,7 @@ type Props = {
   videos?: StudioVideo[];
   downloadingId?: string | null;
   onDownload?: (video: StudioVideo, variant?: DownloadVariant) => void;
+  request?: <T>(path: string, init?: RequestInit) => Promise<T>;
 };
 const WORKFLOW = "https://github.com/lenchingozi2-web/yt-automation-agent/actions/workflows/nightly_research.yml";
 const MIB = 1048576;
@@ -36,7 +38,7 @@ function modeTag(video: StudioVideo) {
   return video.ai_cinema_mode ? "AI Cinema" : video.podcast_mode ? "Podcast" : video.custom_creation ? "Custom" : "Auto";
 }
 
-export function StudioOverview({ quota, storage, storageLoading, error, busy, refreshStorage, cleanup, aiBudget, aiBudgetError, videos = [], downloadingId, onDownload }: Props) {
+export function StudioOverview({ quota, storage, storageLoading, error, busy, refreshStorage, cleanup, aiBudget, aiBudgetError, videos = [], downloadingId, onDownload, request }: Props) {
   const [showStorage, setShowStorage] = useState(false);
   const availableBuckets = storage?.buckets.filter(bucket => bucket.available) ?? [];
   const bytes = availableBuckets.reduce((total, bucket) => total + bucket.bytes, 0);
@@ -53,6 +55,7 @@ export function StudioOverview({ quota, storage, storageLoading, error, busy, re
       <article className="summary-card"><div className="metric-label"><Workflow size={16} /> Daily research</div><strong>Topics</strong><a href={WORKFLOW} target="_blank" rel="noreferrer">Runs ↗</a></article>
       <article className="summary-card"><div className="metric-label"><Film size={16} /> Today</div><strong>{quota ? `${quota.used} / ${quota.limit}` : error ? "Unavailable" : "—"}</strong><small>Resets 00:00 WAT</small></article>
     </div>
+    {request && <JarvisPanel request={request} />}
     {readyVideos.length > 0 && onDownload && <section className="resources-panel panel" aria-labelledby="overview-ready-title">
       <h2 id="overview-ready-title">Ready to download</h2>
       {readyVideos.map((video) => {
