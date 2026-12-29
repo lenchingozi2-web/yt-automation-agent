@@ -310,7 +310,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     }
   }
 
-  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode, thumbnailMode: ThumbnailMode = "brand", podcastSettings?: ComposerPodcastSettings) {
+  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean; ai_lipsync_enabled: boolean }, customFillMode?: CustomFillMode, thumbnailMode: ThumbnailMode = "brand", podcastSettings?: ComposerPodcastSettings) {
     return action("generate", async () => {
       setTopic(prompt);
       const customFields = customCreation
@@ -323,6 +323,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             podcast_cutaway_mode: podcastSettings.podcast_cutaway_mode,
             podcast_display_mode: podcastSettings.podcast_display_mode,
             podcast_script_mode: podcastSettings.podcast_script_mode,
+            lipsync_enabled: podcastSettings.lipsync_enabled,
             show_captions: true,
           }
         : {};

@@ -14,7 +14,7 @@ import {
 } from "@/src/lib/studio";
 import { parseFullScript } from "@/src/lib/studio-import";
 import { MAX_AI_CINEMA_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
-import { estimateModalVideo, MODAL_APP_HARD_CAP_USD, MODAL_SOFT_WARNING_USD } from "@/src/lib/studio-ai-budget";
+import { estimateModalVideo, estimateMuseTalkLipSync, estimatePodcastSpeakingSeconds, MODAL_APP_HARD_CAP_USD, MODAL_SOFT_WARNING_USD } from "@/src/lib/studio-ai-budget";
 import { DEFAULT_TEMPLATE, type ClipAudioMode, type CustomVideoTemplate, type FootageFillMode, validateTemplate } from "@/src/lib/custom-video-templates";
 import { normalizeCustomFillMode, toLegacyFootageFillMode } from "@/src/lib/studio-custom-match";
 
@@ -26,13 +26,14 @@ export type ComposerPodcastSettings = {
   podcast_cutaway_mode: PodcastCutawayMode;
   podcast_display_mode: PodcastDisplayMode;
   podcast_script_mode: "dual_kokoro" | "uploaded_audio";
+  lipsync_enabled: boolean;
 };
 
 export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflowModeChange, onOpenPodcastVault, verifiedPodcastAssetsCount }: {
   id: string;
   busy: boolean;
   disabled: boolean;
-  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: CustomVideoTemplate, clipAudioMode?: ClipAudioMode, footageFillMode?: FootageFillMode, aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode, thumbnailMode?: ThumbnailMode, podcastSettings?: ComposerPodcastSettings) => Promise<boolean>;
+  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: CustomVideoTemplate, clipAudioMode?: ClipAudioMode, footageFillMode?: FootageFillMode, aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean; ai_lipsync_enabled: boolean }, customFillMode?: CustomFillMode, thumbnailMode?: ThumbnailMode, podcastSettings?: ComposerPodcastSettings) => Promise<boolean>;
   edit: (draft: Draft, notes?: string[]) => void;
   enrich: (draft: Draft, notes: string[]) => Promise<{draft: Draft; notes: string[]}>;
   onWorkflowModeChange?: (mode: "auto" | "cinema" | "custom" | "podcast") => void;
@@ -65,10 +66,12 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   const [styleBible, setStyleBible] = useState("Documentary realism: crisp optical focus, clean motivated lighting, deep rich blacks, crystal-clear air, expressive human faces and varied cinematic shot sizes.");
   const [fallbackOnCap, setFallbackOnCap] = useState(true);
   const [includePresenter, setIncludePresenter] = useState(false);
+  const [aiLipsyncEnabled, setAiLipsyncEnabled] = useState(false);
   const [hostAVoice, setHostAVoice] = useState<string>(DEFAULT_HOST_A_VOICE);
   const [hostBVoice, setHostBVoice] = useState<string>(DEFAULT_HOST_B_VOICE);
   const [podcastCutawayMode, setPodcastCutawayMode] = useState<PodcastCutawayMode>("verified_and_pixabay");
   const [podcastDisplayMode, setPodcastDisplayMode] = useState<PodcastDisplayMode>("showcase_panel");
+  const [podcastLipsyncEnabled, setPodcastLipsyncEnabled] = useState<boolean>(true);
   function chooseWorkflow(next: "auto" | "cinema" | "custom" | "podcast") {
     setWorkflowMode(next);
     if (next === "cinema") { setDuration(Math.min(duration || 180, MAX_AI_CINEMA_SECONDS)); setDurationChosen(true); }
@@ -84,7 +87,17 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     podcast_cutaway_mode: podcastCutawayMode,
     podcast_display_mode: podcastDisplayMode,
     podcast_script_mode: "dual_kokoro",
+    lipsync_enabled: podcastLipsyncEnabled,
   };
+
+  const podcastSourceText = mode === "paste" ? script : prompt;
+  const podcastSpeakingSeconds = estimatePodcastSpeakingSeconds(podcastSourceText, 3);
+  const podcastVisibleRatio = podcastCutawayMode === "hosts_only" ? 0.9 : podcastDisplayMode === "detail_pip" ? 0.85 : 0.82;
+  const podcastLipsyncEst = estimateMuseTalkLipSync({
+    speakingSeconds: podcastSpeakingSeconds,
+    visibleHostRatio: podcastVisibleRatio,
+    gpuType: "L4",
+  });
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -100,7 +113,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         // Explicit JSON drafts already contain creator-selected visual searches.
         const customFields = customCreation ? { template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode } : {};
         const podcastFields = podcastMode ? { ...activePodcastSettings, show_captions: true } : {};
-        const commonFields = { ...customFields, ...podcastFields, thumbnail_mode: thumbnailMode, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter };
+        const commonFields = { ...customFields, ...podcastFields, thumbnail_mode: thumbnailMode, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter, ai_lipsync_enabled: cinemaMode && aiLipsyncEnabled };
         if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit({ ...imported.drafts[0], ...commonFields }, imported.notes);
         else {
           try {
@@ -117,7 +130,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     }
     const safeSeconds = cinemaMode ? Math.min(seconds, MAX_AI_CINEMA_SECONDS) : seconds;
     const needsReview = review || customCreation || cinemaMode || podcastMode;
-    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, customCreation ? template.name : "", customCreation ? clipAudioMode : "", customCreation ? customFillMode : "", aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter, thumbnailMode, podcastMode ? activePodcastSettings : null]);
+    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, customCreation ? template.name : "", customCreation ? clipAudioMode : "", customCreation ? customFillMode : "", aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter, aiLipsyncEnabled, thumbnailMode, podcastMode ? activePodcastSettings : null]);
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() };
     const current = request.current;
     void generate(
@@ -131,7 +144,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       customCreation ? template : undefined,
       customCreation ? clipAudioMode : undefined,
       customCreation ? footageFillMode : undefined,
-      { ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter },
+      { ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter, ai_lipsync_enabled: cinemaMode && aiLipsyncEnabled },
       customCreation ? customFillMode : undefined,
       thumbnailMode,
       podcastMode ? activePodcastSettings : undefined,
@@ -162,6 +175,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       <div className="style-presets">{["Documentary Realism", "Neo-Noir Drama", "Clean Tech Explainer", "Warm Historical"].map((preset) => <button type="button" key={preset} className="text-button" onClick={() => setStyleBible(preset + ": consistent palette, deliberate framing, coherent visual motifs.")}>{preset}</button>)}</div>
       <label className="checkbox"><input type="checkbox" checked={fallbackOnCap} onChange={(event) => setFallbackOnCap(event.target.checked)} /> <span>Fallback to Pixabay if the $26.50 cap is reached</span></label>
       <label className="checkbox checkbox-detailed"><input type="checkbox" checked={includePresenter} onChange={(event) => setIncludePresenter(event.target.checked)} /> <span>Include AI presenter in scenes <small>Off by default · Guides AI Cinema video prompts to depict an on-screen presenter (separate from Podcast Studio hosts; Full Cinema outros are always AI-generated, never the legacy avatar)</small></span></label>
+      <label className="checkbox checkbox-detailed"><input type="checkbox" checked={aiLipsyncEnabled} onChange={(event) => setAiLipsyncEnabled(event.target.checked)} /> <span>Talking Close-Up Lip-Sync (MuseTalk v1.5) <small>Off by default (~${podcastLipsyncEst.per_speaking_minute_usd.toFixed(3)}/speaking min on L4) · Runs MuseTalk only on beats marked <code>[TALK]</code> or toggled as Talking Close-Up; skips gracefully if no frontal face is detected</small></span></label>
     </section>}
     {workflowMode === "custom" && <>
       <div className="template-strip"><div><span className="eyebrow">Template</span><strong>{template.name}</strong><small>{template.aspect_ratio} · {template.scene_layouts.length} scene layouts</small></div><select aria-label="Template" value={template.name} onChange={(event) => { const next = templates.find((item) => item.name === event.target.value) || DEFAULT_TEMPLATE; setTemplate(next); setClipAudioMode(next.clip_audio_mode); setCustomFillMode(normalizeCustomFillMode(undefined, next.footage_fill_mode)); }}>{templates.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select><label className="template-file button button-secondary">Import<input type="file" accept="application/json,.json" onChange={importTemplate} /></label><button type="button" className="button button-quiet" onClick={exportTemplate}>Export</button></div>
@@ -241,6 +255,15 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
                 : "High-detail slide fills the safe detail canvas while the speaking host stays live in a rounded corner PiP bubble."}
           </small>
         </fieldset>
+        <label className="checkbox checkbox-detailed">
+          <input type="checkbox" checked={podcastLipsyncEnabled} onChange={(event) => setPodcastLipsyncEnabled(event.target.checked)} />
+          <span>
+            Lip-Sync (MuseTalk v1.5)
+            <small>
+              ~${podcastLipsyncEst.per_speaking_minute_usd.toFixed(3)}/speaking min on Modal L4 (est. ~${podcastLipsyncEst.estimated_usd.toFixed(3)} for ~{Math.round(podcastSpeakingSeconds / 60 * 10) / 10}m) · Selective active-speaker turns only (skips silence &amp; listener shots; falls back cleanly if cap reached)
+            </small>
+          </span>
+        </label>
       </section>
     )}
     <form onSubmit={submit}>
@@ -299,11 +322,26 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         const durationLabel = podcastMode ? "Source audio" : activeSeconds < 120 ? `${activeSeconds}s` : `${Math.round(activeSeconds / 60)}m`;
         const submitLabel = importing ? "Preparing…" : busy ? (cinemaMode ? "Queueing…" : "Generating…") : mode === "paste" ? "Parse & review" : workflowMode === "podcast" ? "Prepare Podcast" : workflowMode === "custom" ? "Create Custom" : cinemaMode ? "Generate / Queue" : review ? "Generate script" : "Create Auto Video";
         const submitDisabled = disabled || busy || importing || (mode === "generate" ? prompt.trim().length < 3 : !script.trim());
-        const estimate = cinemaMode && mode === "generate" ? estimateModalVideo({ durationMinutes: Math.max(1, Math.ceil(activeSeconds / 60)), quality: aiTier, mode: aiStrategy, format }) : null;
-        const remaining = estimate ? Math.max(0, MODAL_APP_HARD_CAP_USD - estimate.reserved_usd) : 0;
-        const isWarning = !!estimate && estimate.reserved_usd >= MODAL_SOFT_WARNING_USD;
+        const cinemaEstimate = cinemaMode && mode === "generate" ? estimateModalVideo({ durationMinutes: Math.max(1, Math.ceil(activeSeconds / 60)), quality: aiTier, mode: aiStrategy, format }) : null;
+        const cinemaTalkingCount = (prompt.match(/\[\s*TALK\s*\]/gi) || []).length;
+        const cinemaLipsyncAddon = cinemaEstimate && aiLipsyncEnabled
+          ? estimateMuseTalkLipSync({ talkingBeatCount: Math.max(1, cinemaTalkingCount || Math.min(2, cinemaEstimate.ai_beats)), visibleHostRatio: 1, gpuType: "L4" })
+          : null;
+        const podcastEstimate = podcastMode && podcastLipsyncEnabled ? podcastLipsyncEst : null;
+        const totalEstUsd = cinemaEstimate
+          ? cinemaEstimate.estimated_usd + (cinemaLipsyncAddon?.estimated_usd ?? 0)
+          : podcastEstimate
+            ? podcastEstimate.estimated_usd
+            : null;
+        const totalReservedUsd = cinemaEstimate
+          ? cinemaEstimate.reserved_usd + (cinemaLipsyncAddon?.reserved_usd ?? 0)
+          : podcastEstimate
+            ? podcastEstimate.reserved_usd
+            : 0;
+        const remaining = totalEstUsd !== null ? Math.max(0, MODAL_APP_HARD_CAP_USD - totalReservedUsd) : 0;
+        const isWarning = totalEstUsd !== null && totalReservedUsd >= MODAL_SOFT_WARNING_USD;
         return <div className={"sticky-action-bar" + (isWarning ? " is-warning" : "")}>
-          <span>{estimate ? <><strong>Est. ~${estimate.estimated_usd.toFixed(2)}</strong> · ${remaining.toFixed(2)} left{isWarning && <small>Near the safe cap</small>}</> : <><strong>{workflowMode === "podcast" ? "Podcast" : workflowMode === "custom" ? "Custom" : cinemaMode ? "AI Cinema" : "Auto"}</strong> · {workflowMode === "custom" && mode !== "paste" ? template.aspect_ratio : format} · {durationLabel}</>}</span>
+          <span>{totalEstUsd !== null ? <><strong>Est. ~${totalEstUsd.toFixed(totalEstUsd < 0.1 ? 3 : 2)}</strong> · ${remaining.toFixed(2)} left{podcastEstimate ? <small>MuseTalk L4 lip-sync</small> : cinemaLipsyncAddon ? <small>Wan2.2 + MuseTalk</small> : null}{isWarning && <small>Near the safe cap</small>}</> : <><strong>{workflowMode === "podcast" ? "Podcast" : workflowMode === "custom" ? "Custom" : cinemaMode ? "AI Cinema" : "Auto"}</strong> · {workflowMode === "custom" && mode !== "paste" ? template.aspect_ratio : format} · {durationLabel}</>}</span>
           <button className="button button-primary" type="submit" disabled={submitDisabled}>{submitLabel}{(busy || importing) ? <LoaderCircle className="spinner" size={16} /> : <ArrowRight size={16} />}</button>
         </div>;
       })()}

@@ -12,7 +12,7 @@ import math
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
@@ -549,6 +549,71 @@ def _cutout(source: Path) -> Image.Image:
         return image.convert("RGBA")
 
 
+def host_slot_rect(
+    size: tuple[int, int],
+    host_size: tuple[int, int],
+    camera: str,
+    speaker: str,
+) -> dict[str, int] | None:
+    """Return the exact even-aligned pixel rectangle of ``speaker`` on ``camera`` plate.
+
+    Matches `_plate()` placement so MuseTalk receives a single-face crop and composites back
+    onto the studio room with zero seam and zero drift.
+    """
+    width, height = size
+    hw, hh = max(2, int(host_size[0])), max(2, int(host_size[1]))
+    portrait = height > width
+    spk = "host_b" if speaker == "host_b" else "host_a"
+    cam = str(camera or "wide")
+
+    if cam == "cutaway":
+        return None
+    if cam == "wide":
+        cx, cy = (0.30, 0.56) if spk == "host_a" else (0.70, 0.56)
+        max_w_frac, max_h_frac = 0.37, (0.64 if not portrait else 0.48)
+    elif cam == "host_a_ots_left":
+        if spk != "host_a":
+            return None
+        cx, cy, max_w_frac, max_h_frac = 0.26, 0.54, 0.46, 0.66
+    elif cam == "host_b_ots_right":
+        if spk != "host_b":
+            return None
+        cx, cy, max_w_frac, max_h_frac = 0.74, 0.54, 0.46, 0.66
+    elif cam == "host_a_lower":
+        if spk != "host_a":
+            return None
+        cx, cy, max_w_frac, max_h_frac = 0.50, 0.61, 0.74, 0.36
+    elif cam == "host_b_lower":
+        if spk != "host_b":
+            return None
+        cx, cy, max_w_frac, max_h_frac = 0.50, 0.61, 0.74, 0.36
+    elif cam.startswith("host_a"):
+        if spk != "host_a":
+            return None
+        cx, cy, max_w_frac, max_h_frac = 0.50, 0.54, 0.68, (0.64 if not portrait else 0.48)
+    elif cam.startswith("host_b"):
+        if spk != "host_b":
+            return None
+        cx, cy, max_w_frac, max_h_frac = 0.50, 0.54, 0.68, (0.64 if not portrait else 0.48)
+    else:
+        return None
+
+    scale = min(width * max_w_frac / hw, height * max_h_frac / hh)
+    if "tight" in cam:
+        scale *= 1.08
+    fw = max(64, round(hw * scale))
+    fh = max(64, round(hh * scale))
+    x1 = max(0, round(width * cx - fw / 2))
+    y1 = max(0, round(height * cy - fh / 2))
+    x2 = min(width, x1 + fw)
+    y2 = min(height, y1 + fh)
+    w = _even(max(64, x2 - x1), 64)
+    h = _even(max(64, y2 - y1), 64)
+    x = max(0, min(width - w, x1 - (x1 % 2)))
+    y = max(0, min(height - h, y1 - (y1 % 2)))
+    return {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
+
+
 def _plate(
     size: tuple[int, int],
     hosts: tuple[Image.Image, Image.Image],
@@ -745,16 +810,37 @@ def build_podcast_overlay_filtergraph(
     height: int,
     *,
     captions_ass: Path | None = None,
+    lipsync_overlays: Sequence[dict[str, Any]] | None = None,
 ) -> tuple[list[str], str]:
-    """Build deterministic FFmpeg filtergraph compositing broadcast cutaways, PiP, captions, and watermark.
+    """Build deterministic FFmpeg filtergraph compositing lip-synced hosts, broadcast cutaways, PiP, captions, and watermark.
 
-    Every overlay rect is checked via `broadcast_layout_geometry` to guarantee zero overlap
-    with the top-right LenxiQ watermark and bottom captions across both 16:9 and 9:16.
+    Active-speaker lip-sync clips are composited onto ``base_label`` first at exact millisecond
+    PTS timestamps (zero drift) before broadcast cutaway panels, captions, and the top-right
+    LenxiQ watermark are applied.
     """
     from studio_watermark import watermark_overlay_filter
 
     steps: list[str] = []
     current = base_label
+
+    # 1. Lip-sync active-speaker host slots BEFORE broadcast cutaways so panels/watermark stay on top.
+    for lidx, lspec in enumerate(lipsync_overlays or []):
+        in_idx = int(lspec["input_index"])
+        rect = lspec["rect"]
+        start = max(0.0, float(lspec["start"]))
+        end = max(start + 0.1, float(lspec["end"]))
+        w, h = _even(rect["w"], 32), _even(rect["h"], 32)
+        x, y = int(rect["x"]), int(rect["y"])
+        ls_lbl = f"[ls_{lidx}]"
+        ls_out = f"[stage_ls_{lidx}]"
+        steps.append(
+            f"[{in_idx}:v]fps={FPS},scale={w}:{h}:flags=lanczos,setsar=1,"
+            f"setpts=PTS-STARTPTS+({start:.6f}/TB),format=yuv420p{ls_lbl}"
+        )
+        steps.append(
+            f"{current}{ls_lbl}overlay=x={x}:y={y}:enable='between(t,{start:.6f},{end:.6f})':eof_action=pass:shortest=0{ls_out}"
+        )
+        current = ls_out
 
     for idx, spec in enumerate(overlay_specs):
         in_idx = int(spec["input_index"])
@@ -801,7 +887,7 @@ def build_podcast_overlay_filtergraph(
         )
         current = out_lbl
 
-        # Optional live host PiP bubble for detail_pip mode
+        # Optional live host PiP bubble for detail_pip mode (supports lip-synced video or static PNG)
         if spec.get("pip_input_index") is not None and spec.get("pip_rect"):
             pip_idx = int(spec["pip_input_index"])
             pr = spec["pip_rect"]
@@ -809,11 +895,20 @@ def build_podcast_overlay_filtergraph(
             px, py = int(pr["x"]), int(pr["y"])
             pip_lbl = f"[pip_{idx}]"
             pip_out = f"[stage_pip_{idx}]"
-            steps.append(
-                f"[{pip_idx}:v]format=rgba,scale={pw}:{ph}:flags=lanczos,"
-                f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
-                f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{pip_lbl}"
-            )
+            if spec.get("pip_is_video"):
+                pip_start = max(0.0, float(spec.get("pip_start", start)))
+                steps.append(
+                    f"[{pip_idx}:v]fps={FPS},scale={pw}:{ph}:flags=lanczos,setsar=1,format=rgba,"
+                    f"setpts=PTS-STARTPTS+({pip_start:.6f}/TB),"
+                    f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
+                    f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{pip_lbl}"
+                )
+            else:
+                steps.append(
+                    f"[{pip_idx}:v]format=rgba,scale={pw}:{ph}:flags=lanczos,"
+                    f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
+                    f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{pip_lbl}"
+                )
             steps.append(
                 f"{current}{pip_lbl}overlay=x={px}:y={py}:enable='between(t,{start:.3f},{end:.3f})':eof_action=pass:format=auto{pip_out}"
             )
@@ -849,6 +944,8 @@ def _write_concat_video(
     host_b_name: str = "Host B",
     studio_theme: str = "warm_studio",
     captions_ass: Path | None = None,
+    lipsync_plate_clips: Sequence[dict[str, Any]] | None = None,
+    lipsync_pip_clips: dict[int, dict[str, Any]] | None = None,
 ) -> None:
     from studio_watermark import resolve_watermark_asset
 
@@ -870,10 +967,31 @@ def _write_concat_video(
 
         ffmpeg_inputs: list[str] = ["-f", "concat", "-safe", "0", "-i", str(concat)]
         next_input = 1
+        lipsync_overlays: list[dict[str, Any]] = []
         overlay_specs: list[dict[str, Any]] = []
+
+        # Register selective lip-synced active-speaker host clips on base plate.
+        for item in lipsync_plate_clips or []:
+            clip_path = Path(str(item.get("clip_path") or ""))
+            rect = item.get("rect")
+            if not clip_path.is_file() or not isinstance(rect, dict):
+                continue
+            start = max(0.0, float(item.get("start", 0.0)))
+            end = min(duration, float(item.get("end", start)))
+            if end - start < 0.15:
+                continue
+            ffmpeg_inputs += ["-i", str(clip_path)]
+            lipsync_overlays.append({
+                "input_index": next_input,
+                "rect": rect,
+                "start": start,
+                "end": end,
+            })
+            next_input += 1
 
         # Pre-render PiP host bubbles once if any detail_pip cutaway exists
         pip_paths: dict[str, Path] = {}
+        pip_videos = lipsync_pip_clips or {}
         for idx, cut in enumerate(cutaways or []):
             local_raw = cut.get("local_path")
             if not local_raw:
@@ -920,20 +1038,29 @@ def _write_concat_video(
 
             if geom.get("pip") and hosts is not None:
                 pip_rect = geom["pip"]
-                if speaker not in pip_paths:
-                    pip_file = tmp_dir / f"pip_{speaker}.png"
-                    _render_host_pip_png(
-                        hosts[0] if speaker == "host_a" else hosts[1],
-                        (pip_rect["w"], pip_rect["h"]),
-                        pip_file,
-                        speaker_name=host_a_name if speaker == "host_a" else host_b_name,
-                        theme=studio_theme,
-                    )
-                    pip_paths[speaker] = pip_file
-                ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(pip_paths[speaker])]
-                spec["pip_input_index"] = next_input
-                spec["pip_rect"] = pip_rect
-                next_input += 1
+                pip_ls = pip_videos.get(idx)
+                if pip_ls and Path(str(pip_ls.get("clip_path") or "")).is_file():
+                    ffmpeg_inputs += ["-i", str(pip_ls["clip_path"])]
+                    spec["pip_input_index"] = next_input
+                    spec["pip_rect"] = pip_rect
+                    spec["pip_is_video"] = True
+                    spec["pip_start"] = float(pip_ls.get("start", start))
+                    next_input += 1
+                else:
+                    if speaker not in pip_paths:
+                        pip_file = tmp_dir / f"pip_{speaker}.png"
+                        _render_host_pip_png(
+                            hosts[0] if speaker == "host_a" else hosts[1],
+                            (pip_rect["w"], pip_rect["h"]),
+                            pip_file,
+                            speaker_name=host_a_name if speaker == "host_a" else host_b_name,
+                            theme=studio_theme,
+                        )
+                        pip_paths[speaker] = pip_file
+                    ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(pip_paths[speaker])]
+                    spec["pip_input_index"] = next_input
+                    spec["pip_rect"] = pip_rect
+                    next_input += 1
 
             overlay_specs.append(spec)
 
@@ -948,6 +1075,7 @@ def _write_concat_video(
             width,
             height,
             captions_ass=captions_ass,
+            lipsync_overlays=lipsync_overlays,
         )
         filter_complex = ";".join([
             f"[0:v]fps={FPS},{fade_chain},format=yuv420p[base]",
@@ -968,6 +1096,164 @@ def _write_concat_video(
             check=True,
             timeout=max(180, round(duration * 10)),
         )
+
+
+def _prepare_podcast_lipsync_clips(
+    *,
+    video_id: str,
+    turns_timeline: dict[str, Any],
+    director: list[dict[str, Any]],
+    cutaways: Sequence[dict[str, Any]] | None,
+    plates: dict[str, Path],
+    hosts: tuple[Image.Image, Image.Image],
+    size: tuple[int, int],
+    work_dir: Path,
+    host_a_name: str,
+    host_b_name: str,
+    studio_theme: str,
+    db: Any = None,
+    cache_dir: Path | None = None,
+    lipsync_runner: Callable[..., dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], dict[str, Any]]:
+    """Select active on-camera speaking windows, crop single-host regions, run MuseTalk, and map back."""
+    from studio_lipsync import (
+        DEFAULT_LIPSYNC_FPS,
+        lipsync_turn_windows,
+        select_podcast_lipsync_windows,
+        slice_audio_window,
+    )
+
+    selected, skipped = select_podcast_lipsync_windows(turns_timeline, director, cutaways)
+    meta: dict[str, Any] = {
+        "selected_windows": len(selected),
+        "skipped_windows": len(skipped),
+        "rendered": 0,
+        "cache_hits": 0,
+        "fallback_count": 0,
+        "total_gpu_seconds": 0.0,
+        "total_cost_usd": 0.0,
+        "warnings": [],
+    }
+    if not selected:
+        return [], {}, meta
+
+    width, height = size
+    ls_dir = work_dir / "lipsync"
+    ls_dir.mkdir(parents=True, exist_ok=True)
+    crop_cache: dict[tuple[str, str], tuple[Path, dict[str, int]]] = {}
+    pip_crop_cache: dict[str, Path] = {}
+    runner_windows: list[dict[str, Any]] = []
+    window_lookup: dict[str, dict[str, Any]] = {}
+
+    for win in selected:
+        wid = str(win["window_id"])
+        speaker = "host_b" if win["speaker"] == "host_b" else "host_a"
+        host_img = hosts[0] if speaker == "host_a" else hosts[1]
+        audio_slice = ls_dir / f"{wid}.wav"
+        try:
+            slice_audio_window(
+                Path(str(win["audio_file"])),
+                audio_slice,
+                offset_sec=float(win.get("audio_offset_sec", 0.0)),
+                duration_sec=float(win["duration_sec"]),
+            )
+        except Exception as err:
+            meta["warnings"].append(f"Audio slice failed for {wid}: {err}")
+            continue
+
+        if win.get("placement") == "detail_pip":
+            geom = broadcast_layout_geometry(width, height, "detail_pip", speaker)
+            pip_rect = geom.get("pip")
+            if not pip_rect:
+                continue
+            if speaker not in pip_crop_cache:
+                pip_png = ls_dir / f"pip_src_{speaker}.png"
+                _render_host_pip_png(
+                    host_img,
+                    (pip_rect["w"], pip_rect["h"]),
+                    pip_png,
+                    speaker_name=host_a_name if speaker == "host_a" else host_b_name,
+                    theme=studio_theme,
+                )
+                pip_crop_cache[speaker] = pip_png
+            runner_windows.append({
+                "window_id": wid,
+                "source_path": pip_crop_cache[speaker],
+                "source_kind": "image",
+                "audio_path": audio_slice,
+                "duration_sec": float(win["duration_sec"]),
+            })
+            window_lookup[wid] = {**win, "rect": pip_rect}
+        else:
+            camera = str(win.get("camera") or f"{speaker}_med")
+            plate_path = plates.get(camera) or plates.get("wide")
+            if not plate_path or not plate_path.is_file():
+                continue
+            rect = host_slot_rect(size, host_img.size, camera, speaker)
+            if not rect:
+                continue
+            cache_pair = (camera, speaker)
+            if cache_pair not in crop_cache:
+                crop_png = ls_dir / f"crop_{camera}_{speaker}.png"
+                with Image.open(plate_path) as plate_im:
+                    cropped = plate_im.crop((rect["x"], rect["y"], rect["x"] + rect["w"], rect["y"] + rect["h"]))
+                    cropped.save(crop_png, format="PNG")
+                crop_cache[cache_pair] = (crop_png, rect)
+            crop_png, rect = crop_cache[cache_pair]
+            runner_windows.append({
+                "window_id": wid,
+                "source_path": crop_png,
+                "source_kind": "image",
+                "audio_path": audio_slice,
+                "duration_sec": float(win["duration_sec"]),
+            })
+            window_lookup[wid] = {**win, "rect": rect}
+
+    if not runner_windows:
+        return [], {}, meta
+
+    runner = lipsync_runner or lipsync_turn_windows
+    report = runner(
+        video_id,
+        runner_windows,
+        work_dir=ls_dir,
+        cache_dir=cache_dir,
+        fps=DEFAULT_LIPSYNC_FPS,
+        db=db,
+    )
+    meta.update({
+        "rendered": int(report.get("rendered", 0)),
+        "cache_hits": int(report.get("cache_hits", 0)),
+        "fallback_count": int(report.get("fallback_count", 0)),
+        "budget_cap_reached": bool(report.get("budget_cap_reached", False)),
+        "total_gpu_seconds": float(report.get("total_gpu_seconds", 0.0)),
+        "total_cost_usd": float(report.get("total_cost_usd", 0.0)),
+        "warnings": [*meta["warnings"], *(report.get("warnings") or [])],
+    })
+    for warn in meta["warnings"]:
+        print(f"[podcast:lipsync] {warn}", flush=True)
+
+    plate_clips: list[dict[str, Any]] = []
+    pip_clips: dict[int, dict[str, Any]] = {}
+    returned_clips = report.get("clips") or {}
+    for wid, clip_path in returned_clips.items():
+        info = window_lookup.get(wid)
+        if not info or not Path(str(clip_path)).is_file():
+            continue
+        if info.get("placement") == "detail_pip" and info.get("cutaway_index") is not None:
+            pip_clips[int(info["cutaway_index"])] = {
+                "clip_path": Path(str(clip_path)),
+                "start": float(info["start"]),
+                "end": float(info["end"]),
+            }
+        else:
+            plate_clips.append({
+                "clip_path": Path(str(clip_path)),
+                "rect": info["rect"],
+                "start": float(info["start"]),
+                "end": float(info["end"]),
+            })
+    return plate_clips, pip_clips, meta
 
 
 def render_podcast_studio(
@@ -993,6 +1279,11 @@ def render_podcast_studio(
     show_waveform: bool = True,
     audio_mastering: bool = True,
     studio_grade: bool = True,
+    lipsync_enabled: bool = False,
+    lipsync_video_id: str | None = None,
+    lipsync_db: Any = None,
+    lipsync_cache_dir: Path | None = None,
+    lipsync_runner: Callable[..., dict[str, Any]] | None = None,
     **_: Any,
 ) -> Path:
     portrait = ratio == "9:16"
@@ -1065,6 +1356,35 @@ def render_podcast_studio(
             ).save(path, quality=93)
             plates[camera] = path
 
+        lipsync_plate_clips: list[dict[str, Any]] = []
+        lipsync_pip_clips: dict[int, dict[str, Any]] = {}
+        if lipsync_enabled and turns_timeline and turns_timeline.get("turns"):
+            try:
+                lipsync_plate_clips, lipsync_pip_clips, ls_meta = _prepare_podcast_lipsync_clips(
+                    video_id=str(lipsync_video_id or output.stem or "podcast"),
+                    turns_timeline=turns_timeline,
+                    director=director,
+                    cutaways=cutaways,
+                    plates=plates,
+                    hosts=hosts,
+                    size=size,
+                    work_dir=root,
+                    host_a_name=host_a_name,
+                    host_b_name=host_b_name,
+                    studio_theme=studio_theme,
+                    db=lipsync_db,
+                    cache_dir=lipsync_cache_dir,
+                    lipsync_runner=lipsync_runner,
+                )
+                print(
+                    f"[podcast:lipsync] selected={ls_meta['selected_windows']} skipped={ls_meta['skipped_windows']} "
+                    f"rendered={ls_meta['rendered']} cached={ls_meta['cache_hits']} fallback={ls_meta['fallback_count']} "
+                    f"gpu_s={ls_meta['total_gpu_seconds']:.2f} cost=${ls_meta['total_cost_usd']:.4f}",
+                    flush=True,
+                )
+            except Exception as ls_err:
+                print(f"[podcast:lipsync] non-fatal lip-sync error ({ls_err}); falling back to Phase 2 studio visuals.", flush=True)
+
         picture = root / "picture.mp4"
         _write_concat_video(
             plates,
@@ -1078,6 +1398,8 @@ def render_podcast_studio(
             host_b_name=host_b_name,
             studio_theme=studio_theme,
             captions_ass=captions_ass,
+            lipsync_plate_clips=lipsync_plate_clips,
+            lipsync_pip_clips=lipsync_pip_clips,
         )
 
         # Dual-Host Kokoro master is already mastered; uploaded audio still gets full mastering.

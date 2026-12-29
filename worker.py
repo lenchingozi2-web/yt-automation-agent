@@ -2231,7 +2231,16 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
                 if item.get("local_path") and Path(str(item["local_path"])).is_file():
                     resolved_cutaways.append(item)
 
-    save_fields(supabase, video, progress_note="Rendering Podcast Studio hosts & broadcast cutaways")
+    lipsync_enabled = details.get("lipsync_enabled") is not False and turns_timeline is not None
+    save_fields(
+        supabase,
+        video,
+        progress_note=(
+            "Rendering Podcast Studio hosts, MuseTalk lip-sync & broadcast cutaways"
+            if lipsync_enabled
+            else "Rendering Podcast Studio hosts & broadcast cutaways"
+        ),
+    )
     final = directory / "final_video.mp4"
     render_podcast_studio(
         audio,
@@ -2254,6 +2263,10 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
         audio_mastering=details.get("audio_mastering") is not False,
         studio_grade=details.get("studio_grade") is not False,
         listener_reactions=details.get("listener_reactions") is not False,
+        lipsync_enabled=lipsync_enabled,
+        lipsync_video_id=str(video.get("id") or "podcast"),
+        lipsync_db=supabase,
+        lipsync_cache_dir=directory / "lipsync_cache",
     )
     actual_ratio, seconds = verify_render_geometry(final, video_size({"format": ratio}))
     if used_asset_ids:
@@ -2493,9 +2506,10 @@ def process(video: dict[str, Any], supabase) -> None:
                                         build_cinema_beat_prompt, download_staged, filter_ai_beats, render_ai_beats)
         style_bible = str(details.get("ai_style_bible") or "")
         include_presenter = details.get("ai_include_presenter") is True
+        ai_lipsync_enabled = details.get("ai_lipsync_enabled") is True
         video_title = str(details.get("title") or "")
         logical_order: list[int] = []
-        logical_windows: dict[int, list[tuple[dict[str, Any], str]]] = {}
+        logical_windows: dict[int, list[dict[str, Any]]] = {}
         logical_existing: dict[int, list[dict[str, Any]]] = {}
         for index, scene in enumerate(selected):
             logical_scene = int(scene["logical_scene"])
@@ -2503,9 +2517,32 @@ def process(video: dict[str, Any], supabase) -> None:
                 logical_order.append(logical_scene)
                 logical_windows[logical_scene] = []
                 logical_existing[logical_scene] = list(scene.get("ai_beats") or [])
-            _, _, _, _, win_list = preplanned[index]
-            for _, spoken_text, _ in win_list:
-                logical_windows[logical_scene].append((scene, spoken_text))
+            scene_audio, _, _, scene_tempo, win_list = preplanned[index]
+            cursor_sec = 0.0
+            for win_frames, spoken_text, _ in win_list:
+                win_dur = max(0.25, float(win_frames) / 30.0)
+                logical_windows[logical_scene].append({
+                    "scene": scene,
+                    "spoken": spoken_text,
+                    "audio": scene_audio,
+                    "audio_offset": cursor_sec * max(0.25, float(scene_tempo or 1.0)),
+                    "audio_duration": win_dur * max(0.25, float(scene_tempo or 1.0)),
+                    "duration_sec": win_dur,
+                })
+                cursor_sec += win_dur
+
+        def _beat_is_talking_closeup(beat_dict: dict[str, Any] | None, scene_ref: dict[str, Any] | None, spoken_text: str = "") -> bool:
+            if not ai_lipsync_enabled:
+                return False
+            if isinstance(beat_dict, dict) and beat_dict.get("talking_closeup") is True:
+                return True
+            hay = " ".join([
+                str(spoken_text or ""),
+                str((scene_ref or {}).get("narration") or ""),
+                str((scene_ref or {}).get("visual_notes") or ""),
+                str((beat_dict or {}).get("prompt") or ""),
+            ])
+            return bool(re.search(r"\[\s*TALK\s*\]", hay, re.IGNORECASE))
 
         for logical_scene in logical_order:
             existing_beats = logical_existing[logical_scene]
@@ -2513,9 +2550,12 @@ def process(video: dict[str, Any], supabase) -> None:
                 # Guarantee 100% AI beat coverage across every actual shot window (including CTA).
                 requested: list[tuple[int, dict[str, Any]]] = []
                 ai_existing = [b for b in existing_beats if isinstance(b, dict)]
-                for slot, (scene_ref, spoken_text) in enumerate(logical_windows[logical_scene]):
+                for slot, win_info in enumerate(logical_windows[logical_scene]):
+                    scene_ref = win_info["scene"]
+                    spoken_text = win_info["spoken"]
                     is_cta_shot = is_subscription_prompt(spoken_text) or is_subscription_prompt(str(scene_ref.get("narration") or ""))
                     prior = ai_existing[slot] if slot < len(ai_existing) else None
+                    is_talking = (not is_cta_shot) and _beat_is_talking_closeup(prior, scene_ref, spoken_text)
                     prior_prompt = str(prior.get("prompt") or "").strip() if isinstance(prior, dict) else ""
                     prior_source = str(prior.get("source") or "") if isinstance(prior, dict) else ""
                     use_prior = bool(prior_prompt) and prior_source in AI_BEAT_SOURCES and not (is_cta_shot and "subscribe" in prior_prompt.lower())
@@ -2523,6 +2563,7 @@ def process(video: dict[str, Any], supabase) -> None:
                     prompt_text = prior_prompt if use_prior else build_cinema_beat_prompt(
                         spoken_text, style_bible, title=video_title,
                         include_presenter=include_presenter, is_cta=is_cta_shot, beat_offset=slot,
+                        talking_closeup=is_talking,
                     )
                     beat_idx = int(prior["beat_index"]) if (isinstance(prior, dict) and isinstance(prior.get("beat_index"), int)) else (slot + 1)
                     requested.append((slot, {
@@ -2530,6 +2571,7 @@ def process(video: dict[str, Any], supabase) -> None:
                         "source": source_kind,
                         "prompt": prompt_text,
                         "duration_sec": 5.0,
+                        **({"talking_closeup": True} if is_talking else {}),
                     }))
                 # Ensure beat_index values are unique within the logical scene.
                 seen_idx: set[int] = set()
@@ -2555,7 +2597,49 @@ def process(video: dict[str, Any], supabase) -> None:
                     key = keys.get(beat_index)
                     if not key:
                         raise ModalVideoError(f"AI Cinema beat {beat_index} for scene {logical_scene} did not return a staged clip.")
-                    slot_paths[slot] = download_staged(key, directory / f"ai_{logical_scene:03d}_{beat_index:02d}.mp4")
+                    clip_file = download_staged(key, directory / f"ai_{logical_scene:03d}_{beat_index:02d}.mp4")
+                    win_info = logical_windows[logical_scene][slot] if slot < len(logical_windows[logical_scene]) else None
+                    if ai_lipsync_enabled and win_info is not None and _beat_is_talking_closeup(beat, win_info["scene"], win_info["spoken"]):
+                        try:
+                            from studio_lipsync import lipsync_ai_cinema_beat, slice_audio_window
+                            beat_wav = directory / "ai_lipsync" / f"s{logical_scene:03d}_b{beat_index:02d}.wav"
+                            slice_audio_window(
+                                Path(win_info["audio"]),
+                                beat_wav,
+                                offset_sec=float(win_info["audio_offset"]),
+                                duration_sec=float(win_info["audio_duration"]),
+                            )
+                            ls_res = lipsync_ai_cinema_beat(
+                                video_id,
+                                logical_scene,
+                                beat_index,
+                                clip_file,
+                                beat_wav,
+                                duration_sec=float(win_info["duration_sec"]),
+                                work_dir=directory / "ai_lipsync",
+                                cache_dir=directory / "lipsync_cache",
+                                fps=24,
+                                db=supabase,
+                            )
+                            if ls_res.get("applied") and Path(ls_res["output_path"]).is_file():
+                                clip_file = Path(ls_res["output_path"])
+                                print(
+                                    f"[cinema:lipsync] scene={logical_scene} beat={beat_index} applied "
+                                    f"({ls_res.get('reason')}, gpu_s={ls_res.get('gpu_seconds', 0):.2f})",
+                                    flush=True,
+                                )
+                            else:
+                                print(
+                                    f"[cinema:lipsync] scene={logical_scene} beat={beat_index} skipped "
+                                    f"({ls_res.get('reason')}); kept original Wan2.2 clip.",
+                                    flush=True,
+                                )
+                        except Exception as ls_err:
+                            print(
+                                f"[cinema:lipsync] scene={logical_scene} beat={beat_index} non-fatal error ({ls_err}); kept original Wan2.2 clip.",
+                                flush=True,
+                            )
+                    slot_paths[slot] = clip_file
                 ai_sources[logical_scene] = slot_paths
             except ModalBudgetCapReached:
                 if details.get("ai_fallback_on_cap") is False:

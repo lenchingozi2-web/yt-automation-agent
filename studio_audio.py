@@ -258,7 +258,8 @@ class NarrationUnavailable(TemporaryRenderError):
 def make_audio(scene: dict, directory: Path, voice: str = VOICE, *, rate: str = RATE, pitch: str = PITCH,
                engine: str = "edge") -> tuple[Path, Path]:
     number = int(scene["scene_number"])
-    text = re.sub(r"\s+", " ", str(scene["narration"])).strip()
+    text = re.sub(r"\[\s*TALK\s*\]", " ", str(scene["narration"]), flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip()
     if not text:
         raise ValueError(f"Scene {number} has no narration")
     if engine not in {"kokoro", "edge", "gemini"}:
