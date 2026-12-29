@@ -9,7 +9,7 @@ import { normalizeCustomFillMode, toLegacyFootageFillMode } from "@/src/lib/stud
 
 const DURATIONS = [[60, "1m"], [90, "90s"], [180, "3m"], [300, "5m"], [480, "8m"], [600, "10m"], [720, "12m"], [900, "15m"], [1200, "20m"], [1500, "25m"], [1800, "30m"], [0, "Custom"]] as const;
 
-export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflowModeChange }: {
+export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflowModeChange, onOpenPodcastVault }: {
   id: string;
   busy: boolean;
   disabled: boolean;
@@ -17,6 +17,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   edit: (draft: Draft, notes?: string[]) => void;
   enrich: (draft: Draft, notes: string[]) => Promise<{draft: Draft; notes: string[]}>;
   onWorkflowModeChange?: (mode: "auto" | "cinema" | "custom" | "podcast") => void;
+  onOpenPodcastVault?: () => void;
 }) {
   const [mode, setMode] = useState<"generate" | "paste">("generate");
   const [format, setFormat] = useState<Draft["format"]>("16:9");
@@ -133,6 +134,17 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       <fieldset className="audio-mode-picker"><legend>Clip audio mode</legend><div className="duration-chips" role="group" aria-label="Clip audio mode">{([["keep_native", "Keep Native"], ["replace_tts", "Replace with AI Voice"], ["hybrid", "Hybrid"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={clipAudioMode === value} onClick={() => setClipAudioMode(value)}>{label}</button>)}</div><small>{clipAudioMode === "keep_native" ? "Use native clip audio when it exists." : clipAudioMode === "replace_tts" ? "Strip clip audio and use AI voice." : "Blend native audio with AI voice using short crossfades."}</small></fieldset>
       <fieldset className="audio-mode-picker"><legend>Unmatched scene fallback</legend><div className="duration-chips" role="group" aria-label="Unmatched scene fallback mode">{([["smart_pixabay", "Smart + Pixabay"], ["custom_only_cycle", "Custom only (Cycle)"], ["strict_manual", "Strict manual"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={customFillMode === value} onClick={() => setCustomFillMode(value)}>{label}</button>)}</div><small>{customFillMode === "smart_pixabay" ? "Semantically matches your R2 clips by label, tags & notes; fills unmatched scenes with topic-matched Pixabay stock." : customFillMode === "custom_only_cycle" ? "Uses only your R2 assets, intelligently cycling highest-scoring clips with varied framing when clips are fewer than scenes." : "Honors explicit assignments only and warns before rendering if any scene has no assigned asset."}</small></fieldset>
     </>}
+    {workflowMode === "podcast" && onOpenPodcastVault && (
+      <div className="podcast-vault-shortcut">
+        <div>
+          <strong>Semantic Podcast Asset Vault</strong>
+          <small>Upload &amp; verify histology slides, anatomy models, and diagrams with strict negative tags for cutaways.</small>
+        </div>
+        <button type="button" className="button button-secondary" onClick={onOpenPodcastVault}>
+          <Sparkles size={15} aria-hidden="true" /> Open Podcast Assets
+        </button>
+      </div>
+    )}
     <form onSubmit={submit}>
       <label>{mode === "generate" ? (podcastMode ? "Podcast title or topic" : "Video brief") : "Your full video content — paste everything once"}
         {mode === "generate"

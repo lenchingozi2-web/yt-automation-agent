@@ -5,7 +5,7 @@ import { StudioRequestError } from "./studio-server.ts";
 export const R2_CAP = 9_663_676_416;
 export const R2_SOFT = 8_053_063_680;
 export const R2_TARGET = 8_589_934_592;
-const PROTECTED = new Set(["avatars", "audio-library"]);
+const PROTECTED = new Set(["avatars", "audio-library", "podcast-assets"]);
 const NOTE_TAG_PREFIX = "__note:";
 const UUID_PREFIX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i;
 const IMAGE_EXT = /\.(?:png|jpe?g|webp|gif)$/i;

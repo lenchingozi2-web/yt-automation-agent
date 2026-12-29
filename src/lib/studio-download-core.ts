@@ -110,3 +110,52 @@ export async function presignR2AttachmentUrl(params: {
 
   return `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
 }
+
+/**
+ * Generate a standard AWS SigV4 presigned GET URL for inline image/thumbnail previews
+ * stored in Cloudflare R2 (e.g., podcast-assets/ thumbnails).
+ */
+export async function presignR2GetUrl(params: {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucket: string;
+  key: string;
+  contentType?: string;
+  expiresSeconds?: number;
+  now?: Date;
+}): Promise<string> {
+  const expires = Math.max(60, Math.min(3600, Math.round(params.expiresSeconds ?? 1800)));
+  const now = params.now ?? new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const region = "auto";
+  const service = "s3";
+  const host = `${params.accountId}.r2.cloudflarestorage.com`;
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const canonicalUri = "/" + [params.bucket, ...params.key.split("/")].map(rfc3986Encode).join("/");
+
+  const queryEntries: [string, string][] = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", `${params.accessKeyId}/${credentialScope}`],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", String(expires)],
+    ["X-Amz-SignedHeaders", "host"],
+    ["response-content-disposition", "inline"],
+    ...(params.contentType ? [["response-content-type", params.contentType] as [string, string]] : []),
+  ];
+  queryEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const canonicalQuery = queryEntries.map(([k, v]) => `${rfc3986Encode(k)}=${rfc3986Encode(v)}`).join("&");
+  const canonicalHeaders = `host:${host}\n`;
+  const canonicalRequest = ["GET", canonicalUri, canonicalQuery, canonicalHeaders, "host", "UNSIGNED-PAYLOAD"].join("\n");
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, await sha256Hex(canonicalRequest)].join("\n");
+
+  const kDate = await hmacSha256("AWS4" + params.secretAccessKey, dateStamp);
+  const kRegion = await hmacSha256(kDate, region);
+  const kService = await hmacSha256(kRegion, service);
+  const kSigning = await hmacSha256(kService, "aws4_request");
+  const signature = toHex(await hmacSha256(kSigning, stringToSign));
+
+  return `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+
