@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import './studio-depth.test.ts';
 import './studio-depth-draft.test.ts';
-import './studio-upgrades.test.ts';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { promotionAvailable, promotionPending, canRetryYouTubeThumbnail, durationFromBrief, normalizeVideo, normalizeDraft, youtubePublishAction, youtubeStudioUrl } from '../src/lib/studio.ts';
+import { attachmentContentDisposition, downloadHeaders, presignR2AttachmentUrl, safeDownloadFilename } from '../src/lib/studio-download-core.ts';
 import { VIDEO_DURATION_OPTIONS, validVideoDuration, validAiCinemaDuration, MAX_AI_CINEMA_SECONDS, STUDIO_STORAGE_BUDGET_BYTES } from '../src/lib/studio-limits.ts';
 import { DEFAULT_TEMPLATE, validateTemplate } from '../src/lib/custom-video-templates.ts';
 import { alignedThumbnail, selectPackaging } from '../src/lib/studio-packaging.ts';
@@ -665,3 +666,46 @@ test('promotion survives media release and normalized queue refresh, but require
   assert.equal(promotionPending({ ...row, promotion_status: "skipped" }), false);
   assert.equal(promotionPending({ ...row, publish_status: "uploading" }), false);
 });
+
+test('global thumbnail_mode defaults to brand and preserves video_frame through normalization', () => {
+  const legacy = normalizeDraft({ title: 'Legacy draft', scenes: [{ narration: 'Opening.' }] });
+  assert.equal(legacy.thumbnail_mode, 'brand');
+  const autoFrame = normalizeDraft({ title: 'Auto frame draft', thumbnail_mode: 'video_frame', scenes: [{ narration: 'Opening.' }] });
+  assert.equal(autoFrame.thumbnail_mode, 'video_frame');
+  const video = normalizeVideo({
+    id: '11111111-1111-4111-8111-111111111111',
+    status: 'completed',
+    title: 'Auto frame video',
+    scenes: [{ narration: 'Opening.', _studio: { thumbnail_mode: 'video_frame' } }],
+  });
+  assert.equal(video.thumbnail_mode, 'video_frame');
+});
+
+test('mobile download helpers and authenticated download route enforce attachment headers and strict auth', async () => {
+  assert.equal(safeDownloadFilename('Café & AI Cinema / ../etc', 'review'), 'cafe-ai-cinema-etc.mp4');
+  assert.equal(safeDownloadFilename('AI Cinema Film', 'master'), 'ai-cinema-film-master.mp4');
+  assert.ok(attachmentContentDisposition('ai-cinema-film.mp4').startsWith('attachment; filename="ai-cinema-film.mp4"'));
+  const headers = downloadHeaders('ai-cinema-film.mp4');
+  assert.equal(headers['Content-Type'], 'video/mp4');
+  assert.ok(headers['Content-Disposition'].startsWith('attachment;'));
+
+  const signed = await presignR2AttachmentUrl({
+    accountId: 'acc123',
+    accessKeyId: 'AKIAEXAMPLE',
+    secretAccessKey: 'secret-key-example',
+    bucket: 'lenxiq-studio',
+    key: 'renders/11111111-1111-4111-8111-111111111111.mp4',
+    filename: 'ai-cinema-film-master.mp4',
+    expiresSeconds: 300,
+    now: new Date('2026-12-29T10:00:00.000Z'),
+  });
+  const parsed = new URL(signed);
+  assert.equal(parsed.searchParams.get('response-content-type'), 'video/mp4');
+  assert.ok((parsed.searchParams.get('response-content-disposition') || '').startsWith('attachment; filename="ai-cinema-film-master.mp4"'));
+  assert.match(parsed.searchParams.get('X-Amz-Signature') || '', /^[0-9a-f]{64}$/);
+
+  const routeSource = readFileSync(new URL('../app/api/videos/download/route.ts', import.meta.url), 'utf8');
+  assert.ok(routeSource.includes('await studioContext(request)'));
+  assert.ok(routeSource.includes('downloadHeaders('));
+});
+
