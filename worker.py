@@ -49,6 +49,11 @@ from studio_watermark import resolve_watermark_asset, watermark_overlay_filter
 
 load_dotenv()
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+YOUTUBE_OAUTH_CONSENT_SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube",
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
+]
 ROOT = Path(os.getenv("WORKER_OUTPUT_DIR", "output_run"))
 POLL_SECONDS = int(os.getenv("WORKER_POLL_SECONDS", "20"))
 SHOT_SECONDS = max(3, min(8, float(os.getenv("STUDIO_SHOT_SECONDS", "5"))))

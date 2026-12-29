@@ -72,12 +72,18 @@ This document records the agreed 4-phase production architecture for **LenxiQ St
 
 ---
 
-## Phase 4 — Remote LenxiQ MCP Server & Autonomous Production Loop
+## Phase 4 — Remote LenxiQ MCP Server & Autonomous Production Loop (Complete)
 
-**Goal:** Expose LenxiQ Studio safely to external AI assistants (**Antigravity**, **AntiGem**, **Jarvis**) via a remote MCP endpoint.
+**Goal:** Expose LenxiQ Studio safely to external AI assistants (**Antigravity**, **AntiGem**, **Jarvis**) via a remote MCP endpoint hosted on the existing Cloudflare Worker at $0 extra hosting cost.
 
-- **Endpoint & Security:** `/api/mcp` hosted on the Cloudflare Worker, authenticated with a scoped `LENXIQ_MCP_TOKEN`, strict per-day spend/rate caps, and read/stage/render guardrails (preserving review-before-publish unless explicitly authorized).
-- **Core MCP Capabilities:**
-  - Browse and search verified `podcast_visual_assets` (including `exam_notes`, `primary_concepts`, and `negative_tags`) so script writers align explanations with available verified visuals.
-  - Drive-to-script workflow: ingest lecture PDFs/slides/notes from Google Drive -> draft grounded scripts/podcast dialogues -> stage renders in Studio Queue.
-  - YouTube staging & analytics feedback loop: inspect performance metrics and feed high-retention topic insights back into Daily Briefing and future scripts.
+- **Remote MCP Server (`app/api/mcp/route.ts` + `src/lib/studio-mcp.ts`) & Local `stdio` Bridge (`scripts/lenxiq-mcp-stdio.mjs`):**
+  - Implements MCP JSON-RPC 2.0 over Streamable HTTP / Raw JSON-RPC (`POST /api/mcp`), SSE handshake (`GET /api/mcp`), and a zero-dependency Node 22+ `stdio` bridge (`scripts/lenxiq-mcp-stdio.mjs`).
+  - Constant-time `Authorization: Bearer <LENXIQ_MCP_TOKEN>` authentication (`401` invalid, `503` unconfigured), pinned single-owner scoping (`LENXIQ_MCP_OWNER_EMAIL` -> `STUDIO_ALLOWED_EMAILS`), rolling 24h job cap (`LENXIQ_MCP_MAX_DAILY_JOBS`, default `5`), `$26.50` Modal budget gate, and full audit logging in `public.mcp_audit_logs`.
+- **12 Scoped MCP Tools:**
+  - Vault: `search_podcast_assets`, `get_podcast_asset`, `update_podcast_asset_notes` (strictly blocks `verified=true`).
+  - Production: `estimate_podcast_cost`, `create_podcast_job`, `list_queue`, `get_job_status`.
+  - Channel & Approve-First Loop: `list_channel_videos`, `get_video_performance` (YouTube Data API + YouTube Analytics API watch time & first-30s hook retention with graceful `scope_missing` / 48h `processing_lag` diagnostics), `stage_youtube_upload` (hard-enforced `privacyStatus="private"` + `publishAt >= +60m`), `propose_channel_optimization`, `list_optimization_proposals`.
+- **Mobile Jarvis / MCP Approvals UI (`app/components/jarvis-panel.tsx` + `/api/jarvis/proposals/*`):**
+  - Surfaced in **Studio Overview** with live MCP status badge, daily MCP job counter, copyable `/api/mcp` endpoint, YouTube Analytics scope badge, and 1-tap **Approve & Apply** / **Dismiss** actions backed by `public.channel_optimization_proposals` and `src/lib/studio-youtube.ts`.
+- **Setup Guide & System Prompt:** Documented in `docs/JARVIS_ANTIGEM_SETUP.md`.
+

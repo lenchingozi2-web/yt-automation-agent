@@ -1096,5 +1096,137 @@ html, body { max-width: 100%; overflow-x: clip; scroll-padding-top: 72px; }
 .pv-bulk-cmd-row code { flex: 1 1 220px; font-size: .76rem; overflow-wrap: anywhere; color: var(--accent); }
 .pv-bulk-cmd-row .button { flex: none; min-height: 36px; padding: 5px 10px; font-size: .76rem; }
 
+/* Phase 4: Remote LenxiQ MCP / Jarvis & Approvals panel */
+.jarvis-panel { display: grid; gap: 0; }
+.jarvis-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.jarvis-title-group { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.jarvis-title-group h2 { margin: 0; font-size: .96rem; }
+.jarvis-title-group small { display: block; color: var(--muted); font-size: .74rem; }
+.jarvis-refresh { min-height: 36px; padding: 5px 10px; font-size: .76rem; }
+.jarvis-status-grid { display: grid; gap: 9px; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+.jarvis-pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.jarvis-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: .72rem;
+  font-weight: 650;
+}
+.jarvis-pill-good { color: #d6f8e5; background: rgba(20, 88, 56, .68); border-color: rgba(126, 224, 173, .55); }
+.jarvis-pill-warn { color: #ffe7b8; background: rgba(112, 74, 16, .68); border-color: rgba(242, 189, 88, .55); }
+.jarvis-pill-neutral, .jarvis-pill-muted { color: var(--muted); background: var(--field); }
+.jarvis-endpoint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--field);
+}
+.jarvis-endpoint-code { flex: 1 1 200px; font-size: .75rem; color: var(--accent); overflow-wrap: anywhere; }
+.jarvis-copy-btn { flex: none; min-height: 36px; padding: 5px 10px; font-size: .76rem; }
+.jarvis-note { margin: 0; font-size: .75rem; color: var(--muted); line-height: 1.4; }
+.jarvis-note a { color: var(--accent); display: inline-flex; align-items: center; gap: 3px; }
+.jarvis-alert {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 143, 143, .45);
+  background: rgba(255, 143, 143, .1);
+  color: var(--text);
+  font-size: .76rem;
+}
+.jarvis-success {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(126, 224, 173, .45);
+  background: rgba(20, 88, 56, .22);
+  color: var(--text);
+  font-size: .76rem;
+}
+.jarvis-approvals-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--field);
+}
+.jarvis-approvals-heading { display: inline-flex; align-items: center; gap: 6px; font-size: .84rem; }
+.jarvis-filter-group { display: inline-flex; gap: 4px; }
+.jarvis-filter-group button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: .74rem;
+  font-weight: 620;
+}
+.jarvis-filter-group button.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0b0e14;
+}
+.jarvis-empty { padding: 14px; font-size: .8rem; color: var(--muted); line-height: 1.45; }
+.jarvis-proposal-list { display: grid; gap: 10px; padding: 12px 14px; }
+.jarvis-proposal-card {
+  display: grid;
+  gap: 7px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--field);
+}
+.jarvis-proposal-top { display: grid; gap: 5px; }
+.jarvis-proposal-top h3 { margin: 0; font-size: .9rem; line-height: 1.3; }
+.jarvis-proposal-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .7rem; }
+.jarvis-type-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-weight: 650;
+}
+.jarvis-status-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  font-weight: 700;
+  letter-spacing: .03em;
+}
+.jarvis-status-badge.status-pending { color: #ffe7b8; background: rgba(112, 74, 16, .68); }
+.jarvis-status-badge.status-approved,
+.jarvis-status-badge.status-applied { color: #d6f8e5; background: rgba(20, 88, 56, .68); }
+.jarvis-status-badge.status-dismissed { color: var(--muted); background: var(--surface); }
+.jarvis-status-badge.status-failed { color: #ffd4d4; background: rgba(138, 32, 32, .68); }
+.jarvis-video-link { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.jarvis-proposal-summary { margin: 0; font-size: .82rem; line-height: 1.4; }
+.jarvis-proposal-detail { margin: 0; font-size: .76rem; color: var(--muted); line-height: 1.4; overflow-wrap: break-word; }
+.jarvis-proposal-detail strong { color: var(--text); }
+.jarvis-proposal-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.jarvis-proposal-actions .button { min-height: 40px; padding: 6px 12px; font-size: .78rem; }
+@media (max-width: 520px) {
+  .jarvis-header, .jarvis-status-grid, .jarvis-approvals-bar, .jarvis-proposal-list { padding-inline: 12px; }
+  .jarvis-proposal-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .jarvis-copy-btn { width: 100%; }
+}
+
 
 

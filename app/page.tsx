@@ -496,7 +496,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
         <section className="workspace-view" hidden={mobileSection !== "overview"}>
           <StudioOverview quota={data?.quota} storage={storage} storageLoading={storageLoading} error={!!error} busy={busy} aiBudget={aiBudget} aiBudgetError={aiBudgetError}
-            videos={data?.videos ?? []} downloadingId={downloadingId} onDownload={(video, variant) => void downloadVideo(video, variant)}
+            videos={data?.videos ?? []} downloadingId={downloadingId} onDownload={(video, variant) => void downloadVideo(video, variant)} request={request}
             refreshStorage={() => void refreshStorage()} cleanup={() => void action("cleanup", async () => {
               const result = await request<{ message: string }>("/api/storage", { method: "POST" });
               setFeedback({ kind: "success", message: result.message });
