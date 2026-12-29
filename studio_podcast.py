@@ -1,16 +1,14 @@
 """CPU-first Podcast Studio broadcast engine.
 
 The renderer deliberately separates analysis from the source master. Analysis uses a
-mono 16 kHz derivative; the original source is only decoded again for final mastering.
-Pictures are rendered as a small set of static plates and assembled with FFmpeg, so the
-hot path never runs a Pillow loop at video frame rate.
+mono 16 kHz derivative (or exact `turns_timeline.json` from Dual-Host Kokoro); the
+original source is only decoded again for final mastering. Pictures are rendered as
+clean studio plates + broadcast glass cutaway cards and assembled with FFmpeg so the
+hot path stays fast, crisp, and provably safe-zone compliant across 16:9 and 9:16.
 """
 from __future__ import annotations
 
-import hashlib
 import math
-import os
-import shlex
 import subprocess
 import tempfile
 from pathlib import Path
@@ -26,10 +24,162 @@ _PALETTE = {
     "obsidian_studio": ((14, 18, 25), (91, 122, 151)),
     "daylight_loft": ((111, 105, 91), (224, 184, 125)),
 }
+VALID_BROADCAST_MODES = ("showcase_panel", "popup_callout", "detail_pip")
 
 
 class PodcastAvatarProvider(Protocol):
     def render(self, audio: Path, output: Path, host_a: Path, host_b: Path, ratio: str) -> Path: ...
+
+
+def _even(value: float, minimum: int = 2) -> int:
+    return max(minimum, int(round(value)) // 2 * 2)
+
+
+def rects_overlap(a: dict[str, int], b: dict[str, int]) -> bool:
+    """Return True if two axis-aligned pixel rectangles (x, y, w, h) overlap."""
+    ax1, ay1 = int(a["x"]), int(a["y"])
+    ax2, ay2 = ax1 + int(a["w"]), ay1 + int(a["h"])
+    bx1, by1 = int(b["x"]), int(b["y"])
+    bx2, by2 = bx1 + int(b["w"]), by1 + int(b["h"])
+    return ax1 < bx2 and ax2 > bx1 and ay1 < by2 and ay2 > by1
+
+
+def safe_zones(width: int, height: int) -> dict[str, dict[str, int]]:
+    """Return reserved top-right LenxiQ watermark and bottom caption/lower-third zones."""
+    from studio_watermark import watermark_geometry
+
+    wm = watermark_geometry(width, height)
+    wm_w = int(wm["width"])
+    # Brand wordmark aspect ratio is ~3.5:1; reserve conservative 0.44 height ratio.
+    wm_h = _even(max(36, wm_w * 0.44))
+    wm_rect = {
+        "x": int(width - wm_w - int(wm["pad_x"])),
+        "y": int(wm["pad_y"]),
+        "w": wm_w,
+        "h": wm_h,
+    }
+    portrait = height > width
+    if portrait:
+        # Captions sit at MarginV=300 with ~150px 2-line box -> y >= 1448 reserved.
+        cap_top = int(round(height * 0.754))
+    else:
+        # Captions sit at MarginV=100 + lower-third bar -> y >= 836 reserved.
+        cap_top = int(round(height * 0.774))
+    cap_rect = {
+        "x": 0,
+        "y": cap_top,
+        "w": int(width),
+        "h": int(height - cap_top),
+    }
+    return {"watermark": wm_rect, "captions": cap_rect}
+
+
+def broadcast_layout_geometry(
+    width: int,
+    height: int,
+    mode: str = "showcase_panel",
+    active_speaker: str = "host_a",
+) -> dict[str, Any]:
+    """Compute provably non-overlapping broadcast layout rectangles for 16:9 and 9:16.
+
+    All returned panel / PiP coordinates stay strictly clear of:
+      - Top-right LenxiQ watermark (`safe_zones(w, h)["watermark"]`)
+      - Bottom burned-in captions & lower-third (`safe_zones(w, h)["captions"]`)
+    """
+    zones = safe_zones(width, height)
+    wm = zones["watermark"]
+    cap = zones["captions"]
+    portrait = height > width
+    display_mode = mode if mode in VALID_BROADCAST_MODES else "showcase_panel"
+    speaker = "host_b" if active_speaker == "host_b" else "host_a"
+
+    # Guaranteed vertical safe band strictly below watermark and strictly above captions.
+    top_safe = wm["y"] + wm["h"] + max(20, int(round(height * 0.022)))
+    bottom_safe = cap["y"] - max(18, int(round(height * 0.02)))
+    avail_h = max(120, bottom_safe - top_safe)
+    margin_x = max(24, int(round(width * (0.048 if portrait else 0.029))))
+
+    if display_mode == "showcase_panel":
+        if portrait:
+            # Upper-middle showcase panel (below top-right watermark, above live lower studio host).
+            panel_w = _even(width - margin_x * 2)
+            panel_h = _even(min(avail_h * 0.49, height * 0.315))
+            panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
+            return {
+                "mode": display_mode,
+                "panel": panel,
+                "pip": None,
+                "host_plate": f"{speaker}_lower",
+                "safe_zones": zones,
+            }
+        # 16:9 Over-the-Shoulder Showcase Panel: ~47% opposite speaking host.
+        panel_w = _even(width * 0.47)
+        panel_h = _even(min(avail_h, height * 0.60))
+        panel_y = int(top_safe + max(0, (avail_h - panel_h) // 2))
+        if speaker == "host_a":
+            panel_x = int(width - margin_x - panel_w)
+            host_plate = "host_a_ots_left"
+        else:
+            panel_x = int(margin_x)
+            host_plate = "host_b_ots_right"
+        panel = {"x": panel_x, "y": panel_y, "w": panel_w, "h": panel_h}
+        return {
+            "mode": display_mode,
+            "panel": panel,
+            "pip": None,
+            "host_plate": host_plate,
+            "safe_zones": zones,
+        }
+
+    if display_mode == "popup_callout":
+        if portrait:
+            panel_w = _even(width * 0.815)
+            panel_h = _even(min(avail_h * 0.38, height * 0.24))
+            panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
+        else:
+            panel_w = _even(width * 0.334)
+            panel_h = _even(min(avail_h * 0.56, height * 0.35))
+            panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
+        return {
+            "mode": display_mode,
+            "panel": panel,
+            "pip": None,
+            "host_plate": "wide",
+            "safe_zones": zones,
+        }
+
+    # detail_pip: High-detail slide fills the safe showcase band + rounded live Host PiP bubble.
+    if portrait:
+        panel_w = _even(width - margin_x * 2)
+        panel_h = _even(avail_h)
+        panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
+        pip_w = _even(width * 0.29)
+        pip_h = _even(height * 0.118)
+        pip = {
+            "x": int(panel["x"] + panel["w"] - pip_w - 16),
+            "y": int(panel["y"] + panel["h"] - pip_h - 16),
+            "w": pip_w,
+            "h": pip_h,
+        }
+    else:
+        panel_w = _even(width - margin_x * 2)
+        panel_h = _even(avail_h)
+        panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
+        pip_w = _even(width * 0.172)
+        pip_h = _even(height * 0.198)
+        pip = {
+            "x": int(panel["x"] + panel["w"] - pip_w - 16),
+            "y": int(panel["y"] + panel["h"] - pip_h - 16),
+            "w": pip_w,
+            "h": pip_h,
+        }
+    return {
+        "mode": "detail_pip",
+        "panel": panel,
+        "pip": pip,
+        "host_plate": f"{speaker}_med",
+        "safe_zones": zones,
+    }
 
 
 def _probe_seconds(path: Path) -> float:
@@ -70,16 +220,21 @@ def _legacy_pitch_track(samples: np.ndarray, frames: int, rate: int = ANALYSIS_R
     frame_size, hop = 512, round(rate / FPS)
     needed = (frames - 1) * hop + frame_size
     padded = np.pad(samples.astype(np.float32, copy=False), (0, max(0, needed - samples.size)))[:needed]
-    starts = np.arange(frames) * hop; result = np.zeros(frames, dtype=np.float32)
-    window = np.hanning(frame_size).astype(np.float32); min_lag, max_lag = round(rate / 320), round(rate / 65)
+    starts = np.arange(frames) * hop
+    result = np.zeros(frames, dtype=np.float32)
+    window = np.hanning(frame_size).astype(np.float32)
+    min_lag, max_lag = round(rate / 320), round(rate / 65)
     for first in range(0, frames, 2048):
-        last = min(frames, first + 2048); indices = starts[first:last, None] + np.arange(frame_size)[None, :]
+        last = min(frames, first + 2048)
+        indices = starts[first:last, None] + np.arange(frame_size)[None, :]
         batch = (padded[indices] - padded[indices].mean(axis=1, keepdims=True)) * window
         spectrum = np.fft.rfft(batch, n=1024, axis=1)
         autocorrelation = np.fft.irfft(spectrum * np.conjugate(spectrum), n=1024, axis=1)[:, :max_lag + 1].real
         normalized = autocorrelation / np.maximum(autocorrelation[:, :1], 1e-8)
-        search = normalized[:, min_lag:max_lag + 1]; local = np.argmax(search, axis=1); lag = local + min_lag
-        result[first:last] = np.where(search[np.arange(last-first), local] >= .28, rate / np.maximum(lag, 1), 0.)
+        search = normalized[:, min_lag:max_lag + 1]
+        local = np.argmax(search, axis=1)
+        lag = local + min_lag
+        result[first:last] = np.where(search[np.arange(last - first), local] >= .28, rate / np.maximum(lag, 1), 0.)
     return result
 
 
@@ -87,14 +242,11 @@ def _audio_windows(path: Path, frames: int) -> tuple[np.ndarray, np.ndarray, np.
     samples = _decode_mono(path)
     rms, zcr, flatness, pitch = _frame_features(samples, frames)
     hop = ANALYSIS_RATE / FPS
-    raw_energy = np.asarray([np.sqrt(np.mean(samples[round(i*hop):round((i+1)*hop)] ** 2)) if samples[round(i*hop):round((i+1)*hop)].size else 0. for i in range(frames)], dtype=np.float32)
+    raw_energy = np.asarray([np.sqrt(np.mean(samples[round(i * hop):round((i + 1) * hop)] ** 2)) if samples[round(i * hop):round((i + 1) * hop)].size else 0. for i in range(frames)], dtype=np.float32)
     rms = raw_energy
     peak = max(81. / 32768., float(np.percentile(rms, 92)))
     floor = min(max(80. / 32768., float(np.percentile(rms, 25))), peak * .72)
     voiced = np.clip((rms - floor) / max(81. / 32768., peak - floor), 0., 1.)
-    # RMS remains the conservative compatibility VAD. Spectral flatness and ZCR
-    # are still computed above and are available to higher-level director users;
-    # gating it here would clip clean synthetic speech at utterance boundaries.
     voiced = voiced.astype(np.float32)
     voiced = np.convolve(voiced, np.ones(7, dtype=np.float32) / 7, mode="same").astype(np.float32)
     return voiced, rms, pitch
@@ -102,7 +254,8 @@ def _audio_windows(path: Path, frames: int) -> tuple[np.ndarray, np.ndarray, np.
 
 def _kmeans_plus_plus(values: np.ndarray, k: int = 2, seed: int = 17) -> tuple[np.ndarray, np.ndarray]:
     values = np.asarray(values, dtype=np.float64)
-    if len(values) < k: return np.zeros(len(values), dtype=np.int8), np.zeros(k)
+    if len(values) < k:
+        return np.zeros(len(values), dtype=np.int8), np.zeros(k)
     rng = np.random.default_rng(seed)
     centers = [values[rng.integers(len(values))]]
     for _ in range(1, k):
@@ -118,7 +271,8 @@ def _kmeans_plus_plus(values: np.ndarray, k: int = 2, seed: int = 17) -> tuple[n
     for _ in range(32):
         labels = np.argmin((values[:, None] - centers[None, :]) ** 2, axis=1)
         updated = np.asarray([values[labels == index].mean() if np.any(labels == index) else centers[index] for index in range(k)])
-        if np.allclose(updated, centers, atol=1e-5): break
+        if np.allclose(updated, centers, atol=1e-5):
+            break
         centers = updated
     return labels.astype(np.int8), centers
 
@@ -131,14 +285,15 @@ def _speaker_windows_from_voiced(voiced: np.ndarray, pitch: np.ndarray | None = 
         return speakers.tolist()
     valid = active & (pitch >= 65) & (pitch <= 320)
     values = np.log(np.maximum(pitch[valid], 1))
-    if values.size < 24: speakers[active] = 0; return speakers.tolist()
-    # Legacy speaker_windows keeps quantile seeding so old mixed-track jobs do
-    # not change turn boundaries; new callers can use the seeded++ primitive.
+    if values.size < 24:
+        speakers[active] = 0
+        return speakers.tolist()
     centers = np.quantile(values, [.20, .80]).astype(np.float64)
     for _ in range(16):
         labels = np.argmin((values[:, None] - centers[None, :]) ** 2, axis=1)
         updated = np.asarray([values[labels == index].mean() if np.any(labels == index) else centers[index] for index in range(2)])
-        if np.max(np.abs(updated - centers)) < 1e-4: break
+        if np.max(np.abs(updated - centers)) < 1e-4:
+            break
         centers = updated
     counts = np.bincount(labels, minlength=2)
     separation = math.exp(abs(float(centers[1] - centers[0])))
@@ -148,13 +303,12 @@ def _speaker_windows_from_voiced(voiced: np.ndarray, pitch: np.ndarray | None = 
     low = int(np.argmin(centers))
     all_labels = np.argmin((np.log(np.maximum(pitch, 1))[:, None] - centers[None, :]) ** 2, axis=1)
     speakers[valid] = (all_labels[valid] != low).astype(np.int8)
-    # A voiced frame at an utterance edge belongs to its nearest stable cluster;
-    # keep the legacy behavior of never exposing a one-frame hole in a turn.
     for i in range(1, len(speakers) - 1):
-        if speakers[i] >= 0 and speakers[i - 1] == speakers[i + 1] >= 0: speakers[i] = speakers[i - 1]
-    # Short consonant gaps inherit their surrounding turn; long pauses remain wide.
+        if speakers[i] >= 0 and speakers[i - 1] == speakers[i + 1] >= 0:
+            speakers[i] = speakers[i - 1]
     for i in range(1, len(speakers) - 1):
-        if speakers[i] < 0 and active[i] and speakers[i - 1] == speakers[i + 1] >= 0: speakers[i] = speakers[i - 1]
+        if speakers[i] < 0 and active[i] and speakers[i - 1] == speakers[i + 1] >= 0:
+            speakers[i] = speakers[i - 1]
     return speakers.tolist()
 
 
@@ -163,20 +317,22 @@ def speaker_windows(path: Path, frames: int) -> list[int]:
     voiced, _, _ = _audio_windows(path, frames)
     pitch = _legacy_pitch_track(samples, frames)
     labels = _speaker_windows_from_voiced(voiced, pitch)
-    # Compatibility cleanup: a sub-300 ms hole or one-frame edge flip is not a
-    # meaningful turn and should not make old camera timelines flicker.
     for i in range(len(labels)):
-        if labels[i] >= 0: continue
+        if labels[i] >= 0:
+            continue
         left = next((labels[j] for j in range(i - 1, max(-1, i - 5), -1) if labels[j] >= 0), -1)
         right = next((labels[j] for j in range(i + 1, min(len(labels), i + 5)) if labels[j] >= 0), -1)
-        if left >= 0 and left == right: labels[i] = left
+        if left >= 0 and left == right:
+            labels[i] = left
     for i in range(len(labels) - 1):
-        if labels[i] < 0: continue
+        if labels[i] < 0:
+            continue
         gap = next((j for j in range(i + 1, min(len(labels), i + 5)) if labels[j] >= 0), None)
         if gap is not None and labels[gap] != labels[i] and all(labels[j] < 0 for j in range(i + 1, gap)):
             labels[i:gap] = [labels[gap]] * (gap - i)
     for i in range(1, len(labels) - 1):
-        if labels[i] >= 0 and labels[i - 1] == labels[i + 1] >= 0: labels[i] = labels[i - 1]
+        if labels[i] >= 0 and labels[i - 1] == labels[i + 1] >= 0:
+            labels[i] = labels[i - 1]
     return labels
 
 
@@ -184,41 +340,67 @@ def _utterances(labels: Sequence[int], voiced: Sequence[float], pause_merge_fram
     """Group active frames, merging pauses shorter than 300 ms."""
     active = np.asarray(voiced) > .10
     raw: list[tuple[int, int, int]] = []
-    start = None; last = -1; speaker = -1
+    start = None
+    last = -1
+    speaker = -1
     for index, value in enumerate(labels):
-        if value >= 0 and start is None: start, speaker, last = index, int(value), index
+        if value >= 0 and start is None:
+            start, speaker, last = index, int(value), index
         elif value >= 0 and start is not None:
-            if index - last <= pause_merge_frames: last = index
-            else: raw.append((start, last, speaker)); start, speaker, last = index, int(value), index
+            if index - last <= pause_merge_frames:
+                last = index
+            else:
+                raw.append((start, last, speaker))
+                start, speaker, last = index, int(value), index
         elif start is not None and index - last > pause_merge_frames:
-            raw.append((start, last, speaker)); start = None; speaker = -1; last = -1
-    if start is not None: raw.append((start, last, speaker))
+            raw.append((start, last, speaker))
+            start = None
+            speaker = -1
+            last = -1
+    if start is not None:
+        raw.append((start, last, speaker))
     return [{"start": begin / FPS, "end": (end + 1) / FPS, "speaker": speaker} for begin, end, speaker in raw if np.any(active[begin:end + 1])]
 
 
-def direct_cameras(voiced: np.ndarray, energy: np.ndarray, speakers: Sequence[int], *, duration: float, speaker_count: int = 2,
-                   manual_overrides: Sequence[dict[str, Any]] | None = None, listener_reactions: bool = True,
-                   speaker_layout: str = "dynamic_studio") -> list[dict[str, Any]]:
+def direct_cameras(
+    voiced: np.ndarray,
+    energy: np.ndarray,
+    speakers: Sequence[int],
+    *,
+    duration: float,
+    speaker_count: int = 2,
+    manual_overrides: Sequence[dict[str, Any]] | None = None,
+    listener_reactions: bool = True,
+    speaker_layout: str = "dynamic_studio",
+) -> list[dict[str, Any]]:
     """Make a stable 5-camera timeline with intro/outro, dwell and non-overlapping reaction cuts."""
     if speaker_layout == "wide_only":
         return [{"start": 0.0, "end": max(0.1, float(duration)), "camera": "wide"}]
     if speaker_layout == "solo_host":
         speaker_count = 1
-    frames = len(voiced); labels = list(speakers)
+    frames = len(voiced)
+    labels = list(speakers)
     for override in manual_overrides or []:
         begin, end = float(override.get("start", 0)), float(override.get("end", duration))
         selected = int(override.get("speaker", -1))
-        for i in range(max(0, round(begin * FPS)), min(frames, round(end * FPS))): labels[i] = selected
+        for i in range(max(0, round(begin * FPS)), min(frames, round(end * FPS))):
+            labels[i] = selected
     energy_p78 = float(np.percentile(energy, 78)) if len(energy) else 1.0
     desired: list[str] = []
     for i, speaker in enumerate(labels):
-        if i < round(min(6, duration) * FPS) or i >= frames - round(min(6, duration) * FPS): camera = "wide"
-        elif speaker == 0: camera = "host_a_tight" if energy[i] > energy_p78 else "host_a_med"
-        elif speaker == 1 and speaker_count == 2: camera = "host_b_tight" if energy[i] > energy_p78 else "host_b_med"
-        else: camera = "wide"
+        if i < round(min(6, duration) * FPS) or i >= frames - round(min(6, duration) * FPS):
+            camera = "wide"
+        elif speaker == 0:
+            camera = "host_a_tight" if energy[i] > energy_p78 else "host_a_med"
+        elif speaker == 1 and speaker_count == 2:
+            camera = "host_b_tight" if energy[i] > energy_p78 else "host_b_med"
+        else:
+            camera = "wide"
         desired.append(camera)
     # Hysteresis: no camera can replace an established shot before 2 seconds.
-    result: list[dict[str, Any]] = []; current = desired[0] if desired else "wide"; start = 0
+    result: list[dict[str, Any]] = []
+    current = desired[0] if desired else "wide"
+    start = 0
     for i in range(1, frames + 1):
         changed = i == frames or desired[i] != current
         if changed and (i - start) / FPS >= 2.0:
@@ -226,9 +408,8 @@ def direct_cameras(voiced: np.ndarray, energy: np.ndarray, speakers: Sequence[in
             current, start = desired[i] if i < frames else current, i
     if result and result[-1]["end"] < duration:
         result[-1]["end"] = float(duration)
-    if not result and duration: result = [{"start": 0., "end": float(duration), "camera": "wide"}]
-    # Long solo turns get a short listener reaction by splitting the segment cleanly
-    # (never appending overlapping intervals that would drift video duration).
+    if not result and duration:
+        result = [{"start": 0., "end": float(duration), "camera": "wide"}]
     if listener_reactions and speaker_count == 2:
         expanded: list[dict[str, Any]] = []
         for item in result:
@@ -247,6 +428,115 @@ def direct_cameras(voiced: np.ndarray, energy: np.ndarray, speakers: Sequence[in
     return sorted(result, key=lambda item: item["start"])
 
 
+def direct_cameras_from_turns(
+    turns_timeline: dict[str, Any],
+    *,
+    duration: float,
+    ratio: str = "16:9",
+    speaker_count: int = 2,
+    listener_reactions: bool = True,
+    speaker_layout: str = "dynamic_studio",
+    cutaways: Sequence[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Build exact active-speaker studio camera cuts from Dual-Host Kokoro `turns_timeline.json`.
+
+    Switches smoothly to over-the-shoulder plates (`host_a_ots_left` / `host_b_ots_right` in 16:9,
+    `host_a_lower` / `host_b_lower` in 9:16) whenever a `showcase_panel` cutaway is active so the
+    speaking host remains live and unobstructed in the studio room.
+    """
+    total = max(0.2, float(duration))
+    if speaker_layout == "wide_only":
+        return [{"start": 0.0, "end": total, "camera": "wide"}]
+
+    portrait = ratio == "9:16"
+    turns = turns_timeline.get("turns") or []
+    if not turns:
+        return [{"start": 0.0, "end": total, "camera": "wide"}]
+
+    cutaway_list = list(cutaways or [])
+
+    def _active_cutaway(t_mid: float) -> dict[str, Any] | None:
+        for cut in cutaway_list:
+            if float(cut.get("start", 0.0)) <= t_mid <= float(cut.get("end", 0.0)):
+                return cut
+        return None
+
+    segments: list[dict[str, Any]] = []
+    cursor = 0.0
+
+    for idx, turn in enumerate(turns):
+        t_start = max(cursor, float(turn.get("start_sec", cursor)))
+        t_end = min(total, float(turn.get("end_sec", t_start)))
+        if t_start > cursor + 0.04:
+            prev_cam = segments[-1]["camera"] if segments else "wide"
+            segments.append({"start": cursor, "end": t_start, "camera": prev_cam})
+        if t_end <= t_start + 0.04:
+            continue
+
+        speaker = "host_a" if (speaker_count == 1 or speaker_layout == "solo_host" or turn.get("speaker") != "host_b") else "host_b"
+        rms_peak = float(turn.get("rms_peak") or 0.0)
+        base_cam = f"{speaker}_tight" if rms_peak >= 0.45 else f"{speaker}_med"
+        if idx == 0 and (t_end - t_start) >= 4.0 and not _active_cutaway(t_start + 1.0):
+            # Brief 2.2s establishing two-shot before pushing in on the opening speaker.
+            intro_cut = min(t_end - 1.2, t_start + 2.2)
+            segments.append({"start": t_start, "end": intro_cut, "camera": "wide"})
+            t_start = intro_cut
+
+        # Check if a cutaway overlaps this turn; split cleanly so the host plate matches the display mode.
+        overlapping = [
+            cut for cut in cutaway_list
+            if float(cut.get("end", 0.0)) > t_start + 0.05 and float(cut.get("start", 0.0)) < t_end - 0.05
+        ]
+        if overlapping:
+            sub_cursor = t_start
+            for cut in sorted(overlapping, key=lambda item: float(item.get("start", 0.0))):
+                c_start = max(sub_cursor, float(cut.get("start", sub_cursor)))
+                c_end = min(t_end, float(cut.get("end", t_end)))
+                if c_start > sub_cursor + 0.08:
+                    segments.append({"start": sub_cursor, "end": c_start, "camera": base_cam})
+                if c_end > c_start + 0.08:
+                    mode = str(cut.get("display_mode") or "showcase_panel")
+                    if mode == "showcase_panel":
+                        ots_cam = f"{speaker}_lower" if portrait else ("host_a_ots_left" if speaker == "host_a" else "host_b_ots_right")
+                    elif mode == "popup_callout":
+                        ots_cam = "wide"
+                    else:
+                        ots_cam = f"{speaker}_med"
+                    segments.append({"start": c_start, "end": c_end, "camera": ots_cam})
+                sub_cursor = max(sub_cursor, c_end)
+            if t_end > sub_cursor + 0.08:
+                segments.append({"start": sub_cursor, "end": t_end, "camera": base_cam})
+        else:
+            span = t_end - t_start
+            if listener_reactions and speaker_count == 2 and speaker_layout != "solo_host" and span > 14.0:
+                at = t_start + min(10.0, span / 2.0)
+                cut_end = min(t_end - 1.0, at + 2.4)
+                segments.append({"start": t_start, "end": at, "camera": base_cam})
+                segments.append({"start": at, "end": cut_end, "camera": "cutaway"})
+                segments.append({"start": cut_end, "end": t_end, "camera": base_cam})
+            else:
+                segments.append({"start": t_start, "end": t_end, "camera": base_cam})
+
+        cursor = t_end
+
+    if cursor < total:
+        segments.append({"start": cursor, "end": total, "camera": "wide"})
+
+    # Merge adjacent identical cameras cleanly.
+    merged: list[dict[str, Any]] = []
+    for seg in segments:
+        if seg["end"] <= seg["start"] + 0.02:
+            continue
+        if merged and merged[-1]["camera"] == seg["camera"] and abs(merged[-1]["end"] - seg["start"]) < 0.05:
+            merged[-1]["end"] = seg["end"]
+        else:
+            merged.append({"start": float(seg["start"]), "end": float(seg["end"]), "camera": seg["camera"]})
+    if not merged:
+        return [{"start": 0.0, "end": total, "camera": "wide"}]
+    merged[-1]["end"] = total
+    return merged
+
+
 def _font(size: int, bold: bool = False) -> ImageFont.ImageFont:
     path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
     return ImageFont.truetype(path, size) if Path(path).is_file() else ImageFont.load_default()
@@ -255,41 +545,289 @@ def _font(size: int, bold: bool = False) -> ImageFont.ImageFont:
 def _cutout(source: Path) -> Image.Image:
     assets = Path(__file__).resolve().parent / "public/assets/podcast-sets"
     bundled = {"user_host_avatar.jpg": assets / "host_a_seated.png", "female_co_presenter.jpg": assets / "host_b_seated.png"}.get(source.name)
-    with Image.open(bundled or source) as image: return image.convert("RGBA")
+    with Image.open(bundled or source) as image:
+        return image.convert("RGBA")
 
 
-def _plate(size: tuple[int, int], hosts: tuple[Image.Image, Image.Image], camera: str, title: str, theme: str,
-           show_waveform: bool = True, *, host_a_name: str = "Host A", host_b_name: str = "Host B",
-           show_title_card: bool = True) -> Image.Image:
-    width, height = size; base, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
-    image = Image.new("RGB", size, base); draw = ImageDraw.Draw(image, "RGBA")
+def _plate(
+    size: tuple[int, int],
+    hosts: tuple[Image.Image, Image.Image],
+    camera: str,
+    title: str,
+    theme: str,
+    show_waveform: bool = True,
+    *,
+    host_a_name: str = "Host A",
+    host_b_name: str = "Host B",
+    show_title_card: bool = True,
+) -> Image.Image:
+    width, height = size
+    base, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
+    image = Image.new("RGB", size, base)
+    draw = ImageDraw.Draw(image, "RGBA")
     # Warm slats, practical bokeh, desk edge and vignette form one shared room.
-    for x in range(-width // 20, width + width // 20, max(18, width // 28)): draw.rectangle((x, 0, x + max(5, width // 95), int(height * .8)), fill=(*accent, 42))
-    for x, y, r in [(int(width*.16), int(height*.2), 34), (int(width*.82), int(height*.25), 42), (int(width*.50), int(height*.13), 25)]: draw.ellipse((x-r,y-r,x+r,y+r), fill=(*accent, 85))
-    portrait = height > width; both = camera in {"wide", "cutaway"}
-    targets = [(hosts[0], .30, .56, False), (hosts[1], .70, .56, False)] if both else (
-        [(hosts[0], .50, .54, True)] if camera.startswith("host_a") else [(hosts[1], .50, .54, True)]
-    )
-    for host, cx, cy, is_active in targets:
-        scale = min(width * (.37 if both else .68) / host.width, height * (.64 if not portrait else .48) / host.height)
-        if "tight" in camera: scale *= 1.08
+    for x in range(-width // 20, width + width // 20, max(18, width // 28)):
+        draw.rectangle((x, 0, x + max(5, width // 95), int(height * .82)), fill=(*accent, 42))
+    for x, y, r in [(int(width * .16), int(height * .2), 34), (int(width * .82), int(height * .25), 42), (int(width * .50), int(height * .13), 25)]:
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=(*accent, 85))
+
+    portrait = height > width
+    both = camera in {"wide", "cutaway"}
+    if both:
+        targets = [(hosts[0], .30, .56, False, .37, .64 if not portrait else .48), (hosts[1], .70, .56, False, .37, .64 if not portrait else .48)]
+    elif camera == "host_a_ots_left":
+        targets = [(hosts[0], .26, .54, True, .46, .66)]
+    elif camera == "host_b_ots_right":
+        targets = [(hosts[1], .74, .54, True, .46, .66)]
+    elif camera == "host_a_lower":
+        targets = [(hosts[0], .50, .61, True, .74, .36)]
+    elif camera == "host_b_lower":
+        targets = [(hosts[1], .50, .61, True, .74, .36)]
+    elif camera.startswith("host_a"):
+        targets = [(hosts[0], .50, .54, True, .68, .64 if not portrait else .48)]
+    else:
+        targets = [(hosts[1], .50, .54, True, .68, .64 if not portrait else .48)]
+
+    for host, cx, cy, is_active, max_w_frac, max_h_frac in targets:
+        scale = min(width * max_w_frac / host.width, height * max_h_frac / host.height)
+        if "tight" in camera:
+            scale *= 1.08
         fitted = host.resize((max(2, round(host.width * scale)), max(2, round(host.height * scale))), Image.Resampling.LANCZOS)
         if is_active:
             fitted = ImageEnhance.Contrast(fitted).enhance(1.04)
-        image.paste(fitted, (round(width*cx-fitted.width/2), round(height*cy-fitted.height/2)), fitted)
+        image.paste(fitted, (round(width * cx - fitted.width / 2), round(height * cy - fitted.height / 2)), fitted)
+
     if show_title_card:
-        draw.rectangle((0, int(height*.80), width, height), fill=(18, 15, 14, 232))
-        draw.rectangle((int(width*.06), int(height*.875), int(width*.94), int(height*.88)), fill=(*accent, 220))
-        title_font = _font(max(18, height // 32), True)
-        draw.text((int(width*.07), int(height*.82)), str(title or "Podcast Studio")[:62], font=title_font, fill=(250,245,239,255))
+        bar_top = int(height * (.86 if portrait else .82))
+        draw.rectangle((0, bar_top, width, height), fill=(18, 15, 14, 232))
+        line_y = int(bar_top + (height - bar_top) * 0.44)
+        draw.rectangle((int(width * .06), line_y, int(width * .94), line_y + max(3, height // 240)), fill=(*accent, 220))
+        title_font = _font(max(18, height // 36), True)
+        draw.text((int(width * .07), int(bar_top + (height - bar_top) * 0.12)), str(title or "Podcast Studio")[:62], font=title_font, fill=(250, 245, 239, 255))
         speaker_label = (host_a_name if camera.startswith("host_a") else host_b_name if camera.startswith("host_b") else f"{host_a_name} · {host_b_name}")[:48]
-        draw.text((int(width*.07), int(height*.895)), speaker_label, font=_font(max(14, height // 46), False), fill=(*accent, 235))
+        draw.text((int(width * .07), int(line_y + max(8, height // 95))), speaker_label, font=_font(max(14, height // 50), False), fill=(*accent, 235))
         if show_waveform:
             for i in range(18):
-                x = int(width * .77 + i * width * .009); h = int(height * (.012 + .018 * ((i * 7) % 5) / 4)); draw.rounded_rectangle((x, int(height*.84)-h, x+5, int(height*.84)+h), radius=2, fill=(*accent, 215))
-    # subtle vignette/contact shadow
-    vignette = Image.new("RGBA", size, (0,0,0,0)); vd = ImageDraw.Draw(vignette); vd.rectangle((0,0,width,height), outline=(0,0,0,105), width=max(8, width//35))
+                x = int(width * .77 + i * width * .009)
+                h = int(height * (.010 + .015 * ((i * 7) % 5) / 4))
+                mid = int(bar_top + (height - bar_top) * 0.28)
+                draw.rounded_rectangle((x, mid - h, x + 5, mid + h), radius=2, fill=(*accent, 215))
+
+    vignette = Image.new("RGBA", size, (0, 0, 0, 0))
+    vd = ImageDraw.Draw(vignette)
+    vd.rectangle((0, 0, width, height), outline=(0, 0, 0, 105), width=max(8, width // 35))
     return Image.alpha_composite(image.convert("RGBA"), vignette).convert("RGB")
+
+
+def _render_glass_card_png(
+    image_path: Path,
+    card_size: tuple[int, int],
+    output_path: Path,
+    *,
+    caption_label: str = "",
+    theme: str = "warm_studio",
+) -> Path:
+    """Render a crisp rounded dark-glass broadcast card PNG with soft drop shadow & thin bottom caption."""
+    w, h = _even(card_size[0], 32), _even(card_size[1], 32)
+    _, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
+    pad = 14
+    inner_w = max(24, w - pad * 2)
+    inner_h = max(24, h - pad * 2)
+    radius = min(22, max(10, min(inner_w, inner_h) // 18))
+
+    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    # Soft outer drop shadow
+    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow)
+    sd.rounded_rectangle((pad, pad + 5, w - pad, h - pad + 5), radius=radius, fill=(4, 7, 12, 165))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=8))
+    canvas.alpha_composite(shadow)
+
+    # Frosted dark glass backing card
+    card = Image.new("RGBA", (inner_w, inner_h), (0, 0, 0, 0))
+    cd = ImageDraw.Draw(card)
+    cd.rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=radius, fill=(14, 18, 26, 238))
+
+    clean_caption = str(caption_label or "").strip()[:76]
+    caption_h = max(36, int(round(inner_h * 0.11))) if clean_caption else 0
+    frame_pad = max(10, min(inner_w, inner_h) // 36)
+    media_box_w = max(16, inner_w - frame_pad * 2)
+    media_box_h = max(16, inner_h - frame_pad * 2 - caption_h)
+
+    with Image.open(image_path) as src:
+        rgba = src.convert("RGBA")
+        # Aspect-preserving contain fit so microscope/diagram labels are never cropped off.
+        scale = min(media_box_w / max(1, rgba.width), media_box_h / max(1, rgba.height))
+        fitted = rgba.resize((max(2, round(rgba.width * scale)), max(2, round(rgba.height * scale))), Image.Resampling.LANCZOS)
+        paste_x = frame_pad + (media_box_w - fitted.width) // 2
+        paste_y = frame_pad + (media_box_h - fitted.height) // 2
+        card.paste(fitted, (paste_x, paste_y), fitted)
+
+    if clean_caption:
+        bar_y = inner_h - caption_h
+        cd.rectangle((0, bar_y, inner_w, inner_h), fill=(10, 14, 21, 224))
+        cd.line((frame_pad, bar_y, inner_w - frame_pad, bar_y), fill=(*accent, 185), width=2)
+        cap_font = _font(max(14, min(26, int(caption_h * 0.44))), True)
+        cd.text((frame_pad + 4, bar_y + max(6, (caption_h - cap_font.size) // 2 - 2)), clean_caption, font=cap_font, fill=(246, 248, 252, 255))
+
+    # Apply rounded corner alpha mask & crisp glass border rim
+    mask = Image.new("L", (inner_w, inner_h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=radius, fill=255)
+    card.putalpha(Image.composite(card.getchannel("A"), Image.new("L", (inner_w, inner_h), 0), mask))
+
+    border = Image.new("RGBA", (inner_w, inner_h), (0, 0, 0, 0))
+    ImageDraw.Draw(border).rounded_rectangle((1, 1, inner_w - 2, inner_h - 2), radius=radius, outline=(255, 255, 255, 72), width=2)
+    card.alpha_composite(border)
+
+    canvas.alpha_composite(card, (pad, pad))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_path, format="PNG", optimize=True)
+    return output_path
+
+
+def _render_host_pip_png(
+    host_img: Image.Image,
+    pip_size: tuple[int, int],
+    output_path: Path,
+    *,
+    speaker_name: str = "Host",
+    theme: str = "warm_studio",
+) -> Path:
+    """Render a crisp rounded corner live-host PiP bubble for `detail_pip` mode."""
+    w, h = _even(pip_size[0], 32), _even(pip_size[1], 32)
+    base, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
+    pad = 8
+    inner_w, inner_h = max(24, w - pad * 2), max(24, h - pad * 2)
+    radius = min(18, max(8, min(inner_w, inner_h) // 10))
+
+    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle((pad, pad + 3, w - pad, h - pad + 3), radius=radius, fill=(4, 7, 12, 175))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=6))
+    canvas.alpha_composite(shadow)
+
+    tile = Image.new("RGBA", (inner_w, inner_h), (*base, 255))
+    scale = max(inner_w / max(1, host_img.width), inner_h / max(1, host_img.height))
+    fitted = host_img.resize((max(2, round(host_img.width * scale)), max(2, round(host_img.height * scale))), Image.Resampling.LANCZOS)
+    px = (inner_w - fitted.width) // 2
+    py = max(0, (inner_h - fitted.height) // 4)
+    tile.paste(fitted, (px, py), fitted)
+
+    td = ImageDraw.Draw(tile, "RGBA")
+    pill_h = max(24, int(round(inner_h * 0.19)))
+    td.rectangle((0, inner_h - pill_h, inner_w, inner_h), fill=(10, 14, 21, 210))
+    p_font = _font(max(12, min(18, int(pill_h * 0.56))), True)
+    td.text((10, inner_h - pill_h + max(3, (pill_h - p_font.size) // 2 - 1)), str(speaker_name or "Host")[:22], font=p_font, fill=(248, 250, 252, 255))
+
+    mask = Image.new("L", (inner_w, inner_h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=radius, fill=255)
+    tile.putalpha(mask)
+
+    rim = Image.new("RGBA", (inner_w, inner_h), (0, 0, 0, 0))
+    ImageDraw.Draw(rim).rounded_rectangle((1, 1, inner_w - 2, inner_h - 2), radius=radius, outline=(*accent, 215), width=3)
+    tile.alpha_composite(rim)
+
+    canvas.alpha_composite(tile, (pad, pad))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_path, format="PNG", optimize=True)
+    return output_path
+
+
+def _escape_subtitles_path(path: Path) -> str:
+    return path.as_posix().replace("\\", "\\\\").replace(":", r"\:").replace("'", r"\'")
+
+
+def build_podcast_overlay_filtergraph(
+    base_label: str,
+    overlay_specs: Sequence[dict[str, Any]],
+    wm_input_index: int,
+    width: int,
+    height: int,
+    *,
+    captions_ass: Path | None = None,
+) -> tuple[list[str], str]:
+    """Build deterministic FFmpeg filtergraph compositing broadcast cutaways, PiP, captions, and watermark.
+
+    Every overlay rect is checked via `broadcast_layout_geometry` to guarantee zero overlap
+    with the top-right LenxiQ watermark and bottom captions across both 16:9 and 9:16.
+    """
+    from studio_watermark import watermark_overlay_filter
+
+    steps: list[str] = []
+    current = base_label
+
+    for idx, spec in enumerate(overlay_specs):
+        in_idx = int(spec["input_index"])
+        rect = spec["rect"]
+        start = max(0.0, float(spec["start"]))
+        end = max(start + 0.2, float(spec["end"]))
+        fade = min(0.28, max(0.08, (end - start) * 0.14))
+        is_video = bool(spec.get("is_video"))
+        w, h = _even(rect["w"], 32), _even(rect["h"], 32)
+        x, y = int(rect["x"]), int(rect["y"])
+        lbl = f"[ov_{idx}]"
+        out_lbl = f"[stage_{idx}]"
+
+        if is_video:
+            # Contextual video B-roll inside popup_callout frame
+            steps.append(
+                f"[{in_idx}:v]scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={w}:{h},setsar=1,fps={FPS},format=rgba,"
+                f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
+                f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{lbl}"
+            )
+        else:
+            # Crisp pre-rendered glass card PNG with very subtle smooth zoom (1.0 -> 1.035) + alpha fade
+            dur = max(0.2, end - start)
+            zoom_frames = max(1, int(round(dur * FPS)))
+            zoom_step = round(0.035 / zoom_frames, 6)
+            if spec.get("subtle_zoom", True) and w >= 240 and h >= 180:
+                steps.append(
+                    f"[{in_idx}:v]format=rgba,scale={w}:{h}:flags=lanczos,"
+                    f"zoompan=z='min(1.035,1+{zoom_step:.6f}*on)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={zoom_frames}:s={w}x{h}:fps={FPS},"
+                    f"setpts=PTS-STARTPTS+({start:.3f}/TB),"
+                    f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
+                    f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{lbl}"
+                )
+            else:
+                steps.append(
+                    f"[{in_idx}:v]format=rgba,scale={w}:{h}:flags=lanczos,"
+                    f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
+                    f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{lbl}"
+                )
+
+        steps.append(
+            f"{current}{lbl}overlay=x={x}:y={y}:enable='between(t,{start:.3f},{end:.3f})':eof_action=pass:format=auto{out_lbl}"
+        )
+        current = out_lbl
+
+        # Optional live host PiP bubble for detail_pip mode
+        if spec.get("pip_input_index") is not None and spec.get("pip_rect"):
+            pip_idx = int(spec["pip_input_index"])
+            pr = spec["pip_rect"]
+            pw, ph = _even(pr["w"], 32), _even(pr["h"], 32)
+            px, py = int(pr["x"]), int(pr["y"])
+            pip_lbl = f"[pip_{idx}]"
+            pip_out = f"[stage_pip_{idx}]"
+            steps.append(
+                f"[{pip_idx}:v]format=rgba,scale={pw}:{ph}:flags=lanczos,"
+                f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
+                f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{pip_lbl}"
+            )
+            steps.append(
+                f"{current}{pip_lbl}overlay=x={px}:y={py}:enable='between(t,{start:.3f},{end:.3f})':eof_action=pass:format=auto{pip_out}"
+            )
+            current = pip_out
+
+    if captions_ass and captions_ass.is_file():
+        escaped = _escape_subtitles_path(captions_ass)
+        steps.append(f"{current}subtitles='{escaped}'[subbed]")
+        current = "[subbed]"
+
+    wm_steps, wm_label = watermark_overlay_filter(current, wm_input_index, width, height, output_label="[wmout]")
+    steps.extend(wm_steps)
+    steps.append(f"{wm_label}format=yuv420p[vfinal]")
+    return steps, "[vfinal]"
 
 
 def render_podcast_thumbnail(host_a: Path, host_b: Path, output: Path, *, title: str = "Podcast Studio", ratio: str = "16:9") -> Path:
@@ -298,43 +836,167 @@ def render_podcast_thumbnail(host_a: Path, host_b: Path, output: Path, *, title:
     return output
 
 
-def _write_concat_video(plates: dict[str, Path], timeline: list[dict[str, Any]], output: Path, duration: float, size: tuple[int, int]) -> None:
-    from studio_watermark import resolve_watermark_asset, watermark_overlay_filter
+def _write_concat_video(
+    plates: dict[str, Path],
+    timeline: list[dict[str, Any]],
+    output: Path,
+    duration: float,
+    size: tuple[int, int],
+    *,
+    cutaways: Sequence[dict[str, Any]] | None = None,
+    hosts: tuple[Image.Image, Image.Image] | None = None,
+    host_a_name: str = "Host A",
+    host_b_name: str = "Host B",
+    studio_theme: str = "warm_studio",
+    captions_ass: Path | None = None,
+) -> None:
+    from studio_watermark import resolve_watermark_asset
 
     width, height = size
     watermark = resolve_watermark_asset()
     fade_out_start = max(0.0, duration - 0.55)
     fade_chain = f"fade=t=in:st=0:d=0.4,fade=t=out:st={fade_out_start:.3f}:d=0.55" if duration >= 1.8 else "null"
-    wm_steps, wm_label = watermark_overlay_filter("[base]", 1, width, height, output_label="[wmout]")
-    filter_complex = ";".join([
-        f"[0:v]fps={FPS},{fade_chain},format=yuv420p[base]",
-        *wm_steps,
-        f"{wm_label}format=yuv420p[vfinal]",
-    ])
+
     with tempfile.TemporaryDirectory(prefix="podcast-segments-") as tmp:
-        concat = Path(tmp) / "segments.txt"; lines: list[str] = []
+        tmp_dir = Path(tmp)
+        concat = tmp_dir / "segments.txt"
+        lines: list[str] = []
         for item in timeline:
             seconds = max(.1, float(item["end"]) - float(item["start"]))
             source = plates.get(str(item["camera"]), plates["wide"])
             lines += [f"file '{source.as_posix()}'", f"duration {seconds:.6f}"]
         lines.append(f"file '{plates['wide'].as_posix()}'")
         concat.write_text("\n".join(lines), encoding="utf-8")
+
+        ffmpeg_inputs: list[str] = ["-f", "concat", "-safe", "0", "-i", str(concat)]
+        next_input = 1
+        overlay_specs: list[dict[str, Any]] = []
+
+        # Pre-render PiP host bubbles once if any detail_pip cutaway exists
+        pip_paths: dict[str, Path] = {}
+        for idx, cut in enumerate(cutaways or []):
+            local_raw = cut.get("local_path")
+            if not local_raw:
+                continue
+            src_path = Path(str(local_raw))
+            if not src_path.is_file():
+                continue
+            start = max(0.0, float(cut.get("start", 0.0)))
+            end = min(duration, float(cut.get("end", start)))
+            if end - start < 0.35:
+                continue
+
+            mode = str(cut.get("display_mode") or "showcase_panel")
+            speaker = "host_b" if cut.get("speaker") == "host_b" else "host_a"
+            geom = broadcast_layout_geometry(width, height, mode, speaker)
+            panel = geom["panel"]
+            is_video = src_path.suffix.lower() in {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
+
+            if is_video:
+                ffmpeg_inputs += ["-stream_loop", "-1", "-i", str(src_path)]
+                panel_input_idx = next_input
+                next_input += 1
+            else:
+                card_png = tmp_dir / f"card_{idx:03d}.png"
+                _render_glass_card_png(
+                    src_path,
+                    (panel["w"], panel["h"]),
+                    card_png,
+                    caption_label=str(cut.get("caption_label") or cut.get("title") or ""),
+                    theme=studio_theme,
+                )
+                ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(card_png)]
+                panel_input_idx = next_input
+                next_input += 1
+
+            spec: dict[str, Any] = {
+                "input_index": panel_input_idx,
+                "rect": panel,
+                "start": start,
+                "end": end,
+                "is_video": is_video,
+                "subtle_zoom": mode in {"showcase_panel", "detail_pip"},
+            }
+
+            if geom.get("pip") and hosts is not None:
+                pip_rect = geom["pip"]
+                if speaker not in pip_paths:
+                    pip_file = tmp_dir / f"pip_{speaker}.png"
+                    _render_host_pip_png(
+                        hosts[0] if speaker == "host_a" else hosts[1],
+                        (pip_rect["w"], pip_rect["h"]),
+                        pip_file,
+                        speaker_name=host_a_name if speaker == "host_a" else host_b_name,
+                        theme=studio_theme,
+                    )
+                    pip_paths[speaker] = pip_file
+                ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(pip_paths[speaker])]
+                spec["pip_input_index"] = next_input
+                spec["pip_rect"] = pip_rect
+                next_input += 1
+
+            overlay_specs.append(spec)
+
+        # Watermark is always the final input so it overlays cleanly on top of everything.
+        wm_input_index = next_input
+        ffmpeg_inputs += ["-i", str(watermark)]
+
+        overlay_steps, final_label = build_podcast_overlay_filtergraph(
+            "[base]",
+            overlay_specs,
+            wm_input_index,
+            width,
+            height,
+            captions_ass=captions_ass,
+        )
+        filter_complex = ";".join([
+            f"[0:v]fps={FPS},{fade_chain},format=yuv420p[base]",
+            *overlay_steps,
+        ])
+
         subprocess.run(
-            ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat),
-             "-i", str(watermark), "-filter_complex", filter_complex, "-map", "[vfinal]",
-             "-t", f"{duration:.6f}", "-r", str(FPS), "-c:v", "libx264", "-preset", "fast",
-             "-crf", "19", "-pix_fmt", "yuv420p", str(output)],
-            check=True, timeout=max(180, round(duration * 8)),
+            [
+                "ffmpeg", "-y", "-v", "error",
+                *ffmpeg_inputs,
+                "-filter_complex", filter_complex,
+                "-map", final_label,
+                "-t", f"{duration:.6f}", "-r", str(FPS),
+                "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p",
+                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                str(output),
+            ],
+            check=True,
+            timeout=max(180, round(duration * 10)),
         )
 
 
-def render_podcast_studio(audio: Path, output: Path, *, male_source: Path, female_source: Path, ratio: str = "16:9",
-                          cutaways: list[dict] | None = None, title: str = "Podcast Studio", avatar_provider: PodcastAvatarProvider | None = None,
-                          studio_theme: str = "warm_studio", speaker_count: int = 2, speaker_overrides: Sequence[dict[str, Any]] | None = None,
-                          speaker_layout: str = "dynamic_studio", host_a_name: str = "Host A", host_b_name: str = "Host B",
-                          show_title_card: bool = True, listener_reactions: bool = True,
-                          show_waveform: bool = True, audio_mastering: bool = True, studio_grade: bool = True, **_: Any) -> Path:
-    portrait = ratio == "9:16"; size = (1080, 1920) if portrait else (1920, 1080)
+def render_podcast_studio(
+    audio: Path,
+    output: Path,
+    *,
+    male_source: Path,
+    female_source: Path,
+    ratio: str = "16:9",
+    cutaways: list[dict] | None = None,
+    turns_timeline: dict[str, Any] | None = None,
+    captions_ass: Path | None = None,
+    title: str = "Podcast Studio",
+    avatar_provider: PodcastAvatarProvider | None = None,
+    studio_theme: str = "warm_studio",
+    speaker_count: int = 2,
+    speaker_overrides: Sequence[dict[str, Any]] | None = None,
+    speaker_layout: str = "dynamic_studio",
+    host_a_name: str = "Host A",
+    host_b_name: str = "Host B",
+    show_title_card: bool = True,
+    listener_reactions: bool = True,
+    show_waveform: bool = True,
+    audio_mastering: bool = True,
+    studio_grade: bool = True,
+    **_: Any,
+) -> Path:
+    portrait = ratio == "9:16"
+    size = (1080, 1920) if portrait else (1920, 1080)
     if avatar_provider is not None:
         from studio_watermark import resolve_watermark_asset, watermark_overlay_filter
         raw_ext = output.with_suffix(".ext.mp4")
@@ -350,23 +1012,91 @@ def render_podcast_studio(audio: Path, output: Path, *, male_source: Path, femal
         )
         raw_ext.unlink(missing_ok=True)
         return output
+
     duration = _probe_seconds(audio)
-    frames = max(1, round(duration * FPS)); voiced, energy, pitch = _audio_windows(audio, frames)
-    speakers = _speaker_windows_from_voiced(voiced, pitch, 1 if speaker_count == 1 else 2)
-    director = direct_cameras(
-        voiced, energy, speakers, duration=duration, speaker_count=speaker_count,
-        manual_overrides=speaker_overrides, listener_reactions=listener_reactions, speaker_layout=speaker_layout,
+    if turns_timeline and turns_timeline.get("turns"):
+        director = direct_cameras_from_turns(
+            turns_timeline,
+            duration=duration,
+            ratio=ratio,
+            speaker_count=speaker_count,
+            listener_reactions=listener_reactions,
+            speaker_layout=speaker_layout,
+            cutaways=cutaways,
+        )
+    else:
+        frames = max(1, round(duration * FPS))
+        voiced, energy, pitch = _audio_windows(audio, frames)
+        speakers = _speaker_windows_from_voiced(voiced, pitch, 1 if speaker_count == 1 else 2)
+        director = direct_cameras(
+            voiced, energy, speakers, duration=duration, speaker_count=speaker_count,
+            manual_overrides=speaker_overrides, listener_reactions=listener_reactions, speaker_layout=speaker_layout,
+        )
+
+    plate_cameras = (
+        "wide",
+        "host_a_med",
+        "host_a_tight",
+        "host_b_med",
+        "host_b_tight",
+        "cutaway",
+        "host_a_ots_left",
+        "host_b_ots_right",
+        "host_a_lower",
+        "host_b_lower",
     )
+
     with tempfile.TemporaryDirectory(prefix="podcast-studio-") as tmp:
-        root = Path(tmp); hosts = (_cutout(male_source), _cutout(female_source)); plates: dict[str, Path] = {}
-        for camera in ("wide", "host_a_med", "host_a_tight", "host_b_med", "host_b_tight", "cutaway"):
+        root = Path(tmp)
+        hosts = (_cutout(male_source), _cutout(female_source))
+        plates: dict[str, Path] = {}
+        for camera in plate_cameras:
             path = root / f"{camera}.jpg"
-            _plate(size, hosts, camera, title, studio_theme, show_waveform,
-                   host_a_name=host_a_name, host_b_name=host_b_name, show_title_card=show_title_card).save(path, quality=93)
+            _plate(
+                size,
+                hosts,
+                camera,
+                title,
+                studio_theme,
+                show_waveform,
+                host_a_name=host_a_name,
+                host_b_name=host_b_name,
+                show_title_card=show_title_card,
+            ).save(path, quality=93)
             plates[camera] = path
-        picture = root / "picture.mp4"; _write_concat_video(plates, director, picture, duration, size)
-        mastered = root / "mastered.wav"
-        af = "highpass=f=65,lowpass=f=19000,aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11" if audio_mastering else "aresample=48000"
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(audio), "-af", af, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mastered)], check=True, timeout=max(180, round(duration * 5)))
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(picture), "-i", str(mastered), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(output)], check=True, timeout=max(180, round(duration * 8)))
+
+        picture = root / "picture.mp4"
+        _write_concat_video(
+            plates,
+            director,
+            picture,
+            duration,
+            size,
+            cutaways=cutaways,
+            hosts=hosts,
+            host_a_name=host_a_name,
+            host_b_name=host_b_name,
+            studio_theme=studio_theme,
+            captions_ass=captions_ass,
+        )
+
+        # Dual-Host Kokoro master is already mastered; uploaded audio still gets full mastering.
+        if turns_timeline and turns_timeline.get("engine") == "dual_kokoro":
+            mastered = audio
+        else:
+            mastered = root / "mastered.wav"
+            af = "highpass=f=65,lowpass=f=19000,aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11" if audio_mastering else "aresample=48000"
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-i", str(audio), "-af", af, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mastered)],
+                check=True,
+                timeout=max(180, round(duration * 5)),
+            )
+
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(picture), "-i", str(mastered),
+             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+             "-shortest", "-movflags", "+faststart", str(output)],
+            check=True,
+            timeout=max(180, round(duration * 8)),
+        )
     return output

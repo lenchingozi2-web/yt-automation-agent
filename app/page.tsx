@@ -11,7 +11,7 @@ import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
 import type { R2Asset } from "@/src/lib/studio-r2";
 import { normalizeCustomFillMode, unassignedStrictManualScenes } from "@/src/lib/studio-custom-match";
 import { Brand, Notice, PolicyLinks, SignIn, type Feedback } from "./components/studio-shell";
-import { Composer } from "./components/composer";
+import { Composer, type ComposerPodcastSettings } from "./components/composer";
 import { ProductionQueue, type RevisionInput } from "./components/production-queue";
 import { SceneEditor } from "./components/scene-editor";
 import { StudioOverview, type AiBudget, type StorageInfo } from "./components/studio-overview";
@@ -147,6 +147,10 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [r2Assets, setR2Assets] = useState<R2Asset[]>([]);
   const rememberAssets = useCallback((assets: R2Asset[]) => setR2Assets(assets), []);
+  const [verifiedPodcastAssetsCount, setVerifiedPodcastAssetsCount] = useState<number | null>(null);
+  const rememberPodcastAssetCounts = useCallback((counts: { total: number; verified: number; unverified: number }) => {
+    setVerifiedPodcastAssetsCount(counts.verified);
+  }, []);
   const actionLock = useRef(false);
   const draftId = useRef<string | null>(null);
   const request = useCallback(async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
@@ -306,17 +310,28 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     }
   }
 
-  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode, thumbnailMode: ThumbnailMode = "brand") {
+  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode, thumbnailMode: ThumbnailMode = "brand", podcastSettings?: ComposerPodcastSettings) {
     return action("generate", async () => {
       setTopic(prompt);
       const customFields = customCreation
         ? { template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode }
         : {};
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, ...customFields, thumbnail_mode: thumbnailMode, skip_source_verification: (customCreation || Boolean(aiSettings?.ai_cinema_mode)) && !podcastMode, ...aiSettings });
+      const podcastFields = podcastMode && podcastSettings
+        ? {
+            host_a_voice: podcastSettings.host_a_voice,
+            host_b_voice: podcastSettings.host_b_voice,
+            podcast_cutaway_mode: podcastSettings.podcast_cutaway_mode,
+            podcast_display_mode: podcastSettings.podcast_display_mode,
+            podcast_script_mode: podcastSettings.podcast_script_mode,
+            show_captions: true,
+          }
+        : {};
+      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, ...customFields, ...podcastFields, thumbnail_mode: thumbnailMode, skip_source_verification: (customCreation || Boolean(aiSettings?.ai_cinema_mode)) && !podcastMode, ...aiSettings });
       if (review || !result.video) {
         edit({
           ...aiSettings,
           ...normalizeDraft(result.draft),
+          ...podcastFields,
           thumbnail_mode: thumbnailMode,
           custom_creation: customCreation || podcastMode,
           podcast_mode: podcastMode,
@@ -351,8 +366,8 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
           (draft.podcast_mode !== true && draft.duration_seconds > MAX_VIDEO_SECONDS)) {
         throw new Error(`Set a target duration between 1 and ${MAX_VIDEO_MINUTES} minutes.`);
       }
-      if (draft.podcast_mode === true && (!draft.podcast_source_key || !draft.podcast_source_key.startsWith("podcasts/"))) {
-        throw new Error("Select an uploaded podcast audio file before approving this Podcast Studio render.");
+      if (draft.podcast_mode === true && draft.podcast_script_mode === "uploaded_audio" && (!draft.podcast_source_key || !draft.podcast_source_key.startsWith("podcasts/"))) {
+        throw new Error("Select an uploaded podcast audio file or switch to Dual-Host Kokoro script synthesis.");
       }
       if (draft.custom_creation === true && draft.podcast_mode !== true && normalizeCustomFillMode(draft.custom_fill_mode, draft.footage_fill_mode) === "strict_manual") {
         const missing = unassignedStrictManualScenes(draft.scenes);
@@ -378,15 +393,21 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         ai_fallback_on_cap: draft.ai_fallback_on_cap,
         ai_include_presenter: draft.ai_include_presenter,
       } : {};
+      const podcastFields = draft.podcast_mode === true ? {
+        host_a_voice: draft.host_a_voice,
+        host_b_voice: draft.host_b_voice,
+        podcast_cutaway_mode: draft.podcast_cutaway_mode || "verified_and_pixabay",
+        podcast_display_mode: draft.podcast_display_mode || "showcase_panel",
+        podcast_script_mode: draft.podcast_script_mode || "dual_kokoro",
+      } : {};
       const result = await post<GenerateResult>("/api/generate", { prompt: topic || draft.title, duration: draft.duration_seconds, format: draft.format,
         thumbnail_mode: draft.thumbnail_mode || "brand",
         custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
         custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,
         skip_source_verification: (draft.custom_creation === true || draft.ai_cinema_mode === true) && draft.podcast_mode !== true,
-        podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", ...aiFields });
-      edit({ ...aiFields, ...normalizeDraft(result.draft), thumbnail_mode: draft.thumbnail_mode || "brand", custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
-        custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,
-        podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only" });
+        ...podcastFields, ...aiFields });
+      edit({ ...aiFields, ...normalizeDraft(result.draft), ...podcastFields, thumbnail_mode: draft.thumbnail_mode || "brand", custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
+        custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode });
       setEditorFeedback({ kind: "success", message: "Script regenerated." });
     }, true);
   }
@@ -490,7 +511,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             </button>
           </div>
           <div hidden={assetsTab !== "podcast"}>
-            <PodcastAssetVault request={request} />
+            <PodcastAssetVault request={request} onCountsChange={rememberPodcastAssetCounts} />
           </div>
           <div hidden={assetsTab !== "r2"}>
             <R2AssetManager request={request} onAssets={rememberAssets} onCreatePodcast={createPodcastFromAsset} onDownloadRender={downloadRenderAsset} />
@@ -498,7 +519,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         </section>
         <section className="workspace-view" hidden={mobileSection !== "briefing"}><div className="panel briefing-shortcut"><Newspaper size={24} /><div><h2>Daily Briefing</h2><p>Choose a researched story, verify its sources, and send it to Create.</p></div><Link className="button button-primary" href="/briefing">Open briefing</Link></div></section>
         <section className="workspace-view" hidden={mobileSection !== "create"}>
-          <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} onOpenPodcastVault={() => { setAssetsTab("podcast"); setMobileSection("assets"); }} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
+          <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} onOpenPodcastVault={() => { setAssetsTab("podcast"); setMobileSection("assets"); }} verifiedPodcastAssetsCount={verifiedPodcastAssetsCount} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
         </section>
         <section className="workspace-view" hidden={mobileSection !== "queue"}>
           <ProductionQueue

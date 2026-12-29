@@ -13,7 +13,7 @@ This document records the agreed 4-phase production architecture for **LenxiQ St
 
 ---
 
-## Phase 1 — Semantic Podcast Asset Vault & AI Vision Auto-Labeler (Current)
+## Phase 1 — Semantic Podcast Asset Vault & AI Vision Auto-Labeler (Complete)
 
 **Goal:** Let the creator upload lecture models, anatomical diagrams, and histology slides from mobile or desktop into R2 (`podcast-assets/`), auto-draft rich medical metadata via Gemini Vision, manually review/edit strict `negative_tags`, and mark assets as `verified = true`.
 
@@ -32,16 +32,25 @@ This document records the agreed 4-phase production architecture for **LenxiQ St
 
 ---
 
-## Phase 2 — Dual-Host Kokoro Podcast Engine & 3-Tier Cutaway Hierarchy
+## Phase 2 — Dual-Host Kokoro Podcast Engine, Broadcast Cutaways & Bulk Asset Importer (Complete)
 
-**Goal:** Upgrade Podcast Studio into a crisp, dual-host educational video engine with isolated speaker tracks and medically safe visual cutaways.
+**Goal:** Make Script + Dual-Host Kokoro Voices the primary first-class Podcast Studio workflow, render broadcast-grade in-studio cutaways where hosts stay live on screen, and provide deterministic zero-LLM bulk asset ingestion.
 
-- **Audio Pipeline:**
-  - Dual-host Kokoro TTS synthesizing **male + female isolated speaker tracks** with clean timing manifests (`speaker_a` / `speaker_b` turn timestamps) and broadcast loudness normalization.
-- **Strict 3-Tier Visual Cutaway Hierarchy:**
-  1. **Tier 1 — Verified Lecture Asset:** Query `podcast_visual_assets` (`verified = true`) using the Phase 1 semantic matcher + strict `negative_tags` exclusion. Display clean `caption_label` overlay when cut in.
-  2. **Tier 2 — Contextual Pixabay:** Only when no verified lecture asset passes the confidence threshold and the beat benefits from safe general B-roll (avoiding inaccurate anatomical substitutes).
-  3. **Tier 3 — Podcast Hosts:** Return cleanly to the active studio host framing (establishing wide / active speaker camera) whenever neither Tier 1 nor Tier 2 is a confident match.
+- **Deterministic Bulk Asset Importer (`scripts/import-podcast-assets.mjs` + `src/lib/podcast-asset-import.ts`):**
+  - Ingests `.zip` archives or extracted folders containing `manifest.json` + `images/`.
+  - Strictly validates against Phase 1's `podcast_visual_assets` schema, extracts image dimensions, computes SHA-256 content hashes to deduplicate re-runs cleanly, uploads bytes ONLY to Cloudflare R2 under `podcast-assets/<organ_system_slug>/<category>/<slug>-<shortHash>.<ext>`, and upserts metadata with `verified: false` by default (`--dry-run` supported).
+- **Dual-Host Kokoro Podcast Engine (`studio_podcast_engine.py`):**
+  - Parses `HOST_A:` / `HOST_B:` dialogue scripts (plus optional `[ASSET: <uuid-or-title>]` / `[DISPLAY: ...]` cues and structured turn payloads).
+  - Synthesizes **isolated per-turn Kokoro WAV tracks** (`turn_001_host_a.wav`, `turn_002_host_b.wav`, ...) using selectable male + female Kokoro voices (`am_michael` + `af_heart` defaults), assembles a broadcast-normalized (`loudnorm`) master with natural conversational gaps (150–380 ms), emits turn-accurate synced ASS captions, and exports `turns_timeline.json` (ready for Phase 3 MuseTalk v1.5 lip-sync).
+  - Retains uploaded pre-generated podcast audio (`podcast_source_key`) as an optional fallback.
+- **Broadcast In-Studio Cutaways & Strict 3-Tier Hierarchy (`studio_podcast_cutaways.py` + `studio_podcast.py`):**
+  - **Tier 1 — Verified Podcast Asset:** Strict `verified = true`, `negative_tags` hard-block, high confidence score, `exclude_restricted = true` on public renders, increments `usage_count`.
+  - **Tier 2 — Contextual Pixabay B-Roll:** Broad intro/framing beats only (`popup_callout`, 3–6s) — NEVER substitutes generic stock for specific histology/anatomy concepts.
+  - **Tier 3 — Live Studio Anchor:** Clean dynamic studio camera cuts with zero overlays when no strict match exists.
+  - **3 Broadcast Display Modes** (provably clear of top-right LenxiQ watermark & bottom captions in both `16:9` and `9:16`):
+    1. `showcase_panel` (Over-the-Shoulder Showcase Panel — default)
+    2. `popup_callout` (Pop-Up Monitor Callout)
+    3. `detail_pip` (Full-Detail Zoom + Live Host PiP)
 
 ---
 

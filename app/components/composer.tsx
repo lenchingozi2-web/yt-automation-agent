@@ -1,6 +1,17 @@
 import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
-import { ArrowRight, Clapperboard, FileText, Layers, LoaderCircle, Mic, Monitor, Smartphone, Sparkles, WandSparkles, Zap } from "lucide-react";
-import { durationFromBrief, type CustomFillMode, type Draft, type ThumbnailMode } from "@/src/lib/studio";
+import { ArrowRight, CheckCircle2, Clapperboard, FileText, Layers, LoaderCircle, Mic, Monitor, Smartphone, Sparkles, WandSparkles, Zap } from "lucide-react";
+import {
+  DEFAULT_HOST_A_VOICE,
+  DEFAULT_HOST_B_VOICE,
+  KOKORO_FEMALE_VOICES,
+  KOKORO_MALE_VOICES,
+  durationFromBrief,
+  type CustomFillMode,
+  type Draft,
+  type PodcastCutawayMode,
+  type PodcastDisplayMode,
+  type ThumbnailMode,
+} from "@/src/lib/studio";
 import { parseFullScript } from "@/src/lib/studio-import";
 import { MAX_AI_CINEMA_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
 import { estimateModalVideo, MODAL_APP_HARD_CAP_USD, MODAL_SOFT_WARNING_USD } from "@/src/lib/studio-ai-budget";
@@ -9,15 +20,24 @@ import { normalizeCustomFillMode, toLegacyFootageFillMode } from "@/src/lib/stud
 
 const DURATIONS = [[60, "1m"], [90, "90s"], [180, "3m"], [300, "5m"], [480, "8m"], [600, "10m"], [720, "12m"], [900, "15m"], [1200, "20m"], [1500, "25m"], [1800, "30m"], [0, "Custom"]] as const;
 
-export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflowModeChange, onOpenPodcastVault }: {
+export type ComposerPodcastSettings = {
+  host_a_voice: string;
+  host_b_voice: string;
+  podcast_cutaway_mode: PodcastCutawayMode;
+  podcast_display_mode: PodcastDisplayMode;
+  podcast_script_mode: "dual_kokoro" | "uploaded_audio";
+};
+
+export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflowModeChange, onOpenPodcastVault, verifiedPodcastAssetsCount }: {
   id: string;
   busy: boolean;
   disabled: boolean;
-  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: CustomVideoTemplate, clipAudioMode?: ClipAudioMode, footageFillMode?: FootageFillMode, aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode, thumbnailMode?: ThumbnailMode) => Promise<boolean>;
+  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: CustomVideoTemplate, clipAudioMode?: ClipAudioMode, footageFillMode?: FootageFillMode, aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode, thumbnailMode?: ThumbnailMode, podcastSettings?: ComposerPodcastSettings) => Promise<boolean>;
   edit: (draft: Draft, notes?: string[]) => void;
   enrich: (draft: Draft, notes: string[]) => Promise<{draft: Draft; notes: string[]}>;
   onWorkflowModeChange?: (mode: "auto" | "cinema" | "custom" | "podcast") => void;
   onOpenPodcastVault?: () => void;
+  verifiedPodcastAssetsCount?: number | null;
 }) {
   const [mode, setMode] = useState<"generate" | "paste">("generate");
   const [format, setFormat] = useState<Draft["format"]>("16:9");
@@ -45,6 +65,10 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   const [styleBible, setStyleBible] = useState("Documentary realism: crisp optical focus, clean motivated lighting, deep rich blacks, crystal-clear air, expressive human faces and varied cinematic shot sizes.");
   const [fallbackOnCap, setFallbackOnCap] = useState(true);
   const [includePresenter, setIncludePresenter] = useState(false);
+  const [hostAVoice, setHostAVoice] = useState<string>(DEFAULT_HOST_A_VOICE);
+  const [hostBVoice, setHostBVoice] = useState<string>(DEFAULT_HOST_B_VOICE);
+  const [podcastCutawayMode, setPodcastCutawayMode] = useState<PodcastCutawayMode>("verified_and_pixabay");
+  const [podcastDisplayMode, setPodcastDisplayMode] = useState<PodcastDisplayMode>("showcase_panel");
   function chooseWorkflow(next: "auto" | "cinema" | "custom" | "podcast") {
     setWorkflowMode(next);
     if (next === "cinema") { setDuration(Math.min(duration || 180, MAX_AI_CINEMA_SECONDS)); setDurationChosen(true); }
@@ -53,6 +77,14 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   const request = useRef<{ signature: string; id: string } | null>(null);
   function importTemplate(event: ChangeEvent<HTMLInputElement>) { const file = event.target.files?.[0]; if (!file) return; void file.text().then((text) => { const next = validateTemplate(JSON.parse(text)); setTemplates((current) => [next, ...current.filter((item) => item.name !== next.name)]); setTemplate(next); setClipAudioMode(next.clip_audio_mode); setCustomFillMode(normalizeCustomFillMode(undefined, next.footage_fill_mode)); }).catch(() => setPasteError("That template JSON could not be imported.")); event.target.value = ""; }
   function exportTemplate() { const url = URL.createObjectURL(new Blob([JSON.stringify(template, null, 2)], { type: "application/json" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = template.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".json"; anchor.click(); URL.revokeObjectURL(url); }
+
+  const activePodcastSettings: ComposerPodcastSettings = {
+    host_a_voice: hostAVoice,
+    host_b_voice: hostBVoice,
+    podcast_cutaway_mode: podcastCutawayMode,
+    podcast_display_mode: podcastDisplayMode,
+    podcast_script_mode: "dual_kokoro",
+  };
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -67,7 +99,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         setPasteError("");
         // Explicit JSON drafts already contain creator-selected visual searches.
         const customFields = customCreation ? { template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode } : {};
-        const commonFields = { ...customFields, thumbnail_mode: thumbnailMode, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter };
+        const podcastFields = podcastMode ? { ...activePodcastSettings, show_captions: true } : {};
+        const commonFields = { ...customFields, ...podcastFields, thumbnail_mode: thumbnailMode, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter };
         if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit({ ...imported.drafts[0], ...commonFields }, imported.notes);
         else {
           try {
@@ -83,8 +116,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       return;
     }
     const safeSeconds = cinemaMode ? Math.min(seconds, MAX_AI_CINEMA_SECONDS) : seconds;
-    const needsReview = review || customCreation || cinemaMode;
-    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, customCreation ? template.name : "", customCreation ? clipAudioMode : "", customCreation ? customFillMode : "", aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter, thumbnailMode]);
+    const needsReview = review || customCreation || cinemaMode || podcastMode;
+    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, customCreation ? template.name : "", customCreation ? clipAudioMode : "", customCreation ? customFillMode : "", aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter, thumbnailMode, podcastMode ? activePodcastSettings : null]);
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() };
     const current = request.current;
     void generate(
@@ -101,6 +134,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       { ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter },
       customCreation ? customFillMode : undefined,
       thumbnailMode,
+      podcastMode ? activePodcastSettings : undefined,
     ).then((completed) => {
       if (completed && request.current === current) request.current = null;
     });
@@ -134,24 +168,92 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       <fieldset className="audio-mode-picker"><legend>Clip audio mode</legend><div className="duration-chips" role="group" aria-label="Clip audio mode">{([["keep_native", "Keep Native"], ["replace_tts", "Replace with AI Voice"], ["hybrid", "Hybrid"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={clipAudioMode === value} onClick={() => setClipAudioMode(value)}>{label}</button>)}</div><small>{clipAudioMode === "keep_native" ? "Use native clip audio when it exists." : clipAudioMode === "replace_tts" ? "Strip clip audio and use AI voice." : "Blend native audio with AI voice using short crossfades."}</small></fieldset>
       <fieldset className="audio-mode-picker"><legend>Unmatched scene fallback</legend><div className="duration-chips" role="group" aria-label="Unmatched scene fallback mode">{([["smart_pixabay", "Smart + Pixabay"], ["custom_only_cycle", "Custom only (Cycle)"], ["strict_manual", "Strict manual"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={customFillMode === value} onClick={() => setCustomFillMode(value)}>{label}</button>)}</div><small>{customFillMode === "smart_pixabay" ? "Semantically matches your R2 clips by label, tags & notes; fills unmatched scenes with topic-matched Pixabay stock." : customFillMode === "custom_only_cycle" ? "Uses only your R2 assets, intelligently cycling highest-scoring clips with varied framing when clips are fewer than scenes." : "Honors explicit assignments only and warns before rendering if any scene has no assigned asset."}</small></fieldset>
     </>}
-    {workflowMode === "podcast" && onOpenPodcastVault && (
-      <div className="podcast-vault-shortcut">
-        <div>
-          <strong>Semantic Podcast Asset Vault</strong>
-          <small>Upload &amp; verify histology slides, anatomy models, and diagrams with strict negative tags for cutaways.</small>
+    {workflowMode === "podcast" && (
+      <section className="cinema-controls podcast-studio-controls" aria-label="Podcast Studio controls">
+        <div className="podcast-vault-shortcut">
+          <div>
+            <strong className="podcast-vault-heading">
+              Dual-Host Kokoro Podcast Studio
+              {typeof verifiedPodcastAssetsCount === "number" && (
+                <span className={"pv-count-pill" + (verifiedPodcastAssetsCount > 0 ? " is-ready" : "")}>
+                  <CheckCircle2 size={12} aria-hidden="true" />
+                  {verifiedPodcastAssetsCount} verified {verifiedPodcastAssetsCount === 1 ? "slide" : "slides"} ready
+                </span>
+              )}
+            </strong>
+            <small>Synthesizes isolated male &amp; female Kokoro speaker tracks directly from your script (or use an optional uploaded audio file in Review).</small>
+          </div>
+          {onOpenPodcastVault && (
+            <button type="button" className="button button-secondary" onClick={onOpenPodcastVault}>
+              <Sparkles size={15} aria-hidden="true" /> Open Podcast Assets
+            </button>
+          )}
         </div>
-        <button type="button" className="button button-secondary" onClick={onOpenPodcastVault}>
-          <Sparkles size={15} aria-hidden="true" /> Open Podcast Assets
-        </button>
-      </div>
+        <div className="control-grid">
+          <label>
+            Host A voice <small>Male Kokoro</small>
+            <select aria-label="Host A male Kokoro voice" value={hostAVoice} onChange={(event) => setHostAVoice(event.target.value)}>
+              {KOKORO_MALE_VOICES.map((voice) => <option key={voice.id} value={voice.id}>{voice.label}</option>)}
+            </select>
+          </label>
+          <label>
+            Host B voice <small>Female Kokoro</small>
+            <select aria-label="Host B female Kokoro voice" value={hostBVoice} onChange={(event) => setHostBVoice(event.target.value)}>
+              {KOKORO_FEMALE_VOICES.map((voice) => <option key={voice.id} value={voice.id}>{voice.label}</option>)}
+            </select>
+          </label>
+        </div>
+        <fieldset className="audio-mode-picker">
+          <legend>Cutaway mode</legend>
+          <div className="duration-chips" role="group" aria-label="Podcast cutaway mode">
+            {([
+              ["verified_and_pixabay", "Strict Verified Assets + Pixabay"],
+              ["verified_only", "Verified Assets Only"],
+              ["hosts_only", "Studio Only"],
+            ] as const).map(([value, label]) => (
+              <button type="button" key={value} aria-pressed={podcastCutawayMode === value} onClick={() => setPodcastCutawayMode(value)}>{label}</button>
+            ))}
+          </div>
+          <small>
+            {podcastCutawayMode === "verified_and_pixabay"
+              ? "Tier 1 verified slides (strict negative-tag filter) -> Tier 2 Pixabay only on broad intro/framing beats -> Tier 3 live studio hosts."
+              : podcastCutawayMode === "verified_only"
+                ? "Uses only verified Podcast Assets that pass strict negative-tag checks; otherwise stays live on studio hosts."
+                : "No visual overlays — pure dynamic two-host studio camera direction."}
+          </small>
+        </fieldset>
+        <fieldset className="audio-mode-picker">
+          <legend>Default display style</legend>
+          <div className="duration-chips" role="group" aria-label="Default cutaway display style">
+            {([
+              ["showcase_panel", "Over-the-Shoulder Showcase"],
+              ["popup_callout", "Pop-Up Callout"],
+              ["detail_pip", "Detail + Host PiP"],
+            ] as const).map(([value, label]) => (
+              <button type="button" key={value} aria-pressed={podcastDisplayMode === value} onClick={() => setPodcastDisplayMode(value)}>{label}</button>
+            ))}
+          </div>
+          <small>
+            {podcastDisplayMode === "showcase_panel"
+              ? "Hosts stay live in the room while a crisp rounded glass showcase card appears beside (16:9) or above (9:16) the speaker."
+              : podcastDisplayMode === "popup_callout"
+                ? "Full studio stays visible with a compact upper monitor card clear of faces, captions, and watermark."
+                : "High-detail slide fills the safe detail canvas while the speaking host stays live in a rounded corner PiP bubble."}
+          </small>
+        </fieldset>
+      </section>
     )}
     <form onSubmit={submit}>
-      <label>{mode === "generate" ? (podcastMode ? "Podcast title or topic" : "Video brief") : "Your full video content — paste everything once"}
+      <label>{mode === "generate" ? (podcastMode ? "Podcast topic or HOST_A / HOST_B dialogue" : "Video brief") : "Your full video content — paste everything once"}
         {mode === "generate"
           ? <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} minLength={3} maxLength={4000} required
-              placeholder="Describe your video topic, paste a script, or drop key talking points..." />
+              placeholder={podcastMode
+                ? "Topic or dialogue script, e.g.:\nHOST_A: Let's inspect how tracheal epithelium clears mucus. [ASSET: Trachea H&E]\nHOST_B: Notice the apical cilia and goblet cells—never confuse it with stratified squamous..."
+                : "Describe your video topic, paste a script, or drop key talking points..."} />
           : <textarea value={script} onChange={(event) => setScript(event.target.value)} required
-              placeholder={"Title: My YouTube tutorial\nDuration: 20 minutes\nFormat: 16:9\nThumbnail: Build Your AI Engine\n\n## Scene 1 — Opening\nNarration:\nImagine making videos automatically...\nVisuals:\nA phone displaying a production dashboard\n\n## Scene 2 — How it works\nNarration:\nFirst, create a GitHub repository..."} rows={12} />}
+              placeholder={podcastMode
+                ? "Title: Respiratory Histology Deep Dive\nFormat: 16:9\n\n## Scene 1 — Trachea Slide\nNarration:\nHOST_A: Look at the pseudostratified ciliated columnar epithelium here. [ASSET: Trachea H&E]\nHOST_B: Every cell reaches the basement membrane, with goblet cells secreting mucus."
+                : "Title: My YouTube tutorial\nDuration: 20 minutes\nFormat: 16:9\nThumbnail: Build Your AI Engine\n\n## Scene 1 — Opening\nNarration:\nImagine making videos automatically...\nVisuals:\nA phone displaying a production dashboard\n\n## Scene 2 — How it works\nNarration:\nFirst, create a GitHub repository..."} rows={12} />}
       </label>
       {mode === "paste" && <p className="text-sm text-[var(--muted)]">One paste imports the title, narration, scenes, visual cues, description, tags, thumbnail text and duration. Up to 30 minutes of narration stays in ONE video with all scenes preserved. Your work is never published automatically.</p>}
       {mode === "paste" && pasteError && <p className="queue-warning" role="alert">{pasteError}</p>}
@@ -175,7 +277,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         {!podcastMode && <fieldset className="duration-picker"><legend>Approximate duration <small>{cinemaMode ? "1–10 min" : "up to 30 min"}</small></legend><div className="duration-chips scrollbar-none [&::-webkit-scrollbar]:hidden" role="group" aria-label="Approximate duration">
           {DURATIONS.filter(([value]) => !cinemaMode || (value > 0 && value <= MAX_AI_CINEMA_SECONDS)).map(([value, label]) => <button type="button" key={value} aria-pressed={duration === value} onClick={() => { setDurationChosen(true); setDuration(value); }}>{label}</button>)}
         </div></fieldset>}
-        {podcastMode ? <p className="workflow-help">Audio-driven · source length · no duration cap</p> : duration === 0 && <label>Minutes<input type="number" min="1" max={MAX_VIDEO_MINUTES} step="any" value={custom} onChange={(event) => setCustom(event.target.value)} required /></label>}
+        {podcastMode ? <p className="workflow-help">Dual-Host Kokoro script-driven (or optional uploaded audio) · no duration cap</p> : duration === 0 && <label>Minutes<input type="number" min="1" max={MAX_VIDEO_MINUTES} step="any" value={custom} onChange={(event) => setCustom(event.target.value)} required /></label>}
       </div>
       {mode === "generate" && !durationChosen && durationFromBrief(prompt) && durationFromBrief(prompt) !== duration &&
         <p className="text-sm text-[var(--muted)]">Using the duration in your brief. You can override it above.</p>}
@@ -187,6 +289,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
               thumbnail_mode: thumbnailMode,
               duration_seconds: duration || Math.round(Number(custom) * 60) || 180,
               custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off",
+              ...(podcastMode ? { ...activePodcastSettings, show_captions: true } : {}),
               ...(customCreation ? { template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode } : {}),
               scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
             })}>Start with a blank scene</button>}
