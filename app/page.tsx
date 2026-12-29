@@ -16,12 +16,14 @@ import { ProductionQueue, type RevisionInput } from "./components/production-que
 import { SceneEditor } from "./components/scene-editor";
 import { StudioOverview, type AiBudget, type StorageInfo } from "./components/studio-overview";
 import { R2AssetManager } from "./components/r2-asset-manager";
+import { PodcastAssetVault } from "./components/podcast-asset-vault";
 
 type Quota = { used: number; limit: number };
 type QueueData = { videos: StudioVideo[]; quota: Quota; version?: string | null };
 type QueueResponse = QueueData | { unchanged: true; version: string };
 type InstallEvent = Event & { prompt: () => Promise<unknown> };
 type MobileSection = "overview" | "create" | "assets" | "queue" | "briefing";
+type AssetsTab = "podcast" | "r2";
 
 function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit) => Promise<T>) {
   const [data, setData] = useState<QueueData | null>(null);
@@ -141,6 +143,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   const [editorFeedback, setEditorFeedback] = useState<Feedback | null>(null);
   const [workflowMode, setWorkflowMode] = useState<"auto" | "cinema" | "custom" | "podcast">("auto");
   const [mobileSection, setMobileSection] = useState<MobileSection>("overview");
+  const [assetsTab, setAssetsTab] = useState<AssetsTab>("podcast");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [r2Assets, setR2Assets] = useState<R2Asset[]>([]);
   const rememberAssets = useCallback((assets: R2Asset[]) => setR2Assets(assets), []);
@@ -478,11 +481,24 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             })} />
         </section>
         <section className="workspace-view" hidden={mobileSection !== "assets"}>
-          <R2AssetManager request={request} onAssets={rememberAssets} onCreatePodcast={createPodcastFromAsset} onDownloadRender={downloadRenderAsset} />
+          <div className="assets-subnav" role="group" aria-label="Asset library views">
+            <button type="button" aria-pressed={assetsTab === "podcast"} onClick={() => setAssetsTab("podcast")}>
+              Podcast Assets
+            </button>
+            <button type="button" aria-pressed={assetsTab === "r2"} onClick={() => setAssetsTab("r2")}>
+              Studio R2 Files
+            </button>
+          </div>
+          <div hidden={assetsTab !== "podcast"}>
+            <PodcastAssetVault request={request} />
+          </div>
+          <div hidden={assetsTab !== "r2"}>
+            <R2AssetManager request={request} onAssets={rememberAssets} onCreatePodcast={createPodcastFromAsset} onDownloadRender={downloadRenderAsset} />
+          </div>
         </section>
         <section className="workspace-view" hidden={mobileSection !== "briefing"}><div className="panel briefing-shortcut"><Newspaper size={24} /><div><h2>Daily Briefing</h2><p>Choose a researched story, verify its sources, and send it to Create.</p></div><Link className="button button-primary" href="/briefing">Open briefing</Link></div></section>
         <section className="workspace-view" hidden={mobileSection !== "create"}>
-          <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
+          <Composer id="compose" busy={busy === "generate"} disabled={busy !== null} generate={generate} onWorkflowModeChange={setWorkflowMode} onOpenPodcastVault={() => { setAssetsTab("podcast"); setMobileSection("assets"); }} edit={(next, notes) => { setTopic(""); importFull(next, notes); }} enrich={async (draft, notes) => post<{draft: Draft; notes: string[]}>("/api/import", {draft, notes})} />
         </section>
         <section className="workspace-view" hidden={mobileSection !== "queue"}>
           <ProductionQueue

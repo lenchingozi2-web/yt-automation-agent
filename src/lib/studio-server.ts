@@ -16,7 +16,7 @@ export class StudioRequestError extends Error {
   constructor(message: string, status: number) { super(message); this.status = status; }
 }
 
-export async function studioContext(request: Request): Promise<{ client: SupabaseClient; userId: string }> {
+export async function studioContext(request: Request): Promise<{ client: SupabaseClient; userId: string; userEmail: string }> {
   const auth = request.headers.get("authorization") || "";
   const jwt = /^Bearer (.+)$/i.exec(auth)?.[1];
   if (!jwt) throw new StudioAuthError();
@@ -36,6 +36,7 @@ export async function studioContext(request: Request): Promise<{ client: Supabas
   return {
     client: createClient(url(), role(), { auth: { autoRefreshToken: false, persistSession: false } }),
     userId: data.user.id,
+    userEmail: data.user.email.toLowerCase(),
   };
 }
 export async function studioClient(request: Request) {
