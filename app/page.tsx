@@ -5,7 +5,8 @@ import type { User } from "@supabase/supabase-js";
 import Link from "next/link";
 import { BarChart3, Clapperboard, Film, FolderOpen, LoaderCircle, Moon, Newspaper, Plus, Sun } from "lucide-react";
 import { getSupabaseClient } from "@/src/lib/supabase";
-import { DEFAULT_FEMALE_CO_HOST_AVATAR_KEY, DEFAULT_USER_HOST_AVATAR_KEY, normalizeDraft, normalizeVideo, toSafeMessage, type CustomFillMode, type Draft, type StudioVideo } from "@/src/lib/studio";
+import { DEFAULT_FEMALE_CO_HOST_AVATAR_KEY, DEFAULT_USER_HOST_AVATAR_KEY, normalizeDraft, normalizeVideo, toSafeMessage, type CustomFillMode, type Draft, type StudioVideo, type ThumbnailMode } from "@/src/lib/studio";
+import type { DownloadVariant } from "@/src/lib/studio-download";
 import { MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
 import type { R2Asset } from "@/src/lib/studio-r2";
 import { normalizeCustomFillMode, unassignedStrictManualScenes } from "@/src/lib/studio-custom-match";
@@ -134,6 +135,7 @@ function useWorkspace(user: User, request: <T>(path: string, init?: RequestInit)
 function Workspace({ user, install, signOut }: { user: User; install: (() => void) | null; signOut: () => Promise<void> }) {
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [topic, setTopic] = useState("");
   const [editorFeedback, setEditorFeedback] = useState<Feedback | null>(null);
@@ -207,6 +209,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
     const title = asset.display_name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim() || "Podcast Studio episode";
     setMobileSection("create");
     edit({ title, description: podcastDescription(title), tags: ["podcast"], format: "16:9", duration_seconds: 60,
+      thumbnail_mode: "brand",
       custom_creation: true, podcast_mode: true, podcast_source_key: asset.file_key,
       podcast_host_a_asset_key: DEFAULT_USER_HOST_AVATAR_KEY, podcast_host_b_asset_key: DEFAULT_FEMALE_CO_HOST_AVATAR_KEY,
       avatar_mode: "off", scenes: [{ scene_number: 1, narration: "Uploaded podcast audio", search_queries: [] }] });
@@ -236,13 +239,76 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
 
   type GenerateResult = { draft: Draft; video?: StudioVideo; message: string; note?: string };
   type RenderResult = { message: string; note?: string; video?: StudioVideo };
+  type DownloadUrlResult = { ok: true; download_url: string; filename: string; variant: DownloadVariant; source: "r2" | "supabase" };
 
-  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode) {
+  function triggerNativeDownload(downloadUrl: string, filename: string) {
+    const anchor = document.createElement("a");
+    anchor.href = downloadUrl;
+    anchor.download = filename;
+    anchor.rel = "noopener";
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    window.setTimeout(() => anchor.remove(), 1000);
+  }
+
+  async function downloadVideo(video: StudioVideo, variant: DownloadVariant = "review") {
+    const token = `${video.id}:${variant}`;
+    if (downloadingId) return;
+    setDownloadingId(token);
+    setFeedback(null);
+    try {
+      const result = await request<DownloadUrlResult>(
+        `/api/videos/download?id=${encodeURIComponent(video.id)}&variant=${encodeURIComponent(variant)}&mode=url`,
+      );
+      triggerNativeDownload(result.download_url, result.filename);
+      setFeedback({
+        kind: "success",
+        message: variant === "master" ? "Master download started." : "Video download started.",
+        detail: `Saving ${result.filename} to your device.`,
+      });
+    } catch (failure) {
+      setFeedback({
+        kind: "error",
+        message: toSafeMessage(failure, "This video file could not be downloaded. It may be missing or expired from storage."),
+      });
+    } finally {
+      setDownloadingId(null);
+    }
+  }
+
+  async function downloadRenderAsset(asset: R2Asset) {
+    const key = asset.key || asset.file_key;
+    if (downloadingId || !key) return;
+    setDownloadingId(`asset:${key}`);
+    setFeedback(null);
+    try {
+      const title = asset.label || asset.display_name || asset.filename;
+      const result = await request<DownloadUrlResult>(
+        `/api/videos/download?key=${encodeURIComponent(key)}&title=${encodeURIComponent(title)}&mode=url`,
+      );
+      triggerNativeDownload(result.download_url, result.filename);
+      setFeedback({
+        kind: "success",
+        message: "Render download started.",
+        detail: `Saving ${result.filename} to your device.`,
+      });
+    } catch (failure) {
+      setFeedback({
+        kind: "error",
+        message: toSafeMessage(failure, "That render file is missing or expired from R2 storage."),
+      });
+    } finally {
+      setDownloadingId(null);
+    }
+  }
+
+  async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode, thumbnailMode: ThumbnailMode = "brand") {
     return action("generate", async () => {
       setTopic(prompt);
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode, skip_source_verification: (customCreation || Boolean(aiSettings?.ai_cinema_mode)) && !podcastMode, ...aiSettings });
+      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode, thumbnail_mode: thumbnailMode, skip_source_verification: (customCreation || Boolean(aiSettings?.ai_cinema_mode)) && !podcastMode, ...aiSettings });
       if (review || !result.video) {
-        edit({ ...aiSettings, ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode ?? normalizeCustomFillMode(result.draft.custom_fill_mode, footageFillMode) });
+        edit({ ...aiSettings, ...normalizeDraft(result.draft), thumbnail_mode: thumbnailMode, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode ?? normalizeCustomFillMode(result.draft.custom_fill_mode, footageFillMode) });
         if (!review) {
           draftId.current = requestId;
           setEditorFeedback({ kind: "error", message: result.message, detail: result.note });
@@ -295,11 +361,12 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         ai_include_presenter: draft.ai_include_presenter,
       } : {};
       const result = await post<GenerateResult>("/api/generate", { prompt: topic || draft.title, duration: draft.duration_seconds, format: draft.format,
+        thumbnail_mode: draft.thumbnail_mode || "brand",
         custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
         custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,
         skip_source_verification: (draft.custom_creation === true || draft.ai_cinema_mode === true) && draft.podcast_mode !== true,
         podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", ...aiFields });
-      edit({ ...aiFields, ...normalizeDraft(result.draft), custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
+      edit({ ...aiFields, ...normalizeDraft(result.draft), thumbnail_mode: draft.thumbnail_mode || "brand", custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
         custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,
         podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only" });
       setEditorFeedback({ kind: "success", message: "Script regenerated." });
@@ -389,13 +456,14 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         <Notice feedback={feedback} dismiss={() => setFeedback(null)} />
         <section className="workspace-view" hidden={mobileSection !== "overview"}>
           <StudioOverview quota={data?.quota} storage={storage} storageLoading={storageLoading} error={!!error} busy={busy} aiBudget={aiBudget} aiBudgetError={aiBudgetError}
+            videos={data?.videos ?? []} downloadingId={downloadingId} onDownload={(video, variant) => void downloadVideo(video, variant)}
             refreshStorage={() => void refreshStorage()} cleanup={() => void action("cleanup", async () => {
               const result = await request<{ message: string }>("/api/storage", { method: "POST" });
               setFeedback({ kind: "success", message: result.message });
             })} />
         </section>
         <section className="workspace-view" hidden={mobileSection !== "assets"}>
-          <R2AssetManager request={request} onAssets={rememberAssets} onCreatePodcast={createPodcastFromAsset} />
+          <R2AssetManager request={request} onAssets={rememberAssets} onCreatePodcast={createPodcastFromAsset} onDownloadRender={downloadRenderAsset} />
         </section>
         <section className="workspace-view" hidden={mobileSection !== "briefing"}><div className="panel briefing-shortcut"><Newspaper size={24} /><div><h2>Daily Briefing</h2><p>Choose a researched story, verify its sources, and send it to Create.</p></div><Link className="button button-primary" href="/briefing">Open briefing</Link></div></section>
         <section className="workspace-view" hidden={mobileSection !== "create"}>
@@ -405,7 +473,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
           <ProductionQueue
             videos={data?.videos ?? []} loading={!data && !error}
             error={error} refreshing={refreshing} refresh={() => void refresh(true)}
-            busy={busy} retry={retry} cancelRender={cancelRender} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} changePromotion={changePromotion} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); setMobileSection("create"); edit(next); }} reuse={(video) => { setTopic(""); setMobileSection("create"); edit(normalizeDraft(video)); }}
+            busy={busy} retry={retry} cancelRender={cancelRender} retryThumbnail={retryThumbnail} deleteVideo={deleteVideo} downloadVideo={downloadVideo} downloadingId={downloadingId} changePromotion={changePromotion} revise={revise} feedback={feedback} createShort={(next) => { setTopic(""); setMobileSection("create"); edit(next); }} reuse={(video) => { setTopic(""); setMobileSection("create"); edit(normalizeDraft(video)); }}
           />
         </section>
       </main>

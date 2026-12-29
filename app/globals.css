@@ -796,3 +796,23 @@ html, body { max-width: 100%; overflow-x: clip; scroll-padding-top: 72px; }
   .scene-swap-trigger { grid-column: 1 / -1; width: 100%; }
   .scene-match-toolbar .button { width: 100%; }
 }
+
+/* Global thumbnail source selector, clarified presenter toggle, and mobile download surfaces */
+.checkbox-detailed { align-items: flex-start; gap: 10px; line-height: 1.4; }
+.checkbox-detailed input { margin-top: 3px; flex: none; }
+.checkbox-detailed span { display: grid; gap: 2px; min-width: 0; }
+.checkbox-detailed small { color: var(--muted); font-size: .75rem; font-weight: 420; line-height: 1.4; }
+.thumbnail-mode-picker { min-width: 0; border: 0; padding: 0; }
+.thumbnail-mode-picker legend { margin-bottom: 7px; font-size: .86rem; font-weight: 580; }
+.thumbnail-mode-picker small { display: block; margin-top: 4px; color: var(--muted); font-size: .74rem; line-height: 1.35; }
+.overview-download-row { grid-template-columns: minmax(0, 1fr) auto; }
+.overview-download-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.overview-download-actions .button { min-height: 36px; padding: 5px 10px; font-size: .76rem; white-space: nowrap; }
+@media (max-width: 767px) {
+  .folder-chips { display: flex; flex-wrap: wrap; gap: 6px; overflow: visible; }
+  .folder-chips button { flex: 1 1 calc(33.333% - 6px); min-width: 82px; padding-inline: 8px; font-size: .76rem; }
+  .overview-download-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .overview-download-actions { justify-content: flex-start; }
+  .overview-download-actions .button { min-height: 40px; }
+}
+

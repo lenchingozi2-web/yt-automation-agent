@@ -362,3 +362,153 @@ def create_thumbnail(source_video: Path | list[Path], headline: str, output: Pat
                   fill="#dff478" if index == len(lines) - 1 else "white",
                   stroke_width=4, stroke_fill="#071119")
     return save_thumbnail(result, output, ratio)
+
+
+def _probe_video_duration(source: Path) -> float:
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", str(source)],
+            check=True, capture_output=True, text=True, timeout=20,
+        )
+        duration = float(result.stdout.strip())
+        if math.isfinite(duration) and duration > 0:
+            return duration
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return 0.0
+
+
+def _caption_intervals(timeline: list[dict] | None) -> list[tuple[float, float]]:
+    """Collect absolute caption display intervals from a saved scene timeline."""
+    intervals: list[tuple[float, float]] = []
+    if not isinstance(timeline, list):
+        return intervals
+    stamp_re = re.compile(r"^(\d{2}):(\d{2}):(\d{2}),(\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2}),(\d{3})$")
+    offset = 0.0
+    for entry in timeline:
+        if not isinstance(entry, dict):
+            continue
+        start_base = float(entry.get("start")) if isinstance(entry.get("start"), (int, float)) else offset
+        captions = str(entry.get("captions") or "")
+        for line in captions.splitlines():
+            match = stamp_re.match(line.strip())
+            if not match:
+                continue
+            h1, m1, s1, ms1, h2, m2, s2, ms2 = map(int, match.groups())
+            a = start_base + h1 * 3600 + m1 * 60 + s1 + ms1 / 1000.0
+            b = start_base + h2 * 3600 + m2 * 60 + s2 + ms2 / 1000.0
+            if b > a:
+                intervals.append((a, b))
+        offset = start_base + float(entry.get("duration") or 0.0)
+    return intervals
+
+
+def _candidate_frame_timestamps(duration: float, timeline: list[dict] | None = None, count: int = 10) -> list[float]:
+    """Select clean representative timestamps avoiding intro/outro fades and scene cuts."""
+    if duration <= 1.2:
+        return [max(0.0, duration * 0.5)]
+    low = max(0.5, duration * 0.12)
+    high = max(low + 0.2, min(duration - 0.5, duration * 0.86))
+    cuts = []
+    if isinstance(timeline, list):
+        for entry in timeline:
+            if isinstance(entry, dict) and isinstance(entry.get("start"), (int, float)):
+                cuts.append(float(entry["start"]))
+    caption_spans = _caption_intervals(timeline)
+    step = (high - low) / max(1, count - 1)
+    candidates: list[tuple[int, float]] = []
+    for index in range(count):
+        ts = low + index * step
+        # Nudge away from scene cuts to avoid fade/transition boundaries.
+        for cut in cuts:
+            if abs(ts - cut) < 0.45:
+                nudged = cut + 0.65 if cut + 0.65 <= high else max(low, cut - 0.65)
+                ts = nudged
+                break
+        in_caption = any(start <= ts <= end for start, end in caption_spans)
+        candidates.append((1 if in_caption else 0, round(ts, 3)))
+    # Prefer caption-free timestamps first, while still evaluating all candidates.
+    candidates.sort(key=lambda pair: (pair[0], pair[1]))
+    seen: set[float] = set()
+    ordered: list[float] = []
+    for _, ts in candidates:
+        if ts not in seen:
+            seen.add(ts)
+            ordered.append(ts)
+    return ordered
+
+
+def _score_video_frame(image: Image.Image) -> float:
+    """Score sharpness, balanced exposure, color richness, and clean lower-third framing."""
+    probe_img = image.resize((240, 135) if image.width >= image.height else (135, 240), Image.Resampling.BILINEAR)
+    gray = ImageOps.grayscale(probe_img)
+    stats = ImageStat.Stat(gray)
+    mean_luma = stats.mean[0]
+    std_luma = stats.stddev[0]
+
+    # Reject solid black, near-black fade, or blown-out white frames strongly.
+    if mean_luma < 18 or mean_luma > 242 or std_luma < 7:
+        return -1000.0 + std_luma
+
+    w, h = gray.size
+    # Focus sharpness evaluation on the main subject area (upper 74% of frame).
+    subject_region = gray.crop((4, 4, w - 4, int(h * 0.74)))
+    subject_edges = ImageStat.Stat(subject_region.filter(ImageFilter.FIND_EDGES))
+    sharpness = subject_edges.mean[0] + 0.55 * subject_edges.stddev[0]
+
+    # Penalize caption-heavy lower third if lower band has disproportionately spiky white/black text edges.
+    lower_region = gray.crop((4, int(h * 0.74), w - 4, h - 4))
+    lower_edges = ImageStat.Stat(lower_region.filter(ImageFilter.FIND_EDGES)).mean[0]
+    caption_penalty = max(0.0, (lower_edges - subject_edges.mean[0] * 1.35) * 0.75)
+
+    # Measure color richness via HSV saturation so vivid frames beat washed-out grey transitions.
+    hsv = probe_img.convert("HSV")
+    sat_mean = ImageStat.Stat(hsv).mean[1]
+    exposure_penalty = max(0.0, 58.0 - mean_luma, mean_luma - 196.0) * 1.4
+
+    return (sharpness * 1.75) + (std_luma * 0.9) + (sat_mean * 0.22) - exposure_penalty - caption_penalty
+
+
+def extract_video_frame_thumbnail(
+    video_path: Path,
+    output: Path,
+    *,
+    ratio: str = "16:9",
+    timeline: list[dict] | None = None,
+) -> Path:
+    """Extract the sharpest, cleanest representative frame directly from a rendered video."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    size = thumbnail_size(ratio)
+    duration = _probe_video_duration(video_path)
+    timestamps = _candidate_frame_timestamps(duration, timeline=timeline, count=10)
+    snapshot = output.with_suffix(".autoframe.jpg")
+    best_image: Image.Image | None = None
+    best_score = -math.inf
+
+    for timestamp in timestamps:
+        snapshot.unlink(missing_ok=True)
+        try:
+            subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                 "-ss", f"{timestamp:.3f}", "-i", str(video_path),
+                 "-frames:v", "1", "-q:v", "2", str(snapshot)],
+                check=True, capture_output=True, timeout=25,
+            )
+            with Image.open(snapshot) as frame:
+                candidate = ImageOps.fit(frame.convert("RGB"), size, method=Image.Resampling.LANCZOS)
+            score = _score_video_frame(candidate)
+            if score > best_score:
+                best_score = score
+                best_image = candidate
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        finally:
+            snapshot.unlink(missing_ok=True)
+
+    if best_image is None:
+        raise ValueError("Could not extract a usable representative frame from the rendered video.")
+
+    # Subtle natural polish without obscuring or altering the real video frame.
+    polished = ImageEnhance.Color(ImageEnhance.Contrast(best_image).enhance(1.04)).enhance(1.05)
+    return save_thumbnail(polished, output, ratio)
