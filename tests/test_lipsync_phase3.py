@@ -114,6 +114,12 @@ class ModalMuseTalkWorkerTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.mt, cls.wan = _load_modal_modules()
 
+    def test_musetalk_engine_is_defined_in_module_global_scope(self) -> None:
+        cls_obj = self.wan.MuseTalkEngine
+        self.assertEqual(cls_obj.__qualname__, "MuseTalkEngine")
+        self.assertEqual(cls_obj.__module__, "modal_worker.wan_engine")
+        self.assertNotIn("<locals>", cls_obj.__qualname__)
+
     def test_payload_validation_and_authenticated_fastapi_endpoints(self) -> None:
         valid_payload = {
             "jobs": [

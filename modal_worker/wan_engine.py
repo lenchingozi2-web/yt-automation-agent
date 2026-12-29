@@ -24,9 +24,14 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from modal_worker.musetalk_engine import (  # noqa: E402
+    ALLOWED_MUSETALK_GPUS,
+    DEFAULT_MUSETALK_GPU,
+    MUSETALK_IMAGE,
+    MUSETALK_MODELS_ROOT,
+    MUSETALK_VOL,
+    MuseTalkRuntime,
     _attach_local_package,
     parse_lipsync_submit_payload,
-    register_musetalk_engine,
 )
 
 APP_NAME = "lenxiq-wan22-engine"
@@ -430,7 +435,36 @@ class Wan22Engine:
         return results
 
 
-MuseTalkEngine = register_musetalk_engine(app)
+@app.cls(
+    image=MUSETALK_IMAGE,
+    gpu=DEFAULT_MUSETALK_GPU if DEFAULT_MUSETALK_GPU in ALLOWED_MUSETALK_GPUS else "L4",
+    volumes={str(MUSETALK_MODELS_ROOT): MUSETALK_VOL},
+    cpu=4,
+    memory=16384,
+    scaledown_window=20,
+    max_containers=2,
+    timeout=300,
+    startup_timeout=600,
+    retries=0,
+    enable_memory_snapshot=True,
+)
+class MuseTalkEngine:
+    """One warm L4/T4 MuseTalk v1.5 worker processing selective speaking turns."""
+
+    @modal.enter(snap=True)
+    def prepare_cpu_snapshot(self) -> None:
+        self._runtime = MuseTalkRuntime()
+        self._runtime.prepare_cpu_snapshot()
+
+    @modal.enter(snap=False)
+    def load_models(self) -> None:
+        if getattr(self, "_runtime", None) is None:
+            self._runtime = MuseTalkRuntime()
+        self._runtime.load_models()
+
+    @modal.method()
+    def render_batch(self, jobs: list[dict]) -> list[dict]:
+        return self._runtime.render_batch(jobs)
 
 
 def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None, spawn_lipsync: Any = None):

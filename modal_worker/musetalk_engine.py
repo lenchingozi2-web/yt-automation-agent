@@ -74,8 +74,8 @@ MUSETALK_IMAGE = _attach_local_package(
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("ffmpeg", "libgl1", "libglib2.0-0")
     .pip_install(
-        "torch==2.8.0",
-        "torchvision==0.23.0",
+        "torch==2.6.0",
+        "torchvision==0.21.0",
         "diffusers==0.32.2",
         "transformers==4.49.0",
         "accelerate==1.4.0",
@@ -83,12 +83,12 @@ MUSETALK_IMAGE = _attach_local_package(
         "safetensors==0.5.3",
         "einops==0.8.1",
         "omegaconf==2.3.0",
-        "opencv-python-headless==4.11.0.86",
+        "opencv-python-headless==4.10.0.84",
         "mediapipe==0.10.21",
-        "librosa==0.11.0",
+        "librosa==0.10.2.post1",
         "soundfile==0.13.1",
-        "scipy==1.15.2",
-        "numpy==2.2.4",
+        "scipy==1.14.1",
+        "numpy==1.26.4",
         "Pillow==11.1.0",
         "httpx==0.28.1",
     )
@@ -501,268 +501,247 @@ def _prepare_audio_16k_wav(audio_path: Path, out_wav: Path) -> Path:
     return out_wav
 
 
-def register_musetalk_engine(app: modal.App) -> type:
-    """Register the budget-safe MuseTalk v1.5 Modal GPU class onto the shared Modal app."""
+class MuseTalkRuntime:
+    """Runtime implementation for one warm L4/T4 MuseTalk v1.5 worker container."""
 
-    @app.cls(
-        image=MUSETALK_IMAGE,
-        gpu=DEFAULT_MUSETALK_GPU if DEFAULT_MUSETALK_GPU in ALLOWED_MUSETALK_GPUS else "L4",
-        volumes={str(MUSETALK_MODELS_ROOT): MUSETALK_VOL},
-        cpu=4,
-        memory=16384,
-        scaledown_window=20,
-        max_containers=2,
-        timeout=300,
-        startup_timeout=600,
-        retries=0,
-        enable_memory_snapshot=True,
-    )
-    class MuseTalkEngine:
-        """One warm L4/T4 MuseTalk v1.5 worker processing selective speaking turns."""
+    def prepare_cpu_snapshot(self) -> None:
+        import torch  # noqa: F401
+        import diffusers  # noqa: F401
+        import transformers  # noqa: F401
+        import cv2  # noqa: F401
 
-        @modal.enter(snap=True)
-        def prepare_cpu_snapshot(self) -> None:
-            import torch  # noqa: F401
-            import diffusers  # noqa: F401
-            import transformers  # noqa: F401
-            import cv2  # noqa: F401
+    def load_models(self) -> None:
+        import torch
+        from diffusers import AutoencoderKL
+        from transformers import WhisperModel
 
-        @modal.enter(snap=False)
-        def load_models(self) -> None:
-            import torch
-            from diffusers import AutoencoderKL
-            from transformers import WhisperModel
+        gpu = DEFAULT_MUSETALK_GPU if DEFAULT_MUSETALK_GPU in ALLOWED_MUSETALK_GPUS else "L4"
+        self.gpu_type = gpu
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.dtype = torch.float16 if self.device.type == "cuda" else torch.float32
+        self.torch = torch
 
-            gpu = DEFAULT_MUSETALK_GPU if DEFAULT_MUSETALK_GPU in ALLOWED_MUSETALK_GPUS else "L4"
-            self.gpu_type = gpu
-            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-            self.dtype = torch.float16 if self.device.type == "cuda" else torch.float32
-            self.torch = torch
+        MUSETALK_VOL.reload()
+        paths = _ensure_musetalk_weights(MUSETALK_MODELS_ROOT)
+        self.model_paths = paths
 
-            MUSETALK_VOL.reload()
-            paths = _ensure_musetalk_weights(MUSETALK_MODELS_ROOT)
-            self.model_paths = paths
+        repo_str = str(paths["repo_dir"])
+        if repo_str not in sys.path:
+            sys.path.insert(0, repo_str)
 
-            repo_str = str(paths["repo_dir"])
-            if repo_str not in sys.path:
-                sys.path.insert(0, repo_str)
+        self.vae = AutoencoderKL.from_pretrained(
+            str(paths["vae_dir"]),
+            local_files_only=True,
+        ).to(device=self.device, dtype=self.dtype)
+        self.vae.eval()
 
-            self.vae = AutoencoderKL.from_pretrained(
-                str(paths["vae_dir"]),
-                local_files_only=True,
-            ).to(device=self.device, dtype=self.dtype)
-            self.vae.eval()
+        self.whisper = WhisperModel.from_pretrained(
+            str(paths["whisper_dir"]),
+            local_files_only=True,
+        ).to(device=self.device, dtype=self.dtype)
+        self.whisper.eval()
 
-            self.whisper = WhisperModel.from_pretrained(
-                str(paths["whisper_dir"]),
-                local_files_only=True,
-            ).to(device=self.device, dtype=self.dtype)
-            self.whisper.eval()
+        # Load MuseTalk v1.5 UNet + positional encoding from cached repo.
+        from musetalk.models.unet import PositionalEncoding, UNet2DConditionModel
 
-            # Load MuseTalk v1.5 UNet + positional encoding from cached repo.
-            from musetalk.models.unet import PositionalEncoding, UNet2DConditionModel
+        unet_config = json.loads(paths["config_path"].read_text(encoding="utf-8"))
+        self.unet = UNet2DConditionModel(**unet_config)
+        state = torch.load(str(paths["unet_path"]), map_location="cpu", weights_only=True)
+        self.unet.load_state_dict(state)
+        self.unet = self.unet.to(device=self.device, dtype=self.dtype)
+        self.unet.eval()
+        self.pe = PositionalEncoding(d_model=384).to(device=self.device, dtype=self.dtype)
+        self.timesteps = torch.tensor([0], device=self.device)
 
-            unet_config = json.loads(paths["config_path"].read_text(encoding="utf-8"))
-            self.unet = UNet2DConditionModel(**unet_config)
-            state = torch.load(str(paths["unet_path"]), map_location="cpu", weights_only=True)
-            self.unet.load_state_dict(state)
-            self.unet = self.unet.to(device=self.device, dtype=self.dtype)
-            self.unet.eval()
-            self.pe = PositionalEncoding(d_model=384).to(device=self.device, dtype=self.dtype)
-            self.timesteps = torch.tensor([0], device=self.device)
+        from musetalk.utils.audio_processor import AudioProcessor
+        self.audio_processor = AudioProcessor(feature_extractor_path=str(paths["whisper_dir"]))
 
-            from musetalk.utils.audio_processor import AudioProcessor
-            self.audio_processor = AudioProcessor(feature_extractor_path=str(paths["whisper_dir"]))
+    def _synthesize_face_crops(
+        self,
+        source_frames: list[Any],
+        bboxes: list[tuple[int, int, int, int]],
+        audio_wav_16k: Path,
+        *,
+        fps: int,
+        batch_size: int,
+    ) -> list[Any]:
+        """Run MuseTalk v1.5 latent UNet inference and blend lower-face crops cleanly."""
+        import cv2
+        import numpy as np
 
-        def _synthesize_face_crops(
-            self,
-            source_frames: list[Any],
-            bboxes: list[tuple[int, int, int, int]],
-            audio_wav_16k: Path,
-            *,
-            fps: int,
-            batch_size: int,
-        ) -> list[Any]:
-            """Run MuseTalk v1.5 latent UNet inference and blend lower-face crops cleanly."""
-            import cv2
-            import numpy as np
+        torch = self.torch
+        whisper_input_features, librosa_length = self.audio_processor.get_audio_feature(str(audio_wav_16k))
+        whisper_chunks = self.audio_processor.get_whisper_chunk(
+            whisper_input_features,
+            self.device,
+            self.dtype,
+            self.whisper,
+            librosa_length,
+            fps=fps,
+            audio_padding_length_left=2,
+            audio_padding_length_right=2,
+        )
 
-            torch = self.torch
-            whisper_input_features, librosa_length = self.audio_processor.get_audio_feature(str(audio_wav_16k))
-            whisper_chunks = self.audio_processor.get_whisper_chunk(
-                whisper_input_features,
-                self.device,
-                self.dtype,
-                self.whisper,
-                librosa_length,
-                fps=fps,
-                audio_padding_length_left=2,
-                audio_padding_length_right=2,
-            )
+        num_frames = min(len(source_frames), len(whisper_chunks))
+        if num_frames <= 0:
+            return source_frames
 
-            num_frames = min(len(source_frames), len(whisper_chunks))
-            if num_frames <= 0:
-                return source_frames
+        # Pre-encode source face latents (deduplicated for static host image plates).
+        latent_cache: dict[bytes, Any] = {}
+        latents_seq: list[Any] = []
+        for idx in range(num_frames):
+            frame = source_frames[idx]
+            x1, y1, x2, y2 = bboxes[idx]
+            crop = cv2.resize(frame[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)
+            cache_key = hashlib.blake2b(crop.tobytes(), digest_size=12).digest()
+            cached_latent = latent_cache.get(cache_key)
+            if cached_latent is None:
+                crop_t = torch.from_numpy(crop).permute(2, 0, 1).unsqueeze(0).to(self.device, dtype=self.dtype)
+                crop_t = (crop_t / 127.5) - 1.0
+                # Masked lower half + reference crop concatenated to 8-channel MuseTalk input.
+                masked_t = crop_t.clone()
+                masked_t[:, :, 128:, :] = 0.0
+                with torch.inference_mode():
+                    ref_lat = self.vae.encode(crop_t).latent_dist.mode() * self.vae.config.scaling_factor
+                    mask_lat = self.vae.encode(masked_t).latent_dist.mode() * self.vae.config.scaling_factor
+                cached_latent = torch.cat([mask_lat, ref_lat], dim=1)
+                latent_cache[cache_key] = cached_latent
+            latents_seq.append(cached_latent)
 
-            # Pre-encode source face latents (deduplicated for static host image plates).
-            latent_cache: dict[bytes, Any] = {}
-            latents_seq: list[Any] = []
-            for idx in range(num_frames):
-                frame = source_frames[idx]
-                x1, y1, x2, y2 = bboxes[idx]
-                crop = cv2.resize(frame[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)
-                cache_key = hashlib.blake2b(crop.tobytes(), digest_size=12).digest()
-                cached_latent = latent_cache.get(cache_key)
-                if cached_latent is None:
-                    crop_t = torch.from_numpy(crop).permute(2, 0, 1).unsqueeze(0).to(self.device, dtype=self.dtype)
-                    crop_t = (crop_t / 127.5) - 1.0
-                    # Masked lower half + reference crop concatenated to 8-channel MuseTalk input.
-                    masked_t = crop_t.clone()
-                    masked_t[:, :, 128:, :] = 0.0
-                    with torch.inference_mode():
-                        ref_lat = self.vae.encode(crop_t).latent_dist.mode() * self.vae.config.scaling_factor
-                        mask_lat = self.vae.encode(masked_t).latent_dist.mode() * self.vae.config.scaling_factor
-                    cached_latent = torch.cat([mask_lat, ref_lat], dim=1)
-                    latent_cache[cache_key] = cached_latent
-                latents_seq.append(cached_latent)
+        out_frames: list[Any] = []
+        with torch.inference_mode():
+            for start in range(0, num_frames, batch_size):
+                end = min(num_frames, start + batch_size)
+                latent_batch = torch.cat(latents_seq[start:end], dim=0)
+                whisper_batch = torch.stack(list(whisper_chunks[start:end]), dim=0).to(self.device, dtype=self.dtype)
+                audio_feat = self.pe(whisper_batch)
+                pred_latents = self.unet(latent_batch, self.timesteps, encoder_hidden_states=audio_feat).sample
+                decoded = self.vae.decode((pred_latents / self.vae.config.scaling_factor).to(self.vae.dtype)).sample
+                decoded = ((decoded / 2.0 + 0.5).clamp(0.0, 1.0) * 255.0).permute(0, 2, 3, 1).to(torch.uint8).cpu().numpy()
+                for offset, pred_rgb in enumerate(decoded):
+                    idx = start + offset
+                    blended = blend_lipsync_face(source_frames[idx], pred_rgb, bboxes[idx])
+                    out_frames.append(blended)
 
-            out_frames: list[Any] = []
-            with torch.inference_mode():
-                for start in range(0, num_frames, batch_size):
-                    end = min(num_frames, start + batch_size)
-                    latent_batch = torch.cat(latents_seq[start:end], dim=0)
-                    whisper_batch = torch.stack(list(whisper_chunks[start:end]), dim=0).to(self.device, dtype=self.dtype)
-                    audio_feat = self.pe(whisper_batch)
-                    pred_latents = self.unet(latent_batch, self.timesteps, encoder_hidden_states=audio_feat).sample
-                    decoded = self.vae.decode((pred_latents / self.vae.config.scaling_factor).to(self.vae.dtype)).sample
-                    decoded = ((decoded / 2.0 + 0.5).clamp(0.0, 1.0) * 255.0).permute(0, 2, 3, 1).to(torch.uint8).cpu().numpy()
-                    for offset, pred_rgb in enumerate(decoded):
-                        idx = start + offset
-                        blended = blend_lipsync_face(source_frames[idx], pred_rgb, bboxes[idx])
-                        out_frames.append(blended)
+        # Pad tail cleanly if source had 1 extra frame due to rounding.
+        while len(out_frames) < len(source_frames):
+            out_frames.append(out_frames[-1] if out_frames else source_frames[len(out_frames)])
+        return out_frames
 
-            # Pad tail cleanly if source had 1 extra frame due to rounding.
-            while len(out_frames) < len(source_frames):
-                out_frames.append(out_frames[-1] if out_frames else source_frames[len(out_frames)])
-            return out_frames
+    def render_batch(self, jobs: list[dict]) -> list[dict]:
+        if not isinstance(jobs, list) or not jobs or len(jobs) > MAX_LIPSYNC_JOBS_PER_BATCH:
+            raise ValueError(f"jobs must contain between 1 and {MAX_LIPSYNC_JOBS_PER_BATCH} lip-sync turns.")
+        validated = [validate_lipsync_job(job) for job in jobs]
+        results: list[dict[str, Any]] = []
+        gpu_type = getattr(self, "gpu_type", DEFAULT_MUSETALK_GPU)
 
-        @modal.method()
-        def render_batch(self, jobs: list[dict]) -> list[dict]:
-            if not isinstance(jobs, list) or not jobs or len(jobs) > MAX_LIPSYNC_JOBS_PER_BATCH:
-                raise ValueError(f"jobs must contain between 1 and {MAX_LIPSYNC_JOBS_PER_BATCH} lip-sync turns.")
-            validated = [validate_lipsync_job(job) for job in jobs]
-            results: list[dict[str, Any]] = []
-            gpu_type = getattr(self, "gpu_type", DEFAULT_MUSETALK_GPU)
+        for job in validated:
+            gpu_seconds = 0.0
+            width = 0
+            height = 0
+            frame_count = 0
+            duration_sec = 0.0
+            with tempfile.TemporaryDirectory(prefix="lenxiq-musetalk-") as tmp:
+                work = Path(tmp)
+                try:
+                    src_ext = Path(urlsplit(job["source_url"]).path).suffix.lower() or (".png" if job.get("source_kind") == "image" else ".mp4")
+                    aud_ext = Path(urlsplit(job["audio_url"]).path).suffix.lower() or ".wav"
+                    src_path = _download_input(job["source_url"], work / f"source{src_ext}", MAX_SOURCE_BYTES)
+                    aud_path = _download_input(job["audio_url"], work / f"audio{aud_ext}", MAX_AUDIO_BYTES)
+                    wav_16k = _prepare_audio_16k_wav(aud_path, work / "audio_16k.wav")
+                    duration_sec = _probe_audio_duration(wav_16k)
+                    fps = int(job["fps"])
+                    target_frames = max(1, int(round(duration_sec * fps)))
+                    frames, width, height = _read_source_frames(
+                        src_path, job.get("source_kind"), target_frames=target_frames, fps=fps,
+                    )
 
-            for job in validated:
-                gpu_seconds = 0.0
-                width = 0
-                height = 0
-                frame_count = 0
-                duration_sec = 0.0
-                with tempfile.TemporaryDirectory(prefix="lenxiq-musetalk-") as tmp:
-                    work = Path(tmp)
-                    try:
-                        src_ext = Path(urlsplit(job["source_url"]).path).suffix.lower() or (".png" if job.get("source_kind") == "image" else ".mp4")
-                        aud_ext = Path(urlsplit(job["audio_url"]).path).suffix.lower() or ".wav"
-                        src_path = _download_input(job["source_url"], work / f"source{src_ext}", MAX_SOURCE_BYTES)
-                        aud_path = _download_input(job["audio_url"], work / f"audio{aud_ext}", MAX_AUDIO_BYTES)
-                        wav_16k = _prepare_audio_16k_wav(aud_path, work / "audio_16k.wav")
-                        duration_sec = _probe_audio_duration(wav_16k)
-                        fps = int(job["fps"])
-                        target_frames = max(1, int(round(duration_sec * fps)))
-                        frames, width, height = _read_source_frames(
-                            src_path, job.get("source_kind"), target_frames=target_frames, fps=fps,
-                        )
-
-                        # Detect frontal face cleanly; skip GPU diffusion immediately if absent.
-                        first_bbox = detect_frontal_face_bbox(frames[0], bbox_shift=int(job["bbox_shift"]))
-                        if first_bbox is None:
-                            results.append({
-                                "turn_id": job["turn_id"],
-                                "status": "no_face",
-                                "gpu_type": gpu_type,
-                                "gpu_seconds": 0.0,
-                                "estimated_cost_usd": 0.0,
-                                "width": width,
-                                "height": height,
-                                "frames": 0,
-                                "fps": fps,
-                                "duration_sec": round(duration_sec, 3),
-                                "face_detected": False,
-                                "error": "No clear frontal human face detected in source clip.",
-                            })
-                            continue
-
-                        if job.get("source_kind") == "image" or src_ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
-                            bboxes = [first_bbox] * len(frames)
-                        else:
-                            bboxes = []
-                            last_box = first_bbox
-                            for idx, fr in enumerate(frames):
-                                # Track smoothly every 3rd frame for moving AI Cinema subjects.
-                                if idx % 3 == 0:
-                                    detected = detect_frontal_face_bbox(fr, bbox_shift=int(job["bbox_shift"]))
-                                    if detected is not None:
-                                        last_box = detected
-                                bboxes.append(last_box)
-
-                        started = time.perf_counter()
-                        if self.device.type == "cuda":
-                            start_ev = self.torch.cuda.Event(enable_timing=True)
-                            end_ev = self.torch.cuda.Event(enable_timing=True)
-                            start_ev.record()
-                            synced = self._synthesize_face_crops(
-                                frames, bboxes, wav_16k, fps=fps, batch_size=int(job["batch_size"]),
-                            )
-                            self.torch.cuda.synchronize()
-                            end_ev.record()
-                            self.torch.cuda.synchronize()
-                            gpu_seconds = float(start_ev.elapsed_time(end_ev)) / 1000.0
-                        else:
-                            synced = self._synthesize_face_crops(
-                                frames, bboxes, wav_16k, fps=fps, batch_size=int(job["batch_size"]),
-                            )
-                            gpu_seconds = time.perf_counter() - started
-
-                        frame_count = len(synced)
-                        out_mp4 = work / "lipsync.mp4"
-                        encode_lipsync_h264(synced, out_mp4, width, height, fps)
-                        status = "dry_run" if job["dry_run"] else "uploaded"
-                        if not job["dry_run"]:
-                            _upload_r2(job, out_mp4)
-
+                    # Detect frontal face cleanly; skip GPU diffusion immediately if absent.
+                    first_bbox = detect_frontal_face_bbox(frames[0], bbox_shift=int(job["bbox_shift"]))
+                    if first_bbox is None:
                         results.append({
                             "turn_id": job["turn_id"],
-                            "status": status,
+                            "status": "no_face",
                             "gpu_type": gpu_type,
-                            "gpu_seconds": round(gpu_seconds, 3),
-                            "estimated_cost_usd": estimate_gpu_cost_usd(gpu_seconds, gpu_type),
+                            "gpu_seconds": 0.0,
+                            "estimated_cost_usd": 0.0,
                             "width": width,
                             "height": height,
-                            "frames": frame_count,
+                            "frames": 0,
                             "fps": fps,
                             "duration_sec": round(duration_sec, 3),
-                            "face_detected": True,
-                            "error": None,
-                        })
-                    except Exception as error:
-                        if getattr(self, "device", None) is not None and getattr(self.device, "type", "") == "cuda":
-                            self.torch.cuda.empty_cache()
-                        results.append({
-                            "turn_id": job["turn_id"],
-                            "status": "failed",
-                            "gpu_type": gpu_type,
-                            "gpu_seconds": round(gpu_seconds, 3),
-                            "estimated_cost_usd": estimate_gpu_cost_usd(gpu_seconds, gpu_type),
-                            "width": width,
-                            "height": height,
-                            "frames": frame_count,
-                            "fps": int(job.get("fps", DEFAULT_LIPSYNC_FPS)),
-                            "duration_sec": round(duration_sec, 3),
                             "face_detected": False,
-                            "error": _safe_error_message(error, limit=1000),
+                            "error": "No clear frontal human face detected in source clip.",
                         })
-            return results
+                        continue
 
-    return MuseTalkEngine
+                    if job.get("source_kind") == "image" or src_ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
+                        bboxes = [first_bbox] * len(frames)
+                    else:
+                        bboxes = []
+                        last_box = first_bbox
+                        for idx, fr in enumerate(frames):
+                            # Track smoothly every 3rd frame for moving AI Cinema subjects.
+                            if idx % 3 == 0:
+                                detected = detect_frontal_face_bbox(fr, bbox_shift=int(job["bbox_shift"]))
+                                if detected is not None:
+                                    last_box = detected
+                            bboxes.append(last_box)
+
+                    started = time.perf_counter()
+                    if self.device.type == "cuda":
+                        start_ev = self.torch.cuda.Event(enable_timing=True)
+                        end_ev = self.torch.cuda.Event(enable_timing=True)
+                        start_ev.record()
+                        synced = self._synthesize_face_crops(
+                            frames, bboxes, wav_16k, fps=fps, batch_size=int(job["batch_size"]),
+                        )
+                        self.torch.cuda.synchronize()
+                        end_ev.record()
+                        self.torch.cuda.synchronize()
+                        gpu_seconds = float(start_ev.elapsed_time(end_ev)) / 1000.0
+                    else:
+                        synced = self._synthesize_face_crops(
+                            frames, bboxes, wav_16k, fps=fps, batch_size=int(job["batch_size"]),
+                        )
+                        gpu_seconds = time.perf_counter() - started
+
+                    frame_count = len(synced)
+                    out_mp4 = work / "lipsync.mp4"
+                    encode_lipsync_h264(synced, out_mp4, width, height, fps)
+                    status = "dry_run" if job["dry_run"] else "uploaded"
+                    if not job["dry_run"]:
+                        _upload_r2(job, out_mp4)
+
+                    results.append({
+                        "turn_id": job["turn_id"],
+                        "status": status,
+                        "gpu_type": gpu_type,
+                        "gpu_seconds": round(gpu_seconds, 3),
+                        "estimated_cost_usd": estimate_gpu_cost_usd(gpu_seconds, gpu_type),
+                        "width": width,
+                        "height": height,
+                        "frames": frame_count,
+                        "fps": fps,
+                        "duration_sec": round(duration_sec, 3),
+                        "face_detected": True,
+                        "error": None,
+                    })
+                except Exception as error:
+                    if getattr(self, "device", None) is not None and getattr(self.device, "type", "") == "cuda":
+                        self.torch.cuda.empty_cache()
+                    results.append({
+                        "turn_id": job["turn_id"],
+                        "status": "failed",
+                        "gpu_type": gpu_type,
+                        "gpu_seconds": round(gpu_seconds, 3),
+                        "estimated_cost_usd": estimate_gpu_cost_usd(gpu_seconds, gpu_type),
+                        "width": width,
+                        "height": height,
+                        "frames": frame_count,
+                        "fps": int(job.get("fps", DEFAULT_LIPSYNC_FPS)),
+                        "duration_sec": round(duration_sec, 3),
+                        "face_detected": False,
+                        "error": _safe_error_message(error, limit=1000),
+                    })
+        return results
