@@ -63,7 +63,7 @@ export async function POST(request: Request) {
     const customFillMode = customCreation
       ? normalizeCustomFillMode(body.custom_fill_mode, body.footage_fill_mode || (body.template && typeof body.template === "object" ? (body.template as Record<string, unknown>).footage_fill_mode : undefined))
       : undefined;
-    let draft: Draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story, customCreation && body.skip_source_verification === true),
+    let draft: Draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story, (customCreation || aiCinemaMode) && body.skip_source_verification === true),
       custom_creation: body.custom_creation === true || body.podcast_mode === true,
       podcast_mode: podcastMode,
       podcast_cutaway_mode: body.podcast_cutaway_mode === "sparse_cutaways" ? "sparse_cutaways" : "hosts_only",
@@ -121,7 +121,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, draft, message: "Script generated. The render could not be queued.", note: toSafeMessage(error) });
     }
   } catch (error) {
-    console.error("Studio script generation failed", { stage, error });
-    return NextResponse.json(errorResponse(error, stage), { status: statusFor(error) });
+    const step = error && typeof error === "object" && "step" in error && typeof (error as { step?: unknown }).step === "string"
+      ? `${stage}:${(error as { step: string }).step}`
+      : stage;
+    console.error("Studio script generation failed", { stage: step, error });
+    return NextResponse.json(errorResponse(error, step), { status: statusFor(error) });
   }
 }

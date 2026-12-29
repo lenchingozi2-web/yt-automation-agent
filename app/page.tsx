@@ -240,7 +240,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
   async function generate(prompt: string, duration: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: Draft["template"], clipAudioMode?: Draft["clip_audio_mode"], footageFillMode?: Draft["footage_fill_mode"], aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode) {
     return action("generate", async () => {
       setTopic(prompt);
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode, skip_source_verification: customCreation && !podcastMode, ...aiSettings });
+      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode, skip_source_verification: (customCreation || Boolean(aiSettings?.ai_cinema_mode)) && !podcastMode, ...aiSettings });
       if (review || !result.video) {
         edit({ ...aiSettings, ...normalizeDraft(result.draft), custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, template, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode ?? normalizeCustomFillMode(result.draft.custom_fill_mode, footageFillMode) });
         if (!review) {
@@ -297,6 +297,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
       const result = await post<GenerateResult>("/api/generate", { prompt: topic || draft.title, duration: draft.duration_seconds, format: draft.format,
         custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
         custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,
+        skip_source_verification: (draft.custom_creation === true || draft.ai_cinema_mode === true) && draft.podcast_mode !== true,
         podcast_cutaway_mode: draft.podcast_cutaway_mode || "hosts_only", ...aiFields });
       edit({ ...aiFields, ...normalizeDraft(result.draft), custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
         custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,

@@ -44,7 +44,10 @@ export async function studioClient(request: Request) {
 export function statusFor(error: unknown) {
   if (error instanceof StudioAuthError) return 401;
   if (error instanceof StudioRequestError) return error.status;
-  const value = error as { code?: string; status?: number } | null;
+  const value = error as { code?: string; status?: number; step?: string } | null;
+  if (typeof value?.step === "string" && Number.isInteger(value?.status) && Number(value?.status) >= 400 && Number(value?.status) <= 599) {
+    return Number(value.status);
+  }
   return ["MODAL_LEDGER_MIGRATION_REQUIRED", "MODAL_BUDGET_CONFIGURATION_MISSING"].includes(value?.code || "") &&
     Number.isInteger(value?.status) && Number(value?.status) >= 400 && Number(value?.status) <= 599 ? Number(value?.status) : 500;
 }
