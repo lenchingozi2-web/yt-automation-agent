@@ -2,6 +2,7 @@ import { useDeferredValue, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { ArrowUpRight, Clapperboard, Download, Film, LoaderCircle, Megaphone, Play, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { canRetryYouTubeThumbnail, groupProductions, promotionAvailable, promotionPending, youtubePublishAction, youtubeStudioUrl, type Draft, type RevisionMode, type StudioVideo } from "@/src/lib/studio";
+import type { DownloadVariant } from "@/src/lib/studio-download";
 import { communityPostFor, formatLagosPublishInput, formatYouTubeTime, parseLagosPublishTime, teaserDraft } from "@/src/lib/studio-growth";
 import { Modal, Notice, type Feedback } from "./studio-shell";
 import { StudioPicker } from "./studio-picker";
@@ -43,12 +44,6 @@ function videoState(video: StudioVideo) {
   if (video.publish_status === "retry") return { label: "Upload retry scheduled", tone: "error", filter: "Attention" };
   if (video.video_url && !video.publish_approved_at) return { label: "Ready for review", tone: "success", filter: "Ready for Review" };
   return { label: "MP4 ready", tone: "success", filter: "Ready for Review" };
-}
-
-function downloadUrl(video: StudioVideo) {
-  const url = new URL(video.video_url!, window.location.origin);
-  url.searchParams.set("download", (video.title || "studio-video").replace(/[^a-z0-9_-]/gi, "-").slice(0, 60) + ".mp4");
-  return url.href;
 }
 
 function formattedDuration(video: StudioVideo) {
@@ -124,9 +119,11 @@ function RevisionForm({ video, busy, submit }: {
   </form>;
 }
 
-function Preview({ video, close, approve, revise, retryThumbnail, promote, busy, feedback, latest, editable }: {
+function Preview({ video, close, approve, revise, retryThumbnail, promote, downloadVideo, downloadingId, busy, feedback, latest, editable }: {
   video: StudioVideo; close: () => void; approve: (publishAt?: string) => Promise<boolean>;
   promote: () => void;
+  downloadVideo: (video: StudioVideo, variant?: DownloadVariant) => Promise<void>;
+  downloadingId: string | null;
   revise: (input: RevisionInput) => Promise<boolean>; retryThumbnail: () => Promise<boolean>; busy: boolean; feedback: Feedback | null;
   latest: boolean; editable: boolean;
 }) {
@@ -148,6 +145,9 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
     : publishAction === "approve" ? "Approve & publish on YouTube" : "Retry YouTube upload";
   const scheduled = video.publish_at && Date.parse(video.publish_at) > openedAt;
   const releaseInvalid = showSchedule && (!release || Date.parse(release) < openedAt + 15 * 60_000);
+  const downloadingReview = downloadingId === `${video.id}:review`;
+  const downloadingMaster = downloadingId === `${video.id}:master`;
+  const canDownload = video.status === "completed" && (Boolean(video.video_url) || Boolean(video.has_full_quality_master));
   async function send() {
     setAttempted(true);
     if (await approve(release)) setConfirming(false);
@@ -169,7 +169,7 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
       {video.video_url && video.preview_resolution && video.preview_resolution < 1080 && <p className="review-note" role="status">
         <strong>Review proxy: {video.preview_resolution}p.</strong> The browser preview is storage-compressed. Final render: {video.has_full_quality_master ? "1080p master" : "same as review proxy"}.
         {video.has_full_quality_master
-          ? " The original-resolution master is stored separately for your approved YouTube upload. Downloading this review copy does not download the full-quality master."
+          ? " Use Download Master below to save the full-resolution MP4 directly to your device."
           : " Review its resolution before approving any upload."}
       </p>}
       {!!video.scene_times?.length && video.video_url && <label className="preview-scenes">Jump to scene
@@ -213,7 +213,7 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
     </div>
     <footer className="dialog-footer preview-footer">
       {!latest && <p className="review-note">Earlier version</p>}
-      {!editing && attempted && feedback && <Notice feedback={feedback} />}
+      {!editing && feedback && <Notice feedback={feedback} />}
       {!editing && queued && <p className="review-note" role="status">{video.publish_status === "uploading"
         ? (video.progress_note || "Uploading to YouTube.") + " You can close this window while it runs." : "Approved. Waiting for the YouTube upload worker."}</p>}
       {!editing && publishAction && <details open={showSchedule} onToggle={(event) => setShowSchedule(event.currentTarget.open)}>
@@ -224,7 +224,7 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
         <p className="review-note">Choose a time at least 15 minutes ahead. YouTube keeps the upload private until release.</p>
       </details>}
       {!editing && publishAction && !confirming && <p className="review-note">{publishAction === "recheck"
-        ? "Check YouTube Studio for an existing copy before retrying." : showSchedule ? "Approval queues the upload and schedules its public release." : "Review the preview or downloaded MP4. Approval queues a public upload."}</p>}
+        ? "Check YouTube Studio for an existing copy before retrying." : showSchedule ? "Approval queues the upload and schedules its public release." : "Review the preview or download the MP4 to your phone. Approval queues a public upload."}</p>}
       {!editing && publishAction === "recheck" && confirming && <p id="publish-confirmation" className="review-note" role="status">
         Confirm that you checked YouTube Studio and found no existing copy. {showSchedule ? "The retry will schedule the public release." : "The retry will request a public upload."}
       </p>}
@@ -235,7 +235,12 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, busy,
         {promotionAvailable(video) && <button type="button" className="button button-secondary" onClick={promote}>
           <Megaphone size={16} /> Promote this video
         </button>}
-        {video.video_url && <a className="button button-secondary" href={downloadUrl(video)} download><Download size={17} /> Download MP4 to phone</a>}
+        {canDownload && <button type="button" className="button button-secondary" disabled={downloadingReview || downloadingMaster} onClick={() => void downloadVideo(video, "review")}>
+          {downloadingReview ? <LoaderCircle size={16} className="spinner" /> : <Download size={17} />} {video.has_full_quality_master ? "Download Review MP4" : "Download MP4"}
+        </button>}
+        {canDownload && video.has_full_quality_master && <button type="button" className="button button-secondary" disabled={downloadingReview || downloadingMaster} onClick={() => void downloadVideo(video, "master")}>
+          {downloadingMaster ? <LoaderCircle size={16} className="spinner" /> : <Download size={17} />} Download Master
+        </button>}
         {youtubeEdit && <a className="button button-secondary" href={youtubeEdit} target="_blank" rel="noreferrer">YouTube Studio <ArrowUpRight size={17} /></a>}
         {editable && !!video.scenes.length && video.video_url && <button type="button" className="button button-secondary" disabled={busy} onClick={() => {
           setEditing(!editing); setAttempted(false); setConfirming(false); if (!editing) player.current?.pause();
@@ -301,12 +306,14 @@ function PromotionDialog({ video, close, createShort, resolvePromotion, busy }: 
   </Modal>;
 }
 
-export function ProductionQueue({ videos, loading, error, refreshing, refresh, busy, retry, cancelRender, revise, retryThumbnail, deleteVideo, feedback, reuse, createShort, changePromotion }: {
+export function ProductionQueue({ videos, loading, error, refreshing, refresh, busy, retry, cancelRender, revise, retryThumbnail, deleteVideo, downloadVideo, downloadingId, feedback, reuse, createShort, changePromotion }: {
   videos: StudioVideo[]; loading: boolean; error: string; refreshing: boolean; refresh: () => void;
   busy: string | null; retry: (video: StudioVideo, publish?: boolean, publishAt?: string) => Promise<boolean>; feedback: Feedback | null;
   retryThumbnail: (video: StudioVideo) => Promise<boolean>;
   cancelRender: (video: StudioVideo) => Promise<boolean>;
   deleteVideo: (video: StudioVideo) => Promise<boolean>;
+  downloadVideo: (video: StudioVideo, variant?: DownloadVariant) => Promise<void>;
+  downloadingId: string | null;
   revise: (video: StudioVideo, input: RevisionInput) => Promise<boolean>;
   reuse: (video: StudioVideo) => void;
   createShort: (draft: Draft) => void;
@@ -337,7 +344,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
     <div className="queue-top">
       <div className="section-heading">
         <div className="section-icon"><Film size={21} /></div>
-        <div><h2 id="queue-title">Production queue</h2><p>Track renders, watch previews, and approve uploads.</p></div>
+        <div><h2 id="queue-title">Production queue</h2><p>Track renders, watch previews, download MP4s, and approve uploads.</p></div>
       </div>
       <button className="button button-secondary" disabled={refreshing} onClick={refresh}>
         <RefreshCw size={16} className={refreshing ? "spinner" : ""} /> <span>Refresh</span>
@@ -368,6 +375,8 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
         const waiting = latest.status === "pending" ? clock(latest.created_at) : "";
         const uploaded = versions.find(promotionAvailable);
         const renderedIn = latest.revision && latest.status === "completed" ? renderTime(latest) : "";
+        const downloadTarget = playable || (latest.status === "completed" && latest.has_full_quality_master ? latest : undefined);
+        const isRowDownloading = Boolean(downloadTarget && (downloadingId === `${downloadTarget.id}:review` || downloadingId === `${downloadTarget.id}:master`));
         return <li className="queue-row" key={id}>
           <Thumbnail video={playable || latest} />
           <div className="video-info">
@@ -385,9 +394,12 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
               <Play size={15} /> {playable.id !== latest.id ? "Preview previous version"
                 : playable.youtube_url || playable.publish_approved_at ? "Preview" : latest.revision ? "Review revision" : "Review video"}
             </button>}
-            {playable?.video_url && <a className="button button-secondary" href={downloadUrl(playable)} download>
-              <Download size={15} /> Download MP4
-            </a>}
+            {downloadTarget && <button type="button" className="button button-secondary" disabled={isRowDownloading} onClick={() => void downloadVideo(downloadTarget, downloadTarget.video_url ? "review" : "master")}>
+              {isRowDownloading ? <LoaderCircle size={15} className="spinner" /> : <Download size={15} />} Download
+            </button>}
+            {downloadTarget?.has_full_quality_master && downloadTarget.video_url && <button type="button" className="button button-quiet" disabled={isRowDownloading} onClick={() => void downloadVideo(downloadTarget, "master")}>
+              <Download size={14} /> Master
+            </button>}
             {latest.youtube_url && !playable && <button className="button button-secondary" onClick={() => setPreviewId(latest.id)}>
               YouTube details
             </button>}
@@ -422,6 +434,9 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
               {version.status === "completed" && (version.video_url || version.youtube_url) && <button type="button" className="text-button" onClick={() => setPreviewId(version.id)}>
                 {version.video_url ? "Preview" : "YouTube details"}
               </button>}
+              {version.status === "completed" && (version.video_url || version.has_full_quality_master) && <button type="button" className="text-button" disabled={downloadingId === `${version.id}:review`} onClick={() => void downloadVideo(version, version.video_url ? "review" : "master")}>
+                <Download size={14} /> Download
+              </button>}
               {version.id !== latest.id && ["completed", "failed"].includes(version.status) && !promotionPending(version) && !["completed", "skipped"].includes(version.promotion_status ?? "") && <button type="button" className="text-button"
                 disabled={!!busy} aria-label={"Delete version " + version.title} onClick={() => setDeletingId(version.id)}>
                 <Trash2 size={14} /> Delete version
@@ -435,6 +450,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
       latest={preview.id === previewGroup.latest.id}
       editable={preview.id === previewGroup.latest.id || (previewGroup.latest.status === "failed" && preview.id === previewGroup.playable?.id)}
       approve={(publishAt) => retry(preview, true, publishAt)} promote={() => void openPromotion(preview)}
+      downloadVideo={downloadVideo} downloadingId={downloadingId}
       revise={(input) => revise(preview, input)}
       retryThumbnail={() => retryThumbnail(preview)} busy={busy !== null} feedback={feedback} />}
     {promotion && <PromotionDialog key={promotion.id} video={promotion} close={() => setPromotionId(null)} createShort={createShort} resolvePromotion={(action) => changePromotion(promotion, action)} busy={busy !== null} />}

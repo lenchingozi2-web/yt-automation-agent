@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import './studio-depth.test.ts';
 import './studio-depth-draft.test.ts';
+import './studio-upgrades.test.ts';
 import assert from 'node:assert/strict';
 import { promotionAvailable, promotionPending, canRetryYouTubeThumbnail, durationFromBrief, normalizeVideo, normalizeDraft, youtubePublishAction, youtubeStudioUrl } from '../src/lib/studio.ts';
 import { VIDEO_DURATION_OPTIONS, validVideoDuration, validAiCinemaDuration, MAX_AI_CINEMA_SECONDS, STUDIO_STORAGE_BUDGET_BYTES } from '../src/lib/studio-limits.ts';

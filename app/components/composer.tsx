@@ -1,6 +1,6 @@
 import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
 import { ArrowRight, Clapperboard, FileText, Layers, LoaderCircle, Mic, Monitor, Smartphone, Sparkles, WandSparkles, Zap } from "lucide-react";
-import { durationFromBrief, type CustomFillMode, type Draft } from "@/src/lib/studio";
+import { durationFromBrief, type CustomFillMode, type Draft, type ThumbnailMode } from "@/src/lib/studio";
 import { parseFullScript } from "@/src/lib/studio-import";
 import { MAX_AI_CINEMA_SECONDS, MAX_VIDEO_MINUTES } from "@/src/lib/studio-limits";
 import { estimateModalVideo, MODAL_APP_HARD_CAP_USD, MODAL_SOFT_WARNING_USD } from "@/src/lib/studio-ai-budget";
@@ -13,7 +13,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   id: string;
   busy: boolean;
   disabled: boolean;
-  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: CustomVideoTemplate, clipAudioMode?: ClipAudioMode, footageFillMode?: FootageFillMode, aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode) => Promise<boolean>;
+  generate: (prompt: string, seconds: number, format: Draft["format"], review: boolean, requestId: string, customCreation: boolean, podcastMode: boolean, template?: CustomVideoTemplate, clipAudioMode?: ClipAudioMode, footageFillMode?: FootageFillMode, aiSettings?: { ai_cinema_mode: boolean; ai_video_tier: Draft["ai_video_tier"]; ai_strategy: Draft["ai_strategy"]; ai_style_bible: string; ai_fallback_on_cap: boolean; ai_include_presenter: boolean }, customFillMode?: CustomFillMode, thumbnailMode?: ThumbnailMode) => Promise<boolean>;
   edit: (draft: Draft, notes?: string[]) => void;
   enrich: (draft: Draft, notes: string[]) => Promise<{draft: Draft; notes: string[]}>;
   onWorkflowModeChange?: (mode: "auto" | "cinema" | "custom" | "podcast") => void;
@@ -34,6 +34,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   const [templates, setTemplates] = useState<CustomVideoTemplate[]>([DEFAULT_TEMPLATE]);
   const [clipAudioMode, setClipAudioMode] = useState<ClipAudioMode>(DEFAULT_TEMPLATE.clip_audio_mode);
   const [customFillMode, setCustomFillMode] = useState<CustomFillMode>("smart_pixabay");
+  const [thumbnailMode, setThumbnailMode] = useState<ThumbnailMode>("brand");
   const footageFillMode: FootageFillMode = toLegacyFootageFillMode(customFillMode);
   const customCreation = workflowMode === "custom";
   const cinemaMode = workflowMode === "cinema";
@@ -65,13 +66,14 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         setPasteError("");
         // Explicit JSON drafts already contain creator-selected visual searches.
         const customFields = customCreation ? { template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode } : {};
-        if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit({ ...imported.drafts[0], ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, imported.notes);
+        const commonFields = { ...customFields, thumbnail_mode: thumbnailMode, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter };
+        if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit({ ...imported.drafts[0], ...commonFields }, imported.notes);
         else {
           try {
-            const prepared = await enrich({ ...imported.drafts[0], ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, imported.notes);
-            edit({ ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter, ...prepared.draft }, prepared.notes);
+            const prepared = await enrich({ ...imported.drafts[0], ...commonFields }, imported.notes);
+            edit({ ...commonFields, ...prepared.draft, thumbnail_mode: thumbnailMode }, prepared.notes);
           } catch {
-            edit({ ...imported.drafts[0], ...customFields, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
+            edit({ ...imported.drafts[0], ...commonFields }, [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
           }
         }
       } catch (error) {
@@ -81,10 +83,10 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     }
     const safeSeconds = cinemaMode ? Math.min(seconds, MAX_AI_CINEMA_SECONDS) : seconds;
     const needsReview = review || customCreation || cinemaMode;
-    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, template.name, clipAudioMode, customFillMode, aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter]);
+    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, template.name, clipAudioMode, customFillMode, aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter, thumbnailMode]);
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() };
     const current = request.current;
-    void generate(prompt.trim(), safeSeconds, customCreation ? template.aspect_ratio : format, needsReview, current.id, customCreation, podcastMode, template, clipAudioMode, footageFillMode, { ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, customFillMode).then((completed) => {
+    void generate(prompt.trim(), safeSeconds, customCreation ? template.aspect_ratio : format, needsReview, current.id, customCreation, podcastMode, template, clipAudioMode, footageFillMode, { ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, customFillMode, thumbnailMode).then((completed) => {
       if (completed && request.current === current) request.current = null;
     });
   }
@@ -109,8 +111,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       <fieldset><legend>AI strategy</legend><div className="duration-chips">{([["hook_only", "Hook Only"], ["hybrid", "Smart Hybrid"], ["full_cinema", "Full Cinema"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={aiStrategy === value} onClick={() => setAiStrategy(value)}>{label}</button>)}</div></fieldset></div>
       <label>Style Bible <small>Editable visual direction</small><textarea rows={3} value={styleBible} onChange={(event) => setStyleBible(event.target.value)} /></label>
       <div className="style-presets">{["Documentary Realism", "Neo-Noir Drama", "Clean Tech Explainer", "Warm Historical"].map((preset) => <button type="button" key={preset} className="text-button" onClick={() => setStyleBible(preset + ": consistent palette, deliberate framing, coherent visual motifs.")}>{preset}</button>)}</div>
-      <label className="checkbox"><input type="checkbox" checked={fallbackOnCap} onChange={(event) => setFallbackOnCap(event.target.checked)} /> Fallback to Pixabay if the $26.50 cap is reached</label>
-      <label className="checkbox"><input type="checkbox" checked={includePresenter} onChange={(event) => setIncludePresenter(event.target.checked)} /> Include presenter <small>Off by default</small></label>
+      <label className="checkbox"><input type="checkbox" checked={fallbackOnCap} onChange={(event) => setFallbackOnCap(event.target.checked)} /> <span>Fallback to Pixabay if the $26.50 cap is reached</span></label>
+      <label className="checkbox checkbox-detailed"><input type="checkbox" checked={includePresenter} onChange={(event) => setIncludePresenter(event.target.checked)} /> <span>Include AI presenter in scenes <small>Off by default · Guides AI Cinema video prompts to depict an on-screen presenter (separate from Podcast Studio hosts; Full Cinema outros are always AI-generated, never the legacy avatar)</small></span></label>
     </section>}
     {workflowMode === "custom" && <>
       <div className="template-strip"><div><span className="eyebrow">Template</span><strong>{template.name}</strong><small>{template.aspect_ratio} · {template.scene_layouts.length} scene layouts</small></div><select aria-label="Template" value={template.name} onChange={(event) => { const next = templates.find((item) => item.name === event.target.value) || DEFAULT_TEMPLATE; setTemplate(next); setClipAudioMode(next.clip_audio_mode); setCustomFillMode(normalizeCustomFillMode(undefined, next.footage_fill_mode)); }}>{templates.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}</select><label className="template-file button button-secondary">Import<input type="file" accept="application/json,.json" onChange={importTemplate} /></label><button type="button" className="button button-quiet" onClick={exportTemplate}>Export</button></div>
@@ -135,6 +137,15 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
             <button type="button" aria-pressed={format === "9:16"} onClick={() => { setFormat("9:16"); setFormatChosen(true); }}><Smartphone size={17} /> Portrait <small>9:16</small></button>
           </div>
         </fieldset>}
+        <fieldset className="thumbnail-mode-picker">
+          <legend>Thumbnail source</legend>
+          <div className="duration-chips" role="group" aria-label="Thumbnail source">
+            {([["brand", "Brand Thumbnail"], ["video_frame", "Auto from Video"]] as const).map(([value, label]) => (
+              <button type="button" key={value} aria-pressed={thumbnailMode === value} onClick={() => setThumbnailMode(value)}>{label}</button>
+            ))}
+          </div>
+          <small>{thumbnailMode === "brand" ? "LenxiQ branded cover art" : "Picks the sharpest, cleanest frame from the rendered video"}</small>
+        </fieldset>
         {!podcastMode && <fieldset className="duration-picker"><legend>Approximate duration <small>{cinemaMode ? "1–10 min" : "up to 30 min"}</small></legend><div className="duration-chips scrollbar-none [&::-webkit-scrollbar]:hidden" role="group" aria-label="Approximate duration">
           {DURATIONS.filter(([value]) => !cinemaMode || (value > 0 && value <= MAX_AI_CINEMA_SECONDS)).map(([value, label]) => <button type="button" key={value} aria-pressed={duration === value} onClick={() => { setDurationChosen(true); setDuration(value); }}>{label}</button>)}
         </div></fieldset>}
@@ -147,6 +158,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
           ? <label className="checkbox"><input type="checkbox" checked={review} onChange={(event) => setReview(event.target.checked)} /> Review the script before rendering</label>
           : <button type="button" className="text-button" disabled={disabled} onClick={() => edit({
               title: "New production", description: "", tags: [], format,
+              thumbnail_mode: thumbnailMode,
               duration_seconds: duration || Math.round(Number(custom) * 60) || 180,
               custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off", template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode, scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
             })}>Start with a blank scene</button>}

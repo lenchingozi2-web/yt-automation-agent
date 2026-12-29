@@ -150,6 +150,63 @@ def _safe_id(value: str) -> str:
     return value
 
 
+_CAMERA_MOVES = (
+    "a slow, steady 35mm dolly-in with natural cinematic depth of field",
+    "a smooth, restrained lateral tracking glide on a stabilized gimbal",
+    "a subtle push-in medium close-up with crisp rack focus on the main subject",
+    "a calm, slow crane elevation revealing the environment with a level horizon",
+    "a gentle, controlled arc around the subject preserving natural eyeline",
+)
+_TRANSIENT_STATUS_CODES = frozenset({408, 429, 502, 503, 504})
+MAX_HTTP_RETRIES = 3
+
+
+def build_cinema_beat_prompt(
+    spoken: str,
+    style_bible: str,
+    *,
+    title: str = "",
+    include_presenter: bool = False,
+    is_cta: bool = False,
+    beat_offset: int = 0,
+) -> str:
+    """Build a crisp, Style-Bible-consistent Wan2.2 positive prompt for any beat or CTA."""
+    clean_bible = re.sub(r"\s+", " ", str(style_bible or "")).strip()[:650]
+    if not clean_bible:
+        clean_bible = (
+            "Documentary realism: natural motivated lighting, rich shadows, balanced cinematic color grade, "
+            "grounded human detail, coherent environment continuity."
+        )
+    subject_title = re.sub(r"\s+", " ", str(title or "")).strip()[:120] or "the story world"
+    if is_cta:
+        presenter = (
+            "The consistent documentary presenter stands calmly in the story environment, offering a warm, "
+            "understated closing gesture toward the lens while natural ambient motion continues."
+            if include_presenter
+            else f"A serene closing wide-to-medium cinematic tableau anchored to {subject_title}, with subtle "
+            "atmospheric motion such as drifting light rays and gentle environmental movement, with no on-screen presenter."
+        )
+        return (
+            "Camera move: a smooth, graceful slow pull-back dolly shot with rock-steady horizon and shallow cinematic depth of field. "
+            f"Subject & action: {presenter} "
+            f"Setting: an atmospheric, uncluttered closing environment directly continuing the visual world of {subject_title}. "
+            "Lighting: warm golden-hour rim light balanced with soft motivated ambient fill, rich shadow detail, and consistent color grade. "
+            f"Style: {clean_bible} High-clarity 24fps cinema look, sharp optical focus, fluid realistic motion, clean frame with no legible text, buttons, watermarks, or signage."
+        )[:2200]
+
+    clean_spoken = re.sub(r"https?://\S+", "", str(spoken or ""))
+    clean_spoken = re.sub(r"\s+", " ", clean_spoken).strip()[:260] or subject_title
+    presenter = "A composed documentary presenter may appear naturally if fitting;" if include_presenter else "No presenter;"
+    move = _CAMERA_MOVES[abs(int(beat_offset)) % len(_CAMERA_MOVES)]
+    return (
+        f"Camera move: {move}. "
+        f"Subject & action: {presenter} depict {clean_spoken} with fluid, lifelike physical motion and crisp focal framing. "
+        f"Setting: a credible, uncluttered environment consistent with the visual world of {subject_title}. "
+        "Lighting: soft motivated practical light, gentle natural fill, balanced cinematic contrast, and cohesive color palette. "
+        f"Style: {clean_bible} High-clarity cinematic documentary, sharp optical focus, coherent anatomy and textures, smooth continuous movement, clean frame with no legible text, overlays, or signage."
+    )[:2200]
+
+
 def build_modal_job(
     video_id: str,
     scene_number: int,
@@ -165,9 +222,11 @@ def build_modal_job(
     if not prompt:
         raise ModalVideoError(f"AI beat {index} in scene {scene_number} is missing a prompt.")
     width, height = _dimensions(quality, portrait)
+    mode = "i2v" if item.get("source") == "ai_i2v_chain" else "t2v"
     return {
         "beat_id": f"{_safe_id(video_id)}-{int(scene_number)}-{index}",
         "prompt": prompt,
+        "mode": mode,
         "width": width,
         "height": height,
         "frames": FRAMES,
@@ -219,10 +278,11 @@ def validate_clip(path: Path, expected: tuple[int, int], *, ffprobe: Callable[..
 
 
 class ModalHttpClient:
-    def __init__(self, endpoint: str | None = None, token: str | None = None, *, session: Any = requests):
+    def __init__(self, endpoint: str | None = None, token: str | None = None, *, session: Any = requests, retry_backoff: float = 1.5):
         self.endpoint = _normalize_endpoint(endpoint or os.getenv("MODAL_ENDPOINT_URL", ""))
         self.token = (token or os.getenv("LENXIQ_MODAL_AUTH_TOKEN", "")).strip()
         self.session = session
+        self.retry_backoff = max(0.0, float(retry_backoff))
         if not self.endpoint or not self.token:
             raise ModalVideoError("Modal HTTP configuration is missing")
 
@@ -244,17 +304,41 @@ class ModalHttpClient:
                 raise ModalVideoError(f"AI Cinema Modal /{route} returned HTTP {code}: {detail}") from error
             raise ModalVideoError(f"AI Cinema Modal /{route} failed: {_sanitize_error_detail(str(error))}") from error
 
+    def _request_with_retry(self, route: str, call: Callable[[], Any]) -> Any:
+        for attempt in range(MAX_HTTP_RETRIES):
+            try:
+                response = call()
+                status_code = getattr(response, "status_code", None)
+                if isinstance(status_code, int) and status_code in _TRANSIENT_STATUS_CODES and attempt + 1 < MAX_HTTP_RETRIES:
+                    if self.retry_backoff > 0:
+                        time.sleep(self.retry_backoff * (2 ** attempt))
+                    continue
+                self._check_response(response, route)
+                return response
+            except ModalVideoError:
+                raise
+            except (requests.RequestException, TimeoutError, ConnectionError, OSError) as error:
+                if attempt + 1 >= MAX_HTTP_RETRIES:
+                    raise ModalVideoError(f"AI Cinema Modal /{route} failed after retries: {_sanitize_error_detail(str(error))}") from error
+                if self.retry_backoff > 0:
+                    time.sleep(self.retry_backoff * (2 ** attempt))
+        raise ModalVideoError(f"AI Cinema Modal /{route} failed.")
+
     def submit(self, jobs: list[dict[str, Any]]) -> str:
-        response = self.session.post(self.endpoint + "/submit", headers=self._headers(), json={"jobs": jobs}, timeout=30)
-        self._check_response(response, "submit")
+        response = self._request_with_retry(
+            "submit",
+            lambda: self.session.post(self.endpoint + "/submit", headers=self._headers(), json={"jobs": jobs}, timeout=30),
+        )
         call_id = response.json().get("call_id")
         if not isinstance(call_id, str) or not call_id.startswith("fc-"):
             raise ModalVideoError("Modal returned an invalid call id")
         return call_id
 
     def status(self, call_id: str) -> list[dict[str, Any]]:
-        response = self.session.get(self.endpoint + "/status", headers=self._headers(), params={"call_id": call_id}, timeout=30)
-        self._check_response(response, "status")
+        response = self._request_with_retry(
+            "status",
+            lambda: self.session.get(self.endpoint + "/status", headers=self._headers(), params={"call_id": call_id}, timeout=30),
+        )
         body = response.json()
         state = body.get("status")
         if state == "running":

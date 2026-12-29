@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { normalizeDraft, toSafeMessage, type Draft, type VideoRevision } from "./studio.ts";
 import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS, STUDIO_STORAGE_BUDGET_BYTES, validAiCinemaDuration } from "./studio-limits.ts";
 import { addViewerPrompt } from "./studio-growth.ts";
+import { ensureFullCinemaBeats } from "./studio-ai-director.ts";
 import { dispatchWorkflow } from "./studio-dispatch.ts";
 import { normalizeCustomFillMode, toLegacyFootageFillMode, unassignedStrictManualScenes } from "./studio-custom-match.ts";
 import { runtimeEnv, sanitizeUpstreamError } from "./studio-env.ts";
@@ -75,10 +76,12 @@ const missingColumn = (error: unknown) => {
   const x = error as { code?: string } | null;
   return x?.code === "PGRST204" || /column .* does not exist|could not find the .* column|schema cache/i.test(toSafeMessage(error, ""));
 };
-function scriptPayload(draft: Draft) {
+export function scriptPayload(draft: Draft) {
   return { ...draft, aspect_ratio: draft.format, duration: draft.duration_seconds, metadata: {
     aspect_ratio: draft.format, duration: draft.duration_seconds, description: draft.description,
-    tags: draft.tags, sources: draft.sources, community_post: draft.community_post, thumbnail_asset_key: draft.thumbnail_asset_key || null, custom_creation: draft.custom_creation === true,
+    tags: draft.tags, sources: draft.sources, community_post: draft.community_post,
+    thumbnail_mode: draft.thumbnail_mode === "video_frame" ? "video_frame" : "brand",
+    thumbnail_asset_key: draft.thumbnail_asset_key || null, custom_creation: draft.custom_creation === true,
     ...(draft.ai_cinema_mode === true ? { ai_cinema_mode: true, ai_video_tier: draft.ai_video_tier || "eco_480p",
       ai_strategy: draft.ai_strategy || "hybrid", ai_style_bible: draft.ai_style_bible || "",
       ai_fallback_on_cap: draft.ai_fallback_on_cap !== false, ai_include_presenter: draft.ai_include_presenter === true } : {}),
@@ -117,7 +120,8 @@ export async function checkPreviewCapacity(client: SupabaseClient) {
 export async function safeInsertVideo(client: SupabaseClient, approved: unknown, userId?: string, jobId?: string, revision?: VideoRevision) {
   if (jobId && await archivedUpload(client, jobId)) throw new StudioRequestError("This production is already uploaded to YouTube and its Studio files were cleaned up.", 409);
   const normalized = normalizeDraft(approved);
-  const draft = revision ? normalized : addViewerPrompt(normalized);
+  const withPrompt = revision ? normalized : addViewerPrompt(normalized);
+  const draft = ensureFullCinemaBeats(withPrompt);
   if (!draft.title.trim() || draft.scenes.length < 1 || draft.scenes.some(scene => !scene.narration.trim())) {
     throw new StudioRequestError("A title and narration for every scene are required.", 400);
   }
@@ -143,6 +147,7 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
   await checkPreviewCapacity(client);
   const packed = scriptPayload(draft);
   const metadata = { ...packed.metadata, custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
+    thumbnail_mode: draft.thumbnail_mode === "video_frame" ? "video_frame" : "brand",
     ...(draft.ai_cinema_mode === true ? { ai_cinema_mode: true, ai_video_tier: draft.ai_video_tier || "eco_480p",
       ai_strategy: draft.ai_strategy || "hybrid", ai_style_bible: draft.ai_style_bible || "",
       ai_fallback_on_cap: draft.ai_fallback_on_cap !== false, ai_include_presenter: draft.ai_include_presenter === true } : {}),

@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Archive, Check, Film, Image as ImageIcon, LoaderCircle, Music, Pencil, Pin, RefreshCw, Search, Trash2, UploadCloud, X } from "lucide-react";
+import { Archive, Check, Download, Film, Image as ImageIcon, LoaderCircle, Music, Pencil, Pin, RefreshCw, Search, Trash2, UploadCloud, X } from "lucide-react";
 import type { R2Asset } from "@/src/lib/studio-r2";
 
 type Snapshot = { used_bytes: number; cap_bytes: number; soft_threshold_bytes: number; assets: R2Asset[] };
@@ -14,10 +14,11 @@ function mediaIcon(mediaType: R2Asset["media_type"]) {
   return <Archive size={14} aria-hidden="true" />;
 }
 
-export function R2AssetManager({ request, onAssets, onCreatePodcast }: {
+export function R2AssetManager({ request, onAssets, onCreatePodcast, onDownloadRender }: {
   request: <T,>(path: string, init?: RequestInit) => Promise<T>;
   onAssets?: (assets: R2Asset[]) => void;
   onCreatePodcast?: (asset: R2Asset) => void;
+  onDownloadRender?: (asset: R2Asset) => Promise<void>;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [folder, setFolder] = useState("custom-clips");
@@ -178,26 +179,28 @@ export function R2AssetManager({ request, onAssets, onCreatePodcast }: {
       <fieldset className="folder-picker">
         <legend>Asset folder</legend>
         <div className="folder-chips" role="group" aria-label="Asset folder">
-          {[["custom-clips", "Clips"], ["avatars", "Avatars"], ["audio-library", "Audio"], ["podcasts", "Podcasts"]].map(([value, label]) => (
+          {[["custom-clips", "Clips"], ["avatars", "Avatars"], ["audio-library", "Audio"], ["podcasts", "Podcasts"], ["renders", "Renders"]].map(([value, label]) => (
             <button type="button" key={value} aria-pressed={folder === value} onClick={() => { setFolder(value); setFiles([]); setEditingKey(null); }}>{label}</button>
           ))}
         </div>
       </fieldset>
-      <div className="upload-card">
-        <span className="upload-card-label">{folder === "podcasts" ? "Podcast source" : folder === "audio-library" ? "Custom-video background audio" : "Studio asset"}</span>
-        <label className="upload-picker" htmlFor="r2-file">
-          <UploadCloud size={18} />
-          <span>{files.length ? files.length === 1 ? files[0].name : `${files.length} files selected` : folder === "podcasts" ? "Choose podcast audio" : folder === "audio-library" ? "Choose background music or sound" : "Choose image, avatar, or clip"}</span>
-          <small>{files.length ? files.length === 1 ? `${(files[0].size / 1_000_000).toFixed(1)} MB` : `${(files.reduce((total, file) => total + file.size, 0) / 1_000_000).toFixed(1)} MB total` : folder === "custom-clips" ? "Select multiple images or videos for batch upload" : folder === "audio-library" ? "Select this track in Scene Editor; it plays under the narration" : folder === "podcasts" ? "Podcast Studio source track; not background music" : "Private upload to Cloudflare R2"}</small>
-        </label>
-        <input id="r2-file" className="visually-hidden" type="file" multiple={folder === "custom-clips"} required accept={folder === "podcasts" || folder === "audio-library" ? "audio/*,.mp3,.wav,.m4a,.aac,.flac" : undefined} onChange={(event) => setFiles(Array.from(event.target.files || []))} />
-      </div>
-      {files.length > 0 && <div className="r2-upload-meta">
-        <label>Label <small>Optional</small><input maxLength={120} value={uploadLabel} placeholder={files.length === 1 ? files[0].name : "e.g. Hospital Ward Intro"} onChange={(event) => setUploadLabel(event.target.value)} /></label>
-        <label>Tags <small>Comma-separated</small><input maxLength={240} value={uploadTags} placeholder="doctor, clinic, intro" onChange={(event) => setUploadTags(event.target.value)} /></label>
-        <label className="r2-upload-notes">Notes <small>Optional mood/context</small><input maxLength={300} value={uploadNotes} placeholder="Wide establishing shot with warm daylight" onChange={(event) => setUploadNotes(event.target.value)} /></label>
-        <button className="button button-primary" disabled={busy}><UploadCloud size={16} /> {busy ? <LoaderCircle className="spinner" size={16} /> : files.length > 1 ? `Upload ${files.length} assets` : "Upload asset"}</button>
-      </div>}
+      {folder !== "renders" && <>
+        <div className="upload-card">
+          <span className="upload-card-label">{folder === "podcasts" ? "Podcast source" : folder === "audio-library" ? "Custom-video background audio" : "Studio asset"}</span>
+          <label className="upload-picker" htmlFor="r2-file">
+            <UploadCloud size={18} />
+            <span>{files.length ? files.length === 1 ? files[0].name : `${files.length} files selected` : folder === "podcasts" ? "Choose podcast audio" : folder === "audio-library" ? "Choose background music or sound" : "Choose image, avatar, or clip"}</span>
+            <small>{files.length ? files.length === 1 ? `${(files[0].size / 1_000_000).toFixed(1)} MB` : `${(files.reduce((total, file) => total + file.size, 0) / 1_000_000).toFixed(1)} MB total` : folder === "custom-clips" ? "Select multiple images or videos for batch upload" : folder === "audio-library" ? "Select this track in Scene Editor; it plays under the narration" : folder === "podcasts" ? "Podcast Studio source track; not background music" : "Private upload to Cloudflare R2"}</small>
+          </label>
+          <input id="r2-file" className="visually-hidden" type="file" multiple={folder === "custom-clips"} required accept={folder === "podcasts" || folder === "audio-library" ? "audio/*,.mp3,.wav,.m4a,.aac,.flac" : undefined} onChange={(event) => setFiles(Array.from(event.target.files || []))} />
+        </div>
+        {files.length > 0 && <div className="r2-upload-meta">
+          <label>Label <small>Optional</small><input maxLength={120} value={uploadLabel} placeholder={files.length === 1 ? files[0].name : "e.g. Hospital Ward Intro"} onChange={(event) => setUploadLabel(event.target.value)} /></label>
+          <label>Tags <small>Comma-separated</small><input maxLength={240} value={uploadTags} placeholder="doctor, clinic, intro" onChange={(event) => setUploadTags(event.target.value)} /></label>
+          <label className="r2-upload-notes">Notes <small>Optional mood/context</small><input maxLength={300} value={uploadNotes} placeholder="Wide establishing shot with warm daylight" onChange={(event) => setUploadNotes(event.target.value)} /></label>
+          <button className="button button-primary" disabled={busy}><UploadCloud size={16} /> {busy ? <LoaderCircle className="spinner" size={16} /> : files.length > 1 ? `Upload ${files.length} assets` : "Upload asset"}</button>
+        </div>}
+      </>}
     </form>
     {snapshot && snapshot.used_bytes >= snapshot.soft_threshold_bytes && <p className="r2-notice">Soft threshold reached. Unpinned custom clips are marked for cleanup; Tier 0 assets are never auto-deleted.</p>}
     {!!warnings.length && <details className="r2-cleanup" open><summary>Scheduled for Cleanup ({warnings.length})</summary><ul>{warnings.map((asset) => <li key={asset.id || asset.file_key}><div><strong>{asset.label || asset.display_name}</strong><small>{asset.filename || asset.file_key} · {mb(asset.size_bytes)} MB</small></div><button type="button" className="button button-quiet" disabled={busy} onClick={() => void mutate(asset, "pin", true)}><Pin size={15} /> Pin to Keep</button><button type="button" className="button button-quiet danger" disabled={busy} onClick={() => void mutate(asset, "delete")}><Trash2 size={15} /> Delete Now</button></li>)}</ul></details>}
@@ -205,7 +208,7 @@ export function R2AssetManager({ request, onAssets, onCreatePodcast }: {
       <div className="r2-list-header">
         <div>
           <strong>Asset library</strong>
-          <p className="storage-caption">{visibleAssets.length}{searchQuery.trim() ? ` of ${folderAssets.length}` : ""} {folder === "podcasts" ? "podcast sources" : "files"} · labels & tags power Custom Video auto-matching</p>
+          <p className="storage-caption">{visibleAssets.length}{searchQuery.trim() ? ` of ${folderAssets.length}` : ""} {folder === "podcasts" ? "podcast sources" : folder === "renders" ? "rendered videos" : "files"} · {folder === "renders" ? "tap Download to save rendered MP4s directly to your device" : "labels & tags power Custom Video auto-matching"}</p>
         </div>
         <label className="queue-search r2-search" aria-label="Search assets">
           <Search size={15} aria-hidden="true" />
@@ -217,6 +220,7 @@ export function R2AssetManager({ request, onAssets, onCreatePodcast }: {
           const key = asset.key || asset.file_key;
           const isEditing = editingKey === key;
           const label = asset.label || asset.display_name || asset.filename;
+          const isDownloadableRender = asset.folder === "renders" && /^renders\/[A-Za-z0-9._-]+\.mp4$/i.test(key);
           return <article className="asset-card" key={key}>
             <div className="asset-card-head">
               <span className="asset-folder">{mediaIcon(asset.media_type)} {asset.media_type}</span>
@@ -237,7 +241,8 @@ export function R2AssetManager({ request, onAssets, onCreatePodcast }: {
               {asset.notes && <p className="asset-notes">{asset.notes}</p>}
               {asset.folder === "podcasts" && <button type="button" className="button button-primary" disabled={busy} onClick={() => onCreatePodcast?.(asset)}>Create Podcast Video <UploadCloud size={14} /></button>}
               <div className="asset-card-actions">
-                <button type="button" className="button button-quiet" disabled={busy} onClick={() => startEdit(asset)}><Pencil size={14} /> Edit</button>
+                {isDownloadableRender && onDownloadRender && <button type="button" className="button button-secondary" disabled={busy} onClick={() => void onDownloadRender(asset)}><Download size={14} /> Download</button>}
+                {asset.folder !== "renders" && <button type="button" className="button button-quiet" disabled={busy} onClick={() => startEdit(asset)}><Pencil size={14} /> Edit</button>}
                 {asset.id && asset.status !== "untracked" && asset.folder === "custom-clips" && <button type="button" className="button button-quiet" disabled={busy} onClick={() => void mutate(asset, "pin", !asset.is_pinned)}><Pin size={14} /> {asset.is_pinned ? "Unpin" : "Protect"}</button>}
                 {asset.id && asset.status !== "untracked" && !asset.is_pinned && !["avatars", "audio-library"].includes(asset.folder) && <button type="button" className="button button-quiet danger" disabled={busy} onClick={() => void mutate(asset, "delete")}><Trash2 size={14} /> Delete</button>}
               </div>

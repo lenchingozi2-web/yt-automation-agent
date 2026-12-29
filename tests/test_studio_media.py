@@ -4,10 +4,16 @@ import subprocess
 from tempfile import TemporaryDirectory
 from PIL import Image
 from studio_audio import spoken_shots, write_srt
-from studio_media import contextual_searches, create_thumbnail, footage_intent, footage_relevance, narration_motion, verify_thumbnail
+from studio_media import contextual_searches, create_thumbnail, extract_video_frame_thumbnail, footage_intent, footage_relevance, narration_motion, verify_thumbnail
+from studio_watermark import resolve_watermark_asset, watermark_geometry, watermark_overlay_filter
 
 
 def test_thumbnail_image():
+    wm = resolve_watermark_asset()
+    assert wm is not None and wm.exists()
+    assert watermark_geometry(1920, 1080)["width"] > 100
+    wm_filters, wm_out = watermark_overlay_filter("[base]", 2, 1920, 1080, output_label="[out]")
+    assert wm_out == "[out]" and any("overlay=" in f for f in wm_filters)
     with TemporaryDirectory() as tmp:
         footage = Path(tmp) / "footage.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30",
@@ -19,6 +25,12 @@ def test_thumbnail_image():
                 assert image.size == size
                 assert image.format == "JPEG"
             verify_thumbnail(image_path, ratio)
+            auto_path = Path(tmp) / f"auto-thumb-{size[0]}.jpg"
+            extract_video_frame_thumbnail(footage, auto_path, ratio=ratio)
+            with Image.open(auto_path) as image:
+                assert image.size == size
+                assert image.format == "JPEG"
+            verify_thumbnail(auto_path, ratio)
 
 
 if __name__ == "__main__":

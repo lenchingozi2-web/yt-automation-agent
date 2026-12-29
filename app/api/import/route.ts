@@ -48,11 +48,12 @@ export async function POST(request: Request) {
       } else if (gate.warning) aiBudgetNote = "Modal usage is at or above the $22 soft-warning threshold; this request was reserved under the $26.50 safe cap.";
     }
     const enriched = await enrichImportedDraft(draft, notes);
+    enriched.draft = { ...enriched.draft, thumbnail_mode: draft.thumbnail_mode };
     if (aiSettings) enriched.draft = await directAiCinema({ ...enriched.draft, ai_cinema_mode: true,
-      ai_video_tier: aiSettings.quality, ai_strategy: aiSettings.strategy, ai_include_presenter: aiSettings.includePresenter }, aiSettings);
+      ai_video_tier: aiSettings.quality, ai_strategy: aiSettings.strategy, ai_include_presenter: aiSettings.includePresenter, thumbnail_mode: draft.thumbnail_mode }, aiSettings);
     if (enriched.draft.custom_creation === true && enriched.draft.podcast_mode !== true) {
       const matched = await matchCustomVideoDraftServer(client, enriched.draft);
-      enriched.draft = matched.draft;
+      enriched.draft = { ...matched.draft, thumbnail_mode: draft.thumbnail_mode };
     }
     if (enriched.draft.scenes.length !== originalNarration.length ||
         enriched.draft.scenes.some((scene, index) => scene.narration !== originalNarration[index])) {

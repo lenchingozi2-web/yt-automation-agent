@@ -30,7 +30,8 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 from supabase import create_client
-from studio_media import contextual_searches, footage_intent, footage_relevance, prepare_stock_image, verify_thumbnail, visual_words
+from studio_media import (contextual_searches, extract_video_frame_thumbnail, footage_intent, footage_relevance,
+                          prepare_stock_image, verify_thumbnail, visual_words)
 from studio_brand import BRAND_VERSION, branded_thumbnail, read_phonemes
 from studio_presenter import VERSION as PRESENTER_VERSION, presenter_clip
 from studio_audio import (BACKUP_VOICE, MIN_NARRATION_WPM, PITCH, RATE, VOICE, NarrationUnavailable,
@@ -38,12 +39,13 @@ from studio_audio import (BACKUP_VOICE, MIN_NARRATION_WPM, PITCH, RATE, VOICE, N
 from studio_maintenance import metadata as stored_metadata, preview_filename
 from studio_master import OBJECT_LIMIT, bucket_exists, check_media_budget, download_upload_master, preflight_long_video_storage, remove_upload_master, save_upload_master
 from studio_publish import credential_version, has_approval, parse_timestamp, publication_due, thumbnail_due
-from studio_subscription import subscription_scenes, presenter_shot_plan
+from studio_subscription import is_subscription_prompt, subscription_scenes, presenter_shot_plan
 from studio_revision import prepare_revision, extract_audio, footage_history, read_footage_ledger, save_footage_ledger, picture_track, stitch_revision
 from studio_pipeline import scene_pipeline, render_parallelism
 from studio_podcast import render_podcast_studio, render_podcast_thumbnail
 from studio_render_recovery import preserve_recovery, recovery_exists, restore_recovery, remove_recovery, recovery_dir
 from studio_retry import RENDER_STALE_SECONDS, REVISION_STALE_SECONDS, TemporaryRenderError, retry_io, transient
+from studio_watermark import resolve_watermark_asset, watermark_overlay_filter
 
 load_dotenv()
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
@@ -439,10 +441,12 @@ def verify_render_geometry(path: Path, size: tuple[int, int] | None = None, seco
     return ("9:16" if height > width else "16:9"), duration
 
 
-def video_encoder(custom_creation=False):
+def video_encoder(custom_creation=False, ai_cinema=False):
     # Better quality per bit without increasing the long-form size limit.
     # Preserve B-frame and timestamp behavior for frame-accurate stitching.
-    return ["-c:v", "libx264", "-threads", "2", "-preset", "veryfast" if custom_creation else "medium", "-crf", "23" if custom_creation else "18",
+    preset = "fast" if custom_creation else "medium"
+    crf = "17" if ai_cinema else ("19" if custom_creation else "18")
+    return ["-c:v", "libx264", "-threads", "2", "-preset", preset, "-crf", crf,
             "-bf", "0", "-pix_fmt", "yuv420p", "-video_track_timescale", "90000"]
 
 
@@ -967,7 +971,7 @@ def _extract_exact_scene_audio(video: Path, output: Path, samples: int) -> Path:
 
 def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt: Path, directory: Path,
                  *, duration: float | None = None, normalized_audio=False, size=None, bitrate=None, tempo=1, shot_frames=None,
-                 music: Path | None = None, avatar: Path | None = None, custom_creation=False,
+                 music: Path | None = None, avatar: Path | None = None, custom_creation=False, ai_cinema=False,
                  clip_audio_mode: str = "replace_tts", layout: dict[str, Any] | None = None) -> Path:
     output = directory / f"rendered_{int(scene['scene_number']):02d}.mp4"
     escaped = str(srt.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
@@ -988,15 +992,30 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     for i, source in enumerate(sources):
         length = shot_frames[i] if shot_frames is not None else round((i + 1) * frames / len(sources)) - round(i * frames / len(sources))
         presenter = source.name.startswith("presenter_")
+        is_ai_clip = source.name.startswith("ai_")
         if presenter:
             presenter_clip(source, pcm, elapsed_frames, length, height > width, phonemes=phonemes)
         elapsed_frames += length
         still = source.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
-        input_options = ["-loop", "1", "-framerate", "30"] if still else ["-stream_loop", "-1"]
+        ai_pts_stretch = ""
+        use_loop = not still
+        if is_ai_clip:
+            try:
+                clip_seconds = ffprobe_duration(source)
+                target_seconds = length / 30.0
+                if clip_seconds > 0.5 and target_seconds > clip_seconds and target_seconds <= clip_seconds * 1.15:
+                    stretch = target_seconds / clip_seconds
+                    ai_pts_stretch = f"setpts={stretch:.6f}*PTS,"
+                    use_loop = False
+                elif clip_seconds >= target_seconds:
+                    use_loop = False
+            except Exception:
+                pass
+        input_options = ["-loop", "1", "-framerate", "30"] if still else (["-stream_loop", "-1"] if use_loop else [])
         command += [*input_options, "-i", str(source)]
         display_type = str((layout or {}).get("display_type") or "")
         variant = max(0, int(scene.get("asset_variant_index") or 0))
-        zoom = 1 if still or presenter else (1.12 if display_type == "zoom_punch" else (1.03 + 0.03 * (variant % 3)))
+        zoom = 1 if (still or presenter or is_ai_clip) else (1.12 if display_type == "zoom_punch" else (1.03 + 0.03 * (variant % 3)))
         scaled_w, scaled_h = int(width * zoom) // 2 * 2, int(height * zoom) // 2 * 2
         if still:
             kb_mode = variant % 4
@@ -1016,7 +1035,7 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
         else:
             motion = ""
             start_frame = 0
-            if variant > 0 and not presenter and source.name.startswith("r2_asset_"):
+            if variant > 0 and not presenter and not is_ai_clip and source.name.startswith("r2_asset_"):
                 try:
                     clip_frames = max(0, int(ffprobe_duration(source) * 30))
                     if clip_frames > 60:
@@ -1026,9 +1045,20 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
             trim_filter = (f"trim=start_frame={start_frame}:end_frame={start_frame + length}"
                            if start_frame > 0 else f"trim=end_frame={length}")
         pan_phase = i + variant * 1.3
-        filters.append(f"[{i}:v:0]scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,"
-                       f"crop={width}:{height}:x='(iw-ow)*(0.5+0.45*sin(t/3+{pan_phase:.2f}))':y='(ih-oh)/2',"
-                       f"{motion}setsar=1,fps=30,{trim_filter},setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
+        if is_ai_clip:
+            # Clean aspect-preserving Lanczos upscale + subtle deband & optical crispness,
+            # keeping Wan2.2's own generated camera movement rock-steady without synthetic pan wobble.
+            crop_expr = f"crop={width}:{height}:(iw-ow)/2:(ih-oh)/2"
+            cinema_polish = "deband=1thr=0.02:2thr=0.02:3thr=0.02:blur=1,unsharp=3:3:0.35:3:3:0.0,"
+            filters.append(
+                f"[{i}:v:0]{ai_pts_stretch}scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,"
+                f"{crop_expr},{cinema_polish}setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=0.2,"
+                f"{trim_filter},setpts=PTS-STARTPTS,format=yuv420p[v{i}]"
+            )
+        else:
+            filters.append(f"[{i}:v:0]scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos,"
+                           f"crop={width}:{height}:x='(iw-ow)*(0.5+0.45*sin(t/3+{pan_phase:.2f}))':y='(ih-oh)/2',"
+                           f"{motion}setsar=1,fps=30,{trim_filter},setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
     labels = "".join(f"[v{i}]" for i in range(len(sources)))
     filters.append(labels + f"concat=n={len(sources)}:v=1:a=0[visuals]")
     visual_label = "[visuals]"
@@ -1041,6 +1071,9 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
                     f"pad={max(2, width // 4)}:{max(2, height // 4)}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,trim=end_frame={frames},setpts=PTS-STARTPTS[avatarpip]",
                     f"[visuals][avatarpip]overlay=W-w-40:H-h-40:eof_action=repeat[withavatar]"]
         visual_label = "[withavatar]"
+    if str((layout or {}).get("display_type") or "") == "text_callout_card":
+        filters.append(f"{visual_label}drawbox=x=70:y=ih*0.38:w=iw-140:h=ih*0.24:color=black@0.68:t=fill[callout]")
+        visual_label = "[callout]"
     font_size, margin_v = (64, 300) if height > width else (54, 100)
     filters.append(f"{visual_label}fps=30,tpad=stop_mode=clone:stop_duration=0.2,"
                    f"trim=end_frame={frames},setpts=N/(30*TB),subtitles='" + escaped + "':force_style='"
@@ -1082,13 +1115,15 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
                 "[voice][ducked_native]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[aout_native]",
             ])
             audio_label = "[aout_native]"
-    video_label = "[vout]"
-    if str((layout or {}).get("display_type") or "") == "text_callout_card":
-        filters.append("[vout]drawbox=x=70:y=ih*0.38:w=iw-140:h=ih*0.24:color=black@0.68:t=fill[callout]")
-        video_label = "[callout]"
-    command += ["-i", str(pcm), "-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
+    watermark_path = resolve_watermark_asset()
+    wm_input = len(sources) + int(bool(avatar)) + int(bool(music)) + 1
+    wm_steps, wm_label = watermark_overlay_filter("[vout]", wm_input, width, height, output_label="[wmout]")
+    filters.extend(wm_steps)
+    filters.append(f"{wm_label}format=yuv420p[vfinal]")
+    video_label = "[vfinal]"
+    command += ["-i", str(pcm), "-i", str(watermark_path), "-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
                 "-map", video_label, "-map", audio_label, "-frames:v", str(frames), "-r", "30", "-fps_mode", "cfr",
-                *video_encoder(custom_creation), *bitrate_args, "-c:a", "aac", "-b:a", "160k", str(output)]
+                *video_encoder(custom_creation, ai_cinema=ai_cinema), *bitrate_args, "-c:a", "aac", "-b:a", "160k", str(output)]
     run(command, timeout=max(300, int(duration * 20)))
     validate_audio(output, expected=duration)
     mixed_pcm = output.with_suffix(".mixed.wav")
@@ -1097,10 +1132,17 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     return output
 
 
-def presenter_visual_quality(windows, cta_seconds):
+def presenter_visual_quality(windows, cta_seconds, *, allow_ai_cinema_cta: bool = False):
     """Only full-frame cuts: count CTA and fallback against one presenter cap."""
     quality = validate_visual_coverage(windows)
     presenter_seconds = quality["fallback_seconds"]
+    if allow_ai_cinema_cta:
+        quality["cta_mode"] = "ai_cinema"
+        quality["presenter_seconds"] = round(presenter_seconds, 3)
+        quality["presenter_version"] = "ai-cinema-cta-v1"
+        quality["subscription_presenter_seconds"] = 0.0
+        quality["fallback_seconds"] = round(presenter_seconds, 2)
+        return quality
     if cta_seconds <= 0 or presenter_seconds <= 0:
         raise ValueError("The required spoken subscription presenter shot was not rendered.")
     quality["presenter_seconds"] = round(presenter_seconds, 3)
@@ -1414,7 +1456,7 @@ def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
             directory = ROOT / str(video["id"])
             directory.mkdir(parents=True, exist_ok=True)
             thumbnail = directory / "thumbnail.jpg"
-            if details.get("thumbnail_brand") == BRAND_VERSION:
+            if details.get("thumbnail_brand") == BRAND_VERSION or details.get("thumbnail_kind") == "video_frame":
                 thumbnail.write_bytes(client.storage.from_(
                     os.getenv("SUPABASE_THUMBNAIL_BUCKET", "thumbnails")).download(str(video["id"]) + ".jpg"))
             else:
@@ -1794,6 +1836,7 @@ def checkpoint_fingerprint(scenes, ratio, details):
     """Only immutable production inputs count; operational retry flags do not."""
     inputs = {"scenes": scenes, "ratio": ratio, "duration": details.get("duration_seconds"),
               "revision": details.get("revision"), "headline": details.get("thumbnail_title") or details.get("title"),
+              "thumbnail_mode": "video_frame" if details.get("thumbnail_mode") == "video_frame" else "brand",
               "custom_creation": details.get("custom_creation"), "audio_track_key": details.get("audio_track_key"),
               "clip_audio_mode": details.get("clip_audio_mode"),
               "music_volume": details.get("music_volume", (details.get("template") or {}).get("music_volume", 0.18)),
@@ -1835,8 +1878,37 @@ def podcast_thumbnail_hosts(details: dict[str, Any], directory: Path) -> tuple[P
     return male, female
 
 
-def prepare_selected_thumbnail(details: dict[str, Any], video: dict[str, Any], thumbnail_path: Path, ratio: str) -> str:
+def r2_store_thumbnail(video_id: str, path: Path) -> None:
+    """Best-effort mirror of the finished JPEG thumbnail to private R2 storage."""
+    account, access, secret, bucket = r2_credentials()
+    if not all((account, access, secret, bucket)):
+        return
+    try:
+        import boto3
+        s3 = boto3.client("s3", region_name="auto", endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
+                          aws_access_key_id=access, aws_secret_access_key=secret)
+        s3.upload_file(str(path), bucket, f"renders/{video_id}-thumbnail.jpg", ExtraArgs={"ContentType": "image/jpeg"})
+    except Exception as error:
+        print(f"[r2] Thumbnail mirror skipped ({type(error).__name__})", flush=True)
+
+
+def prepare_selected_thumbnail(
+    details: dict[str, Any],
+    video: dict[str, Any],
+    thumbnail_path: Path,
+    ratio: str,
+    *,
+    video_path: Path | None = None,
+    timeline: list[dict[str, Any]] | None = None,
+) -> str:
     """Create the requested thumbnail and return its source kind for metadata."""
+    thumb_mode = "video_frame" if details.get("thumbnail_mode") == "video_frame" else "brand"
+    if thumb_mode == "video_frame" and video_path is not None and Path(video_path).is_file():
+        try:
+            extract_video_frame_thumbnail(Path(video_path), thumbnail_path, ratio=ratio, timeline=timeline)
+            return "video_frame"
+        except Exception as error:
+            print(f"[thumbnail] video_frame extraction fell back to brand thumbnail ({type(error).__name__})", flush=True)
     if details.get("podcast_mode") is True:
         male, female = podcast_thumbnail_hosts(details, thumbnail_path.parent)
         render_podcast_thumbnail(male, female, thumbnail_path,
@@ -1846,9 +1918,11 @@ def prepare_selected_thumbnail(details: dict[str, Any], video: dict[str, Any], t
     selected = details.get("thumbnail_asset_key")
     if isinstance(selected, str) and selected:
         source = r2_download_asset(selected, thumbnail_path.parent)
-        from PIL import Image
+        from PIL import Image, ImageOps
+        from studio_media import save_thumbnail, thumbnail_size
         with Image.open(source) as image:
-            image.convert("RGB").save(thumbnail_path, format="JPEG", quality=94, optimize=True)
+            fitted = ImageOps.fit(image.convert("RGB"), thumbnail_size(ratio), method=Image.Resampling.LANCZOS)
+            save_thumbnail(fitted, thumbnail_path, ratio)
         return "custom"
     branded_thumbnail(details.get("thumbnail_title") or video.get("title") or "LenxiQ", thumbnail_path,
                       ratio, title=video.get("title") or details.get("title"))
@@ -1871,9 +1945,10 @@ def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
     seconds = checkpoint["seconds"]
     ratio = checkpoint["ratio"]
     details = stored_metadata(video)
-    thumbnail_kind = prepare_selected_thumbnail(details, video, thumbnail_path, ratio)
+    thumbnail_kind = prepare_selected_thumbnail(details, video, thumbnail_path, ratio, video_path=final, timeline=timeline)
     verify_thumbnail(thumbnail_path, ratio)
     thumbnail_url = upload_thumbnail(client, thumbnail_path, video_id)
+    r2_store_thumbnail(video_id, thumbnail_path)
     save_fields(client, video, progress_note="Saving MP4 preview from completed render")
     storage_url, upload_master, preview_resolution = upload_mp4(
         client, final, video_id, timeline, checkpoint_master=checkpoint["master"])
@@ -1885,7 +1960,9 @@ def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
         except Exception as error:
             print(f"[ai-cinema] staging purge deferred ({type(error).__name__})", flush=True)
     save_fields(client, video, status="completed", video_url=storage_url, storage_url=storage_url,
-                thumbnail_url=thumbnail_url, thumbnail_brand=BRAND_VERSION, thumbnail_kind=thumbnail_kind, upload_master=upload_master, preview_resolution=preview_resolution,
+                thumbnail_url=thumbnail_url, thumbnail_brand=BRAND_VERSION, thumbnail_kind=thumbnail_kind,
+                thumbnail_mode="video_frame" if details.get("thumbnail_mode") == "video_frame" else "brand",
+                upload_master=upload_master, preview_resolution=preview_resolution,
                 actual_duration_seconds=seconds, actual_format=ratio,
                 completed_at=datetime.now(timezone.utc).isoformat(), render_version="studio-v9", scene_timeline=timeline,
                 youtube_chapters=checkpoint["chapters"], narration_voice=checkpoint["voice"],
@@ -1982,6 +2059,10 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
                           avatar_provider=configured_podcast_avatar_provider(),
                           cutaways=[] if details.get("podcast_cutaway_mode", "hosts_only") == "hosts_only" else None,
                           speaker_count=1 if details.get("speaker_count") == 1 else 2,
+                          speaker_layout=str(details.get("speaker_layout") or "dynamic_studio"),
+                          host_a_name=str(details.get("host_a_name") or "Host A"),
+                          host_b_name=str(details.get("host_b_name") or "Host B"),
+                          show_title_card=details.get("show_title_card") is not False,
                           studio_theme=str(details.get("studio_theme") or "warm_studio"),
                           show_waveform=details.get("show_waveform") is not False,
                           audio_mastering=details.get("audio_mastering") is not False,
@@ -2180,33 +2261,117 @@ def process(video: dict[str, Any], supabase) -> None:
                                                        os.getenv("SUPABASE_VIDEO_BUCKET", "renders"))
             bitrate = min(bitrate, storage_cap) if storage_cap is not None else bitrate
             print(f"[storage] final scene bitrate ceiling: {bitrate} kb/s; voice unchanged", flush=True)
+    full_cinema = details.get("ai_cinema_mode") is True and str(details.get("ai_strategy") or "hybrid") == "full_cinema"
+    ai_cinema_active = details.get("ai_cinema_mode") is True
+    max_shot_seconds = min(SHOT_SECONDS, 4.95) if ai_cinema_active else SHOT_SECONDS
+
+    # Pre-plan exact scene audio, retimed captions, and shot windows before dispatching
+    # Modal AI beats so Full Cinema covers 100% of actual spoken windows (plus any CTA).
+    preplanned: dict[int, tuple[Path, Path, float, float, list[tuple[int, str, bool]]]] = {}
+    cta_seen = False
+    if not (parent and mode == "audio"):
+        for index, scene in enumerate(selected):
+            number = scene["scene_number"]
+            entry = originals[index] if index < len(originals) else None
+            keep_audio = bool(parent and mode == "visual")
+            if keep_audio:
+                audio = directory / f"source_audio_{number:02d}.wav"
+                srt = audio.with_suffix(".srt")
+                extract_audio(parent, entry, audio)
+                srt.write_text(entry["captions"], encoding="utf-8")
+                natural = float(entry["duration"])
+            else:
+                audio, srt, natural = audio_plan[index]
+            seconds = float(entry["duration"]) if keep_audio else durations[index]
+            tempo = natural / seconds if not keep_audio else 1
+            if not keep_audio and abs(natural - seconds) > 1 / 30:
+                srt = retime_srt(srt, srt.with_suffix(".timed.srt"), tempo, seconds)
+            # In Full Cinema, NEVER schedule the legacy seated presenter avatar for the CTA;
+            # the CTA window stays in the AI Cinema pipeline as a cinematic outro beat.
+            windows = presenter_shot_plan(
+                timed_caption_cues(srt), seconds, max_shot_seconds, scene["narration"],
+                allow_cta=(not full_cinema and not cta_seen and not (parent and scene.get("footage_override"))),
+            )
+            cta_seen = cta_seen or any(presenter for _, _, presenter in windows)
+            preplanned[index] = (audio, srt, seconds, tempo, windows)
+
     ai_sources: dict[int, dict[int, Path]] = {}
     ai_shot_cursor: dict[int, int] = {}
-    if details.get("ai_cinema_mode") is True and (not parent or mode != "audio"):
-        from studio_modal_video import ModalBudgetCapReached, download_staged, filter_ai_beats, render_ai_beats
-        ai_seen: set[int] = set()
-        for scene in selected:
+    ai_cap_fallback_active = False
+    if ai_cinema_active and (not parent or mode != "audio"):
+        from studio_modal_video import (AI_BEAT_SOURCES, ModalBudgetCapReached, ModalVideoError,
+                                        build_cinema_beat_prompt, download_staged, filter_ai_beats, render_ai_beats)
+        style_bible = str(details.get("ai_style_bible") or "")
+        include_presenter = details.get("ai_include_presenter") is True
+        video_title = str(details.get("title") or "")
+        logical_order: list[int] = []
+        logical_windows: dict[int, list[tuple[dict[str, Any], str]]] = {}
+        logical_existing: dict[int, list[dict[str, Any]]] = {}
+        for index, scene in enumerate(selected):
             logical_scene = int(scene["logical_scene"])
-            if logical_scene in ai_seen:
-                continue
-            ai_seen.add(logical_scene)
-            requested = filter_ai_beats(scene.get("ai_beats") or [])
+            if logical_scene not in logical_windows:
+                logical_order.append(logical_scene)
+                logical_windows[logical_scene] = []
+                logical_existing[logical_scene] = list(scene.get("ai_beats") or [])
+            _, _, _, _, win_list = preplanned[index]
+            for _, spoken_text, _ in win_list:
+                logical_windows[logical_scene].append((scene, spoken_text))
+
+        for logical_scene in logical_order:
+            existing_beats = logical_existing[logical_scene]
+            if full_cinema:
+                # Guarantee 100% AI beat coverage across every actual shot window (including CTA).
+                requested: list[tuple[int, dict[str, Any]]] = []
+                ai_existing = [b for b in existing_beats if isinstance(b, dict)]
+                for slot, (scene_ref, spoken_text) in enumerate(logical_windows[logical_scene]):
+                    is_cta_shot = is_subscription_prompt(spoken_text) or is_subscription_prompt(str(scene_ref.get("narration") or ""))
+                    prior = ai_existing[slot] if slot < len(ai_existing) else None
+                    prior_prompt = str(prior.get("prompt") or "").strip() if isinstance(prior, dict) else ""
+                    prior_source = str(prior.get("source") or "") if isinstance(prior, dict) else ""
+                    use_prior = bool(prior_prompt) and prior_source in AI_BEAT_SOURCES and not (is_cta_shot and "subscribe" in prior_prompt.lower())
+                    source_kind = ("ai_i2v_chain" if (slot > 0 and prior_source == "ai_i2v_chain" and not is_cta_shot) else "ai_t2v")
+                    prompt_text = prior_prompt if use_prior else build_cinema_beat_prompt(
+                        spoken_text, style_bible, title=video_title,
+                        include_presenter=include_presenter, is_cta=is_cta_shot, beat_offset=slot,
+                    )
+                    beat_idx = int(prior["beat_index"]) if (isinstance(prior, dict) and isinstance(prior.get("beat_index"), int)) else (slot + 1)
+                    requested.append((slot, {
+                        "beat_index": beat_idx,
+                        "source": source_kind,
+                        "prompt": prompt_text,
+                        "duration_sec": 5.0,
+                    }))
+                # Ensure beat_index values are unique within the logical scene.
+                seen_idx: set[int] = set()
+                next_idx = max((int(b["beat_index"]) for _, b in requested), default=0) + 1
+                for pos, (slot, beat) in enumerate(requested):
+                    idx_val = int(beat["beat_index"])
+                    if idx_val in seen_idx:
+                        beat["beat_index"] = next_idx
+                        next_idx += 1
+                    seen_idx.add(int(beat["beat_index"]))
+                    requested[pos] = (slot, beat)
+            else:
+                requested = filter_ai_beats(existing_beats)
             if not requested:
                 continue
             try:
+                save_fields(supabase, video, progress_note=f"Rendering AI Cinema scene {logical_scene} ({len(requested)} beats)")
                 keys = render_ai_beats(video_id, [beat for _, beat in requested], str(details.get("ai_video_tier") or "eco_480p"),
                                        scene_number=logical_scene, portrait=ratio == "9:16", db=supabase)
                 slot_paths: dict[int, Path] = {}
                 for slot, beat in requested:
                     beat_index = int(beat["beat_index"])
                     key = keys.get(beat_index)
-                    if key:
-                        slot_paths[slot] = download_staged(key, directory / f"ai_{logical_scene:03d}_{beat_index:02d}.mp4")
+                    if not key:
+                        raise ModalVideoError(f"AI Cinema beat {beat_index} for scene {logical_scene} did not return a staged clip.")
+                    slot_paths[slot] = download_staged(key, directory / f"ai_{logical_scene:03d}_{beat_index:02d}.mp4")
                 ai_sources[logical_scene] = slot_paths
             except ModalBudgetCapReached:
                 if details.get("ai_fallback_on_cap") is False:
                     raise
-                save_fields(supabase, video, progress_note="Modal cap reached; remaining AI beats use stock fallback")
+                ai_cap_fallback_active = True
+                save_fields(supabase, video, progress_note="Modal $26.50 budget cap reached; remaining AI beats use Pixabay fallback")
                 break
     ledger = None if mode == "audio" else read_footage_ledger(supabase)
     recent_footage = set() if mode == "audio" else footage_history(supabase, video_id)
@@ -2216,7 +2381,6 @@ def process(video: dict[str, Any], supabase) -> None:
     voices = []
     replacement_timeline = []
     visual_windows = []
-    cta_seen = False
     planned_presenter_seconds = 0.0
     def collect_scene(clip, metadata):
         # Only the coordinator updates the ordered timeline and removes input files.
@@ -2259,27 +2423,12 @@ def process(video: dict[str, Any], supabase) -> None:
                 replacement_timeline.append(entry)
                 continue
             keep_audio = bool(parent and mode == "visual")
-            if keep_audio:
-                audio = directory / f"source_audio_{number:02d}.wav"
-                srt = audio.with_suffix(".srt")
-                extract_audio(parent, entry, audio)
-                srt.write_text(entry["captions"], encoding="utf-8")
-            else:
-                audio, srt, natural = audio_plan[index]
-            seconds = float(entry["duration"]) if keep_audio else durations[index]
-            tempo = natural / seconds if not keep_audio else 1
-            if not keep_audio and abs(natural - seconds) > 1 / 30:
-                srt = retime_srt(srt, srt.with_suffix(".timed.srt"), tempo, seconds)
-            # The subscription invitation is a dedicated cut, never an inset.
-            # Targeted explicit footage edits still respect the owner’s request.
-            windows = presenter_shot_plan(timed_caption_cues(srt), seconds, SHOT_SECONDS, scene["narration"],
-                                         allow_cta=not cta_seen and not (parent and scene.get("footage_override")))
-            cta_seen = cta_seen or any(presenter for _, _, presenter in windows)
+            audio, srt, seconds, tempo, windows = preplanned[index]
             raw, clip_ids, lengths = [], [], []
             fallback_seconds = fallback_run = longest_fallback = cta_seconds = 0.0
             scene_windows = []
             for shot, (frames, spoken, is_cta) in enumerate(windows):
-                if is_cta:
+                if is_cta and not full_cinema:
                     source = directory / f"presenter_{number:02d}_{shot:02d}.mp4"
                     raw.append(source)
                     lengths.append(frames)
@@ -2302,6 +2451,12 @@ def process(video: dict[str, Any], supabase) -> None:
                     scene_windows.append((frames / 30, True))
                     fallback_run = 0.0
                     continue
+                if full_cinema and not ai_cap_fallback_active:
+                    from studio_modal_video import ModalVideoError
+                    raise ModalVideoError(
+                        f"Full Cinema scene {logical} beat {ai_slot + 1} was not rendered by Modal; "
+                        "refusing silent Pixabay or presenter fallback."
+                    )
                 use_augmented_cutaway = (
                     custom_creation and explicit_custom_fill is None
                     and raw_legacy_fill == "augment_scenes" and shot > 0
@@ -2349,6 +2504,8 @@ def process(video: dict[str, Any], supabase) -> None:
                     clip_ids.append(clip_id)
                     fallback_run = 0.0
                 else:
+                    if full_cinema:
+                        raise ValueError(f"Stock fallback could not match scene {logical} after Modal budget cap; legacy presenter avatar is disabled in Full Cinema.")
                     source = directory / f"presenter_{number:02d}_{shot:02d}.mp4"
                     fallback_seconds += frames / 30
                     fallback_run += frames / 30
@@ -2373,13 +2530,18 @@ def process(video: dict[str, Any], supabase) -> None:
                             music=None,
                             avatar=avatar_path if custom_creation and details.get("avatar_mode") == "pip" else None,
                             custom_creation=custom_creation,
+                            ai_cinema=ai_cinema_active,
                             clip_audio_mode=scene.get("clip_audio_mode", details.get("clip_audio_mode", "replace_tts")),
                             layout=scene.get("layout"))
         for result, metadata in pipeline.drain():
             collect_scene(result, metadata)
     print(f"[timing] footage and scene encoding: {time.monotonic()-phase_started:.1f}s", flush=True)
     if not parent:
-        quality = presenter_visual_quality(visual_windows, sum(entry["subscription_presenter_seconds"] for entry in replacement_timeline))
+        quality = presenter_visual_quality(
+            visual_windows,
+            sum(entry["subscription_presenter_seconds"] for entry in replacement_timeline),
+            allow_ai_cinema_cta=full_cinema,
+        )
         save_fields(supabase, video, visual_quality=quality)
     phase_started = time.monotonic()
     save_fields(supabase, video, progress_note="Joining scenes")
@@ -2392,7 +2554,8 @@ def process(video: dict[str, Any], supabase) -> None:
                    replacement_timeline + [entry for entry in original_timeline if entry["scene_number"] > target_scene])
     else:
         final = stitch(rendered, directory, music=music_path if custom_creation else None,
-                       music_volume=float(template.get("music_volume", 0.18)), music_ducking=float(template.get("music_ducking", 12)))
+                       music_volume=float(details.get("music_volume", template.get("music_volume", 0.18))),
+                       music_ducking=float(details.get("music_ducking", template.get("music_ducking", 12))))
         entries = replacement_timeline
     cursor = 0
     timeline = []

@@ -197,18 +197,24 @@ def _utterances(labels: Sequence[int], voiced: Sequence[float], pause_merge_fram
 
 
 def direct_cameras(voiced: np.ndarray, energy: np.ndarray, speakers: Sequence[int], *, duration: float, speaker_count: int = 2,
-                   manual_overrides: Sequence[dict[str, Any]] | None = None, listener_reactions: bool = True) -> list[dict[str, Any]]:
-    """Make a stable 5-camera timeline with intro/outro, dwell and reaction rules."""
+                   manual_overrides: Sequence[dict[str, Any]] | None = None, listener_reactions: bool = True,
+                   speaker_layout: str = "dynamic_studio") -> list[dict[str, Any]]:
+    """Make a stable 5-camera timeline with intro/outro, dwell and non-overlapping reaction cuts."""
+    if speaker_layout == "wide_only":
+        return [{"start": 0.0, "end": max(0.1, float(duration)), "camera": "wide"}]
+    if speaker_layout == "solo_host":
+        speaker_count = 1
     frames = len(voiced); labels = list(speakers)
     for override in manual_overrides or []:
         begin, end = float(override.get("start", 0)), float(override.get("end", duration))
         selected = int(override.get("speaker", -1))
         for i in range(max(0, round(begin * FPS)), min(frames, round(end * FPS))): labels[i] = selected
+    energy_p78 = float(np.percentile(energy, 78)) if len(energy) else 1.0
     desired: list[str] = []
     for i, speaker in enumerate(labels):
         if i < round(min(6, duration) * FPS) or i >= frames - round(min(6, duration) * FPS): camera = "wide"
-        elif speaker == 0: camera = "host_a_tight" if energy[i] > np.percentile(energy, 78) else "host_a_med"
-        elif speaker == 1 and speaker_count == 2: camera = "host_b_tight" if energy[i] > np.percentile(energy, 78) else "host_b_med"
+        elif speaker == 0: camera = "host_a_tight" if energy[i] > energy_p78 else "host_a_med"
+        elif speaker == 1 and speaker_count == 2: camera = "host_b_tight" if energy[i] > energy_p78 else "host_b_med"
         else: camera = "wide"
         desired.append(camera)
     # Hysteresis: no camera can replace an established shot before 2 seconds.
@@ -218,13 +224,26 @@ def direct_cameras(voiced: np.ndarray, energy: np.ndarray, speakers: Sequence[in
         if changed and (i - start) / FPS >= 2.0:
             result.append({"start": start / FPS, "end": i / FPS, "camera": current})
             current, start = desired[i] if i < frames else current, i
-    if not result and duration: result = [{"start": 0., "end": duration, "camera": "wide"}]
-    # Long solo turns get a short listener reaction, never in the protected bookends.
+    if result and result[-1]["end"] < duration:
+        result[-1]["end"] = float(duration)
+    if not result and duration: result = [{"start": 0., "end": float(duration), "camera": "wide"}]
+    # Long solo turns get a short listener reaction by splitting the segment cleanly
+    # (never appending overlapping intervals that would drift video duration).
     if listener_reactions and speaker_count == 2:
-        for item in list(result):
-            if item["camera"] in {"host_a_med", "host_a_tight", "host_b_med", "host_b_tight"} and item["end"] - item["start"] > 15:
-                at = item["start"] + min(12., (item["end"] - item["start"]) / 2)
-                result.append({"start": at, "end": min(item["end"], at + 2.6), "camera": "cutaway"})
+        expanded: list[dict[str, Any]] = []
+        for item in result:
+            span = item["end"] - item["start"]
+            if item["camera"] in {"host_a_med", "host_a_tight", "host_b_med", "host_b_tight"} and span > 15:
+                at = item["start"] + min(12.0, span / 2.0)
+                cut_end = min(item["end"], at + 2.6)
+                if at > item["start"] + 0.1:
+                    expanded.append({"start": item["start"], "end": at, "camera": item["camera"]})
+                expanded.append({"start": at, "end": cut_end, "camera": "cutaway"})
+                if item["end"] > cut_end + 0.1:
+                    expanded.append({"start": cut_end, "end": item["end"], "camera": item["camera"]})
+            else:
+                expanded.append(item)
+        result = expanded
     return sorted(result, key=lambda item: item["start"])
 
 
@@ -239,63 +258,113 @@ def _cutout(source: Path) -> Image.Image:
     with Image.open(bundled or source) as image: return image.convert("RGBA")
 
 
-def _plate(size: tuple[int, int], hosts: tuple[Image.Image, Image.Image], camera: str, title: str, theme: str, show_waveform: bool = True) -> Image.Image:
+def _plate(size: tuple[int, int], hosts: tuple[Image.Image, Image.Image], camera: str, title: str, theme: str,
+           show_waveform: bool = True, *, host_a_name: str = "Host A", host_b_name: str = "Host B",
+           show_title_card: bool = True) -> Image.Image:
     width, height = size; base, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
     image = Image.new("RGB", size, base); draw = ImageDraw.Draw(image, "RGBA")
     # Warm slats, practical bokeh, desk edge and vignette form one shared room.
     for x in range(-width // 20, width + width // 20, max(18, width // 28)): draw.rectangle((x, 0, x + max(5, width // 95), int(height * .8)), fill=(*accent, 42))
     for x, y, r in [(int(width*.16), int(height*.2), 34), (int(width*.82), int(height*.25), 42), (int(width*.50), int(height*.13), 25)]: draw.ellipse((x-r,y-r,x+r,y+r), fill=(*accent, 85))
     portrait = height > width; both = camera in {"wide", "cutaway"}
-    targets = [(hosts[0], .30, .56), (hosts[1], .70, .56)] if both else ([(hosts[0], .50, .54)] if camera.startswith("host_a") else [(hosts[1], .50, .54)])
-    for host, cx, cy in targets:
+    targets = [(hosts[0], .30, .56, False), (hosts[1], .70, .56, False)] if both else (
+        [(hosts[0], .50, .54, True)] if camera.startswith("host_a") else [(hosts[1], .50, .54, True)]
+    )
+    for host, cx, cy, is_active in targets:
         scale = min(width * (.37 if both else .68) / host.width, height * (.64 if not portrait else .48) / host.height)
-        if "tight" in camera: scale *= 1.1
+        if "tight" in camera: scale *= 1.08
         fitted = host.resize((max(2, round(host.width * scale)), max(2, round(host.height * scale))), Image.Resampling.LANCZOS)
-        if (camera.startswith("host_b") and camera != "cutaway") or camera == "wide": fitted = ImageEnhance.Brightness(fitted).enhance(1.0)
+        if is_active:
+            fitted = ImageEnhance.Contrast(fitted).enhance(1.04)
         image.paste(fitted, (round(width*cx-fitted.width/2), round(height*cy-fitted.height/2)), fitted)
-    draw.rectangle((0, int(height*.80), width, height), fill=(18, 15, 14, 230))
-    draw.rectangle((int(width*.06), int(height*.87), int(width*.94), int(height*.875)), fill=(*accent, 220))
-    draw.text((int(width*.07), int(height*.82)), str(title or "Podcast Studio")[:70], font=_font(max(18, height // 32), True), fill=(250,245,239,255))
-    if show_waveform:
-        for i in range(18):
-            x = int(width * .77 + i * width * .009); h = int(height * (.012 + .018 * ((i * 7) % 5) / 4)); draw.rounded_rectangle((x, int(height*.835)-h, x+5, int(height*.835)+h), radius=2, fill=(*accent, 215))
+    if show_title_card:
+        draw.rectangle((0, int(height*.80), width, height), fill=(18, 15, 14, 232))
+        draw.rectangle((int(width*.06), int(height*.875), int(width*.94), int(height*.88)), fill=(*accent, 220))
+        title_font = _font(max(18, height // 32), True)
+        draw.text((int(width*.07), int(height*.82)), str(title or "Podcast Studio")[:62], font=title_font, fill=(250,245,239,255))
+        speaker_label = (host_a_name if camera.startswith("host_a") else host_b_name if camera.startswith("host_b") else f"{host_a_name} · {host_b_name}")[:48]
+        draw.text((int(width*.07), int(height*.895)), speaker_label, font=_font(max(14, height // 46), False), fill=(*accent, 235))
+        if show_waveform:
+            for i in range(18):
+                x = int(width * .77 + i * width * .009); h = int(height * (.012 + .018 * ((i * 7) % 5) / 4)); draw.rounded_rectangle((x, int(height*.84)-h, x+5, int(height*.84)+h), radius=2, fill=(*accent, 215))
     # subtle vignette/contact shadow
     vignette = Image.new("RGBA", size, (0,0,0,0)); vd = ImageDraw.Draw(vignette); vd.rectangle((0,0,width,height), outline=(0,0,0,105), width=max(8, width//35))
     return Image.alpha_composite(image.convert("RGBA"), vignette).convert("RGB")
 
 
 def render_podcast_thumbnail(host_a: Path, host_b: Path, output: Path, *, title: str = "Podcast Studio", ratio: str = "16:9") -> Path:
-    size = (720, 1280) if ratio == "9:16" else (1280, 720)
-    _plate(size, (_cutout(host_a), _cutout(host_b)), "wide", title, "warm_studio").save(output, format="JPEG", quality=94, optimize=True)
+    size = (1080, 1920) if ratio == "9:16" else (1280, 720)
+    _plate(size, (_cutout(host_a), _cutout(host_b)), "wide", title, "warm_studio").save(output, format="JPEG", quality=92, optimize=True)
     return output
 
 
-def _write_concat_video(plates: dict[str, Path], timeline: list[dict[str, Any]], output: Path, duration: float) -> None:
+def _write_concat_video(plates: dict[str, Path], timeline: list[dict[str, Any]], output: Path, duration: float, size: tuple[int, int]) -> None:
+    from studio_watermark import resolve_watermark_asset, watermark_overlay_filter
+
+    width, height = size
+    watermark = resolve_watermark_asset()
+    fade_out_start = max(0.0, duration - 0.55)
+    fade_chain = f"fade=t=in:st=0:d=0.4,fade=t=out:st={fade_out_start:.3f}:d=0.55" if duration >= 1.8 else "null"
+    wm_steps, wm_label = watermark_overlay_filter("[base]", 1, width, height, output_label="[wmout]")
+    filter_complex = ";".join([
+        f"[0:v]fps={FPS},{fade_chain},format=yuv420p[base]",
+        *wm_steps,
+        f"{wm_label}format=yuv420p[vfinal]",
+    ])
     with tempfile.TemporaryDirectory(prefix="podcast-segments-") as tmp:
         concat = Path(tmp) / "segments.txt"; lines: list[str] = []
-        for index, item in enumerate(timeline):
+        for item in timeline:
             seconds = max(.1, float(item["end"]) - float(item["start"]))
             source = plates.get(str(item["camera"]), plates["wide"])
             lines += [f"file '{source.as_posix()}'", f"duration {seconds:.6f}"]
         lines.append(f"file '{plates['wide'].as_posix()}'")
         concat.write_text("\n".join(lines), encoding="utf-8")
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat), "-t", f"{duration:.6f}", "-r", str(FPS), "-vf", "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", str(output)], check=True, timeout=max(180, round(duration * 8)))
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat),
+             "-i", str(watermark), "-filter_complex", filter_complex, "-map", "[vfinal]",
+             "-t", f"{duration:.6f}", "-r", str(FPS), "-c:v", "libx264", "-preset", "fast",
+             "-crf", "19", "-pix_fmt", "yuv420p", str(output)],
+            check=True, timeout=max(180, round(duration * 8)),
+        )
 
 
 def render_podcast_studio(audio: Path, output: Path, *, male_source: Path, female_source: Path, ratio: str = "16:9",
                           cutaways: list[dict] | None = None, title: str = "Podcast Studio", avatar_provider: PodcastAvatarProvider | None = None,
                           studio_theme: str = "warm_studio", speaker_count: int = 2, speaker_overrides: Sequence[dict[str, Any]] | None = None,
+                          speaker_layout: str = "dynamic_studio", host_a_name: str = "Host A", host_b_name: str = "Host B",
+                          show_title_card: bool = True, listener_reactions: bool = True,
                           show_waveform: bool = True, audio_mastering: bool = True, studio_grade: bool = True, **_: Any) -> Path:
-    if avatar_provider is not None: return avatar_provider.render(audio, output, male_source, female_source, ratio)
-    portrait = ratio == "9:16"; size = (1080, 1920) if portrait else (1920, 1080); duration = _probe_seconds(audio)
+    portrait = ratio == "9:16"; size = (1080, 1920) if portrait else (1920, 1080)
+    if avatar_provider is not None:
+        from studio_watermark import resolve_watermark_asset, watermark_overlay_filter
+        raw_ext = output.with_suffix(".ext.mp4")
+        avatar_provider.render(audio, raw_ext, male_source, female_source, ratio)
+        watermark = resolve_watermark_asset()
+        wm_steps, wm_label = watermark_overlay_filter("[0:v]", 1, size[0], size[1], output_label="[wmout]")
+        fc = ";".join([*wm_steps, f"{wm_label}format=yuv420p[vfinal]"])
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(raw_ext), "-i", str(watermark),
+             "-filter_complex", fc, "-map", "[vfinal]", "-map", "0:a?",
+             "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-c:a", "copy", "-movflags", "+faststart", str(output)],
+            check=True, timeout=max(180, round(_probe_seconds(audio) * 8)),
+        )
+        raw_ext.unlink(missing_ok=True)
+        return output
+    duration = _probe_seconds(audio)
     frames = max(1, round(duration * FPS)); voiced, energy, pitch = _audio_windows(audio, frames)
     speakers = _speaker_windows_from_voiced(voiced, pitch, 1 if speaker_count == 1 else 2)
-    director = direct_cameras(voiced, energy, speakers, duration=duration, speaker_count=speaker_count, manual_overrides=speaker_overrides)
+    director = direct_cameras(
+        voiced, energy, speakers, duration=duration, speaker_count=speaker_count,
+        manual_overrides=speaker_overrides, listener_reactions=listener_reactions, speaker_layout=speaker_layout,
+    )
     with tempfile.TemporaryDirectory(prefix="podcast-studio-") as tmp:
         root = Path(tmp); hosts = (_cutout(male_source), _cutout(female_source)); plates: dict[str, Path] = {}
         for camera in ("wide", "host_a_med", "host_a_tight", "host_b_med", "host_b_tight", "cutaway"):
-            path = root / f"{camera}.jpg"; _plate(size, hosts, camera, title, studio_theme, show_waveform).save(path, quality=93); plates[camera] = path
-        picture = root / "picture.mp4"; _write_concat_video(plates, director, picture, duration)
+            path = root / f"{camera}.jpg"
+            _plate(size, hosts, camera, title, studio_theme, show_waveform,
+                   host_a_name=host_a_name, host_b_name=host_b_name, show_title_card=show_title_card).save(path, quality=93)
+            plates[camera] = path
+        picture = root / "picture.mp4"; _write_concat_video(plates, director, picture, duration, size)
         mastered = root / "mastered.wav"
         af = "highpass=f=65,lowpass=f=19000,aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11" if audio_mastering else "aresample=48000"
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(audio), "-af", af, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mastered)], check=True, timeout=max(180, round(duration * 5)))

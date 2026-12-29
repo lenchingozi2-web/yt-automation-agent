@@ -119,6 +119,9 @@ def _validate_job(job: object) -> dict[str, Any]:
     headers = job.get("r2_put_headers", {})
     if not isinstance(headers, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in headers.items()):
         raise ValueError("r2_put_headers must be a string-to-string object.")
+    mode = job.get("mode")
+    if mode is not None and mode not in ("t2v", "i2v"):
+        raise ValueError("mode must be t2v or i2v when provided.")
 
     return {
         **job,
@@ -131,6 +134,7 @@ def _validate_job(job: object) -> dict[str, Any]:
         "seed": seed,
         "dry_run": dry_run,
         "r2_put_headers": headers,
+        **({"mode": mode} if mode is not None else {}),
     }
 
 
@@ -163,7 +167,7 @@ def _encode_h264(frames: list[Any], path: Path, width: int, height: int, fps: in
     command = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s:v", f"{width}x{height}", "-r", str(fps),
-        "-i", "pipe:0", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-i", "pipe:0", "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "17",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-frames:v", str(len(frames)), str(path),
     ]
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -302,7 +306,8 @@ class Wan22Engine:
                     "generator": generator,
                     "output_type": "np",
                 }
-                if previous_last_frame is None:
+                use_i2v = previous_last_frame is not None and job.get("mode", "i2v") == "i2v"
+                if not use_i2v:
                     output = self.t2v(**parameters)
                 else:
                     output = self.i2v(image=previous_last_frame, **parameters)

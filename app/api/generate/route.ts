@@ -63,7 +63,9 @@ export async function POST(request: Request) {
     const customFillMode = customCreation
       ? normalizeCustomFillMode(body.custom_fill_mode, body.footage_fill_mode || (body.template && typeof body.template === "object" ? (body.template as Record<string, unknown>).footage_fill_mode : undefined))
       : undefined;
+    const thumbnailMode = body.thumbnail_mode === "video_frame" ? "video_frame" : "brand";
     let draft: Draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story, (customCreation || aiCinemaMode) && body.skip_source_verification === true),
+      thumbnail_mode: thumbnailMode,
       custom_creation: body.custom_creation === true || body.podcast_mode === true,
       podcast_mode: podcastMode,
       podcast_cutaway_mode: body.podcast_cutaway_mode === "sparse_cutaways" ? "sparse_cutaways" : "hosts_only",
