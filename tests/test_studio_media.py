@@ -31,6 +31,17 @@ def test_thumbnail_image():
                 assert image.size == size
                 assert image.format == "JPEG"
             verify_thumbnail(auto_path, ratio)
+    import numpy as np
+    from studio_media import _score_video_frame
+    yy, xx = np.mgrid[0:360, 0:640]
+    clean = np.stack([
+        np.clip(115 + 40 * np.sin(xx / 16.0), 30, 220),
+        np.clip(130 + 35 * np.cos(yy / 18.0), 30, 220),
+        np.clip(110 + 30 * np.sin((xx + yy) / 20.0), 30, 220),
+    ], axis=2).astype(np.uint8)
+    banded = clean.copy()
+    banded[137:223, 35:605] = (banded[137:223, 35:605].astype(np.float32) * 0.32).astype(np.uint8)
+    assert _score_video_frame(Image.fromarray(clean, "RGB")) - _score_video_frame(Image.fromarray(banded, "RGB")) > 150.0
 
 
 if __name__ == "__main__":

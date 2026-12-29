@@ -709,3 +709,13 @@ test('mobile download helpers and authenticated download route enforce attachmen
   assert.ok(routeSource.includes('downloadHeaders('));
 });
 
+test('AI Cinema never inherits Custom Video text_callout_card templates or empty dark stripe drawbox', () => {
+  const composerSource = readFileSync(new URL('../app/components/composer.tsx', import.meta.url), 'utf8');
+  assert.ok(composerSource.includes('customCreation ? template : undefined'));
+  const workerSource = readFileSync(new URL('../worker.py', import.meta.url), 'utf8');
+  assert.ok(workerSource.includes('def _callout_card_filters('));
+  assert.ok(workerSource.includes('if not custom_creation or ai_cinema'));
+  assert.ok(workerSource.includes('use_custom_template = merged.get("custom_creation") is True'));
+});
+
+

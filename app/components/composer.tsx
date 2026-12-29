@@ -41,7 +41,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   const podcastMode = workflowMode === "podcast";
   const [aiTier, setAiTier] = useState<NonNullable<Draft["ai_video_tier"]>>("eco_480p");
   const [aiStrategy, setAiStrategy] = useState<NonNullable<Draft["ai_strategy"]>>("hybrid");
-  const [styleBible, setStyleBible] = useState("Documentary realism: natural light, grounded compositions, human detail, restrained camera movement.");
+  const [styleBible, setStyleBible] = useState("Documentary realism: crisp optical focus, clean motivated lighting, deep rich blacks, crystal-clear air, expressive human faces and varied cinematic shot sizes.");
   const [fallbackOnCap, setFallbackOnCap] = useState(true);
   const [includePresenter, setIncludePresenter] = useState(false);
   function chooseWorkflow(next: "auto" | "cinema" | "custom" | "podcast") {
@@ -83,10 +83,24 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     }
     const safeSeconds = cinemaMode ? Math.min(seconds, MAX_AI_CINEMA_SECONDS) : seconds;
     const needsReview = review || customCreation || cinemaMode;
-    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, template.name, clipAudioMode, customFillMode, aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter, thumbnailMode]);
+    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, customCreation ? template.name : "", customCreation ? clipAudioMode : "", customCreation ? customFillMode : "", aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter, thumbnailMode]);
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() };
     const current = request.current;
-    void generate(prompt.trim(), safeSeconds, customCreation ? template.aspect_ratio : format, needsReview, current.id, customCreation, podcastMode, template, clipAudioMode, footageFillMode, { ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter }, customFillMode, thumbnailMode).then((completed) => {
+    void generate(
+      prompt.trim(),
+      safeSeconds,
+      customCreation ? template.aspect_ratio : format,
+      needsReview,
+      current.id,
+      customCreation,
+      podcastMode,
+      customCreation ? template : undefined,
+      customCreation ? clipAudioMode : undefined,
+      customCreation ? footageFillMode : undefined,
+      { ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter },
+      customCreation ? customFillMode : undefined,
+      thumbnailMode,
+    ).then((completed) => {
       if (completed && request.current === current) request.current = null;
     });
   }
@@ -160,7 +174,9 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
               title: "New production", description: "", tags: [], format,
               thumbnail_mode: thumbnailMode,
               duration_seconds: duration || Math.round(Number(custom) * 60) || 180,
-              custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off", template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode, scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
+              custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off",
+              ...(customCreation ? { template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode } : {}),
+              scenes: [{ scene_number: 1, narration: "", search_queries: ["cinematic b-roll"] }],
             })}>Start with a blank scene</button>}
       </div>
       {(() => {

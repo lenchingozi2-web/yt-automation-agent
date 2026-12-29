@@ -29,6 +29,17 @@ FPS = 24
 DEFAULT_FRAMES = 121
 MAX_JOBS_PER_CHUNK = 12
 MAX_PROMPT_CHARS = 4000
+MAX_NEGATIVE_PROMPT_CHARS = 1200
+DEFAULT_NEGATIVE_PROMPT = (
+    "hazy, foggy, misty, smoky, blurry, out of focus, soft focus, muddy, washed out, "
+    "low contrast, grainy smear, distant tiny figures, faceless, deformed face, "
+    "black bar, horizontal stripe, overlay box, subtitle, watermark, legible text"
+)
+
+
+def _flow_shift_for(width: int, height: int) -> float:
+    """Use 3.0 for 480p-class clips and 5.0 for 720p-class clips per Diffusers Wan guidance."""
+    return 3.0 if max(width, height) <= 864 else 5.0
 
 app = modal.App(APP_NAME)
 MODEL_VOL = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
@@ -122,11 +133,15 @@ def _validate_job(job: object) -> dict[str, Any]:
     mode = job.get("mode")
     if mode is not None and mode not in ("t2v", "i2v"):
         raise ValueError("mode must be t2v or i2v when provided.")
+    negative_prompt = job.get("negative_prompt")
+    if negative_prompt is not None and (not isinstance(negative_prompt, str) or len(negative_prompt) > MAX_NEGATIVE_PROMPT_CHARS):
+        raise ValueError(f"negative_prompt must be a string of at most {MAX_NEGATIVE_PROMPT_CHARS} characters.")
 
     return {
         **job,
         "beat_id": beat_id.strip(),
         "prompt": prompt.strip(),
+        "negative_prompt": (negative_prompt.strip() if isinstance(negative_prompt, str) and negative_prompt.strip() else DEFAULT_NEGATIVE_PROMPT),
         "width": width,
         "height": height,
         "frames": frames,
@@ -167,8 +182,12 @@ def _encode_h264(frames: list[Any], path: Path, width: int, height: int, fps: in
     command = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s:v", f"{width}x{height}", "-r", str(fps),
-        "-i", "pipe:0", "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "17",
-        "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-frames:v", str(len(frames)), str(path),
+        "-i", "pipe:0", "-an",
+        "-vf", "scale=in_range=pc:out_color_matrix=bt709:out_range=tv",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "17",
+        "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-movflags", "+faststart", "-frames:v", str(len(frames)), str(path),
     ]
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     assert process.stdin is not None
@@ -232,7 +251,7 @@ class Wan22Engine:
     @modal.enter(snap=False)
     def load_model(self) -> None:
         import torch
-        from diffusers import UniPCMultistepScheduler, WanImageToVideoPipeline, WanPipeline
+        from diffusers import AutoencoderKLWan, UniPCMultistepScheduler, WanImageToVideoPipeline, WanPipeline
 
         if DEFAULT_GPU not in ALLOWED_GPUS:
             raise RuntimeError("LENXIQ_WAN_GPU must be L40S or H100.")
@@ -244,15 +263,29 @@ class Wan22Engine:
             raise RuntimeError("Wan transformer shards are missing. Re-run the weight downloader.")
 
         self.device = "cuda"
+        # Load the 3D video VAE in float32 per Diffusers Wan guidance to prevent
+        # bfloat16 VAE decode haze, shadow banding, and soft detail, while keeping
+        # the 5B transformer in bfloat16 for fast L40S throughput.
+        vae = AutoencoderKLWan.from_pretrained(
+            str(MODEL_DIR),
+            subfolder="vae",
+            torch_dtype=torch.float32,
+            local_files_only=True,
+        )
         self.t2v = WanPipeline.from_pretrained(
             str(MODEL_DIR),
+            vae=vae,
             torch_dtype=torch.bfloat16,
             local_files_only=True,
         )
-        scheduler = UniPCMultistepScheduler.from_config(self.t2v.scheduler.config, flow_shift=5.0)
+        self.schedulers = {
+            3.0: UniPCMultistepScheduler.from_config(self.t2v.scheduler.config, flow_shift=3.0),
+            5.0: UniPCMultistepScheduler.from_config(self.t2v.scheduler.config, flow_shift=5.0),
+        }
+        scheduler = self.schedulers[5.0]
         self.t2v.scheduler = scheduler
-        # Share the loaded 5B transformer, VAE, tokenizer and text encoder rather
-        # than keeping duplicate T2V/I2V weights resident on the GPU.
+        # Share the loaded 5B transformer, float32 VAE, tokenizer and text encoder
+        # rather than keeping duplicate T2V/I2V weights resident on the GPU.
         self.i2v = WanImageToVideoPipeline(
             tokenizer=self.t2v.tokenizer,
             text_encoder=self.t2v.text_encoder,
@@ -271,6 +304,7 @@ class Wan22Engine:
 
     @modal.method()
     def render_chunk(self, jobs: list[dict]) -> list[dict]:
+        import contextlib
         import numpy as np
         from PIL import Image
 
@@ -296,21 +330,31 @@ class Wan22Engine:
                 generator = self.torch.Generator(device=self.device).manual_seed(
                     int(job.get("seed", 0))
                 )
+                shift = _flow_shift_for(width, height)
+                schedulers = getattr(self, "schedulers", None)
+                if isinstance(schedulers, dict) and shift in schedulers:
+                    self.t2v.scheduler = schedulers[shift]
+                    self.i2v.scheduler = schedulers[shift]
+                guidance_scale = 1.0
                 parameters = {
                     "prompt": job["prompt"],
                     "height": height,
                     "width": width,
                     "num_frames": frame_count,
                     "num_inference_steps": 4,
-                    "guidance_scale": 1.0,
+                    "guidance_scale": guidance_scale,
                     "generator": generator,
                     "output_type": "np",
                 }
+                if guidance_scale > 1.0 and job.get("negative_prompt"):
+                    parameters["negative_prompt"] = job["negative_prompt"]
                 use_i2v = previous_last_frame is not None and job.get("mode", "i2v") == "i2v"
-                if not use_i2v:
-                    output = self.t2v(**parameters)
-                else:
-                    output = self.i2v(image=previous_last_frame, **parameters)
+                infer_ctx = self.torch.inference_mode() if hasattr(self.torch, "inference_mode") else contextlib.nullcontext()
+                with infer_ctx:
+                    if not use_i2v:
+                        output = self.t2v(**parameters)
+                    else:
+                        output = self.i2v(image=previous_last_frame, **parameters)
                 self.torch.cuda.synchronize()
                 end_event.record()
                 self.torch.cuda.synchronize()

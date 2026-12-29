@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { normalizeDraft, normalizeVideo } from "../src/lib/studio.ts";
 import {
+  ANTI_HAZE_NEGATIVE_PROMPT,
   buildCinematicCtaPrompt,
+  buildFallbackAiPrompt,
   directAiCinema,
   ensureFullCinemaBeats,
   isCtaNarration,
@@ -17,7 +19,7 @@ import {
 import { scriptPayload, statusFor, studioContext } from "../src/lib/studio-server.ts";
 import { readFileSync } from "node:fs";
 
-test("Full Cinema ensures every narrative scene and CTA outro get AI Cinema beats with Style Bible and zero Pixabay beats", async () => {
+test("Full Cinema ensures every narrative scene and CTA outro get AI Cinema beats with Style Bible, shot variety, anti-haze clarity, and zero Pixabay beats", async () => {
   const styleBible = "Anamorphic 35mm documentary realism, warm amber tungsten lighting, shallow depth of field";
   const draft = normalizeDraft({
     title: "How Quantum Clocks Keep GPS Accurate",
@@ -29,8 +31,8 @@ test("Full Cinema ensures every narrative scene and CTA outro get AI Cinema beat
     ai_style_bible: styleBible,
     ai_include_presenter: false,
     scenes: [
-      { scene_number: 1, narration: "Every satellite above Earth carries an atomic clock ticking in billionths of a second.", search_queries: ["satellite orbit"], estimated_duration: 10 },
-      { scene_number: 2, narration: "Without relativistic time correction, navigation would drift by kilometers each day.", search_queries: ["city map navigation"], estimated_duration: 10 },
+      { scene_number: 1, narration: "Engineers inspect an atomic clock chamber in crisp detail.", search_queries: ["satellite orbit"], estimated_duration: 15 },
+      { scene_number: 2, narration: "A physicist checks the glowing cesium frequency gauge closely.", search_queries: ["city map navigation"], estimated_duration: 15 },
       { scene_number: 3, narration: "Like this video and subscribe to LenxiQ for more deep science stories.", search_queries: ["subscribe animation"], estimated_duration: 5 },
     ],
   });
@@ -54,8 +56,28 @@ test("Full Cinema ensures every narrative scene and CTA outro get AI Cinema beat
     assert.equal(scene.ai_beats[0].source, "ai_t2v");
   }
 
+  // Story beats with includePresenter=false must NOT suppress faces with "no presenter" and must vary shot sizes
+  const sampleBeats = [0, 1, 2, 3].map((offset) =>
+    buildFallbackAiPrompt(finalized.scenes[0], styleBible, false, offset).toLowerCase(),
+  );
+  for (const prompt of sampleBeats) {
+    assert.equal(prompt.includes("no presenter"), false, "Story beats must not emit face-suppressing 'no presenter'");
+    assert.ok(prompt.includes("crystal-clear air"), "Story beats must enforce anti-haze clarity");
+    assert.ok(prompt.includes("visible faces"), "Story beats must allow expressive human faces");
+  }
+  const combined = sampleBeats.join("\n");
+  assert.ok(combined.includes("wide establishing shot"));
+  assert.ok(combined.includes("medium shot"));
+  assert.ok(combined.includes("medium close-up"));
+  assert.ok(combined.includes("tight expressive close-up"));
+
+  // Negative prompt guards against haze, blur, distant specks, faceless/deformed faces, and dark bands
+  for (const term of ["hazy", "foggy", "blurry", "washed out", "distant tiny figures", "faceless", "deformed face", "black bar"]) {
+    assert.ok(ANTI_HAZE_NEGATIVE_PROMPT.toLowerCase().includes(term), `Missing negative term: ${term}`);
+  }
+
   const ctaPrompt = finalized.scenes[2].ai_beats![0].prompt.toLowerCase();
-  assert.ok(ctaPrompt.includes("no presenter") || ctaPrompt.includes("cinematic"), "CTA outro must be cinematic AI imagery, not a legacy avatar");
+  assert.ok(ctaPrompt.includes("no studio host") || ctaPrompt.includes("cinematic"), "CTA outro must be cinematic AI imagery, not a legacy avatar");
   assert.ok(buildCinematicCtaPrompt(draft.title, styleBible, false).includes("Anamorphic 35mm"));
 });
 
