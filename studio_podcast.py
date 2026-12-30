@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 FPS = 30
 ANALYSIS_RATE = 16000
@@ -720,8 +720,8 @@ def _render_glass_card_png(
     media_box_h = max(16, inner_h - frame_pad * 2 - caption_h)
 
     with Image.open(image_path) as src:
-        rgba = src.convert("RGBA")
-        # Aspect-preserving contain fit so microscope/diagram labels are never cropped off.
+        rgba = ImageOps.exif_transpose(src).convert("RGBA")
+        # Aspect-preserving contain fit so microscope/diagram labels and clinical faces are never cropped off.
         scale = min(media_box_w / max(1, rgba.width), media_box_h / max(1, rgba.height))
         fitted = rgba.resize((max(2, round(rgba.width * scale)), max(2, round(rgba.height * scale))), Image.Resampling.LANCZOS)
         paste_x = frame_pad + (media_box_w - fitted.width) // 2

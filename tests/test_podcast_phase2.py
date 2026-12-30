@@ -389,6 +389,52 @@ class BroadcastSafeZoneAndFiltergraphTests(unittest.TestCase):
                 ).strip()
                 self.assertEqual(probe, expected_dim)
 
+    def test_portrait_clinical_image_is_not_cropped_in_podcast_or_video_render(self) -> None:
+        from studio_podcast import _render_glass_card_png
+        from worker import render_scene
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Tall portrait clinical image (300x900) with bright red top band and bright green bottom band.
+            # Any cover/crop scaling into a 16:9 canvas would chop off both the top and bottom bands.
+            portrait = root / "leprosy_clinical.png"
+            img = Image.new("RGB", (300, 900), (140, 140, 140))
+            for y in range(0, 75):
+                for x in range(300):
+                    img.putpixel((x, y), (240, 20, 20))
+            for y in range(825, 900):
+                for x in range(300):
+                    img.putpixel((x, y), (20, 235, 40))
+            img.save(portrait)
+
+            # 1. Podcast glass card (16:9-ish showcase panel) preserves both top red and bottom green bands
+            card_out = root / "card.png"
+            _render_glass_card_png(portrait, (740, 460), card_out, caption_label="Lepromatous Leprosy")
+            rendered_card = np.asarray(Image.open(card_out).convert("RGB"))
+            self.assertTrue(bool(((rendered_card[:, :, 0] > 180) & (rendered_card[:, :, 1] < 80) & (rendered_card[:, :, 2] < 80)).any()), "Top edge was cropped in podcast glass card")
+            self.assertTrue(bool(((rendered_card[:, :, 1] > 170) & (rendered_card[:, :, 0] < 80) & (rendered_card[:, :, 2] < 90)).any()), "Bottom edge was cropped in podcast glass card")
+
+            # 2. Standard video render_scene with still image into 16:9 preserves both top red and bottom green bands
+            audio = root / "voice.wav"
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=1", "-ac", "1", str(audio)],
+                check=True,
+            )
+            srt = root / "sub.srt"
+            srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nClinical finding.\n", encoding="utf-8")
+            clip = render_scene({"scene_number": 1, "format": "16:9"}, portrait, audio, srt, root, duration=1.0, size=(640, 360))
+            frame_png = root / "frame.png"
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-ss", "0.5", "-i", str(clip), "-frames:v", "1", str(frame_png)],
+                check=True,
+            )
+            rendered_frame = Image.open(frame_png).convert("RGB")
+            # Sample center column where the portrait image sits inside the 16:9 letterboxed frame
+            cx = rendered_frame.width // 2
+            col_pixels = [rendered_frame.getpixel((cx, y)) for y in range(rendered_frame.height)]
+            self.assertTrue(any(r > 170 and g < 90 and b < 90 for r, g, b in col_pixels[:45]), "Top of portrait image was cropped in render_scene")
+            self.assertTrue(any(g > 160 and r < 90 and b < 100 for r, g, b in col_pixels[-45:]), "Bottom of portrait image was cropped in render_scene")
+
 
 if __name__ == "__main__":
     unittest.main()

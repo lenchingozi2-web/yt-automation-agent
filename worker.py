@@ -1054,32 +1054,25 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
         zoom = 1 if (still or presenter or is_ai_clip) else (1.12 if display_type == "zoom_punch" else (1.03 + 0.03 * (variant % 3)))
         scaled_w, scaled_h = int(width * zoom) // 2 * 2, int(height * zoom) // 2 * 2
         if still:
-            kb_mode = variant % 4
-            if kb_mode == 1:
-                motion = (f"zoompan=z='1.07-0.06*on/{max(1, length - 1)}':x='iw/2-iw/(2*zoom)':"
-                          f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30,")
-            elif kb_mode == 2:
-                motion = (f"zoompan=z='1.06':x='(iw-iw/zoom)*on/{max(1, length - 1)}':"
-                          f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30,")
-            elif kb_mode == 3:
-                motion = (f"zoompan=z='1.06':x='(iw-iw/zoom)*(1-on/{max(1, length - 1)})':"
-                          f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30,")
-            else:
-                motion = (f"zoompan=z='1+0.06*on/{max(1, length - 1)}':x='iw/2-iw/(2*zoom)':"
-                          f"y='ih/2-ih/(2*zoom)':d=1:s={width}x{height}:fps=30,")
+            # Aspect-preserving contain fit with centered dark backdrop so clinical faces,
+            # histology slides, and diagram labels are never cropped during video rendering.
             trim_filter = f"trim=end_frame={length}"
-        else:
-            motion = ""
-            start_frame = 0
-            if variant > 0 and not presenter and not is_ai_clip and source.name.startswith("r2_asset_"):
-                try:
-                    clip_frames = max(0, int(ffprobe_duration(source) * 30))
-                    if clip_frames > 60:
-                        start_frame = min(int(clip_frames * ((variant * 0.31) % 0.7)), clip_frames - 30)
-                except Exception:
-                    start_frame = 0
-            trim_filter = (f"trim=start_frame={start_frame}:end_frame={start_frame + length}"
-                           if start_frame > 0 else f"trim=end_frame={length}")
+            filters.append(
+                f"[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:out_color_matrix=bt709:out_range=tv,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=#0c1118,"
+                f"setsar=1,fps=30,{trim_filter},setpts=PTS-STARTPTS,format=yuv420p[v{i}]"
+            )
+            continue
+        start_frame = 0
+        if variant > 0 and not presenter and not is_ai_clip and source.name.startswith("r2_asset_"):
+            try:
+                clip_frames = max(0, int(ffprobe_duration(source) * 30))
+                if clip_frames > 60:
+                    start_frame = min(int(clip_frames * ((variant * 0.31) % 0.7)), clip_frames - 30)
+            except Exception:
+                start_frame = 0
+        trim_filter = (f"trim=start_frame={start_frame}:end_frame={start_frame + length}"
+                       if start_frame > 0 else f"trim=end_frame={length}")
         pan_phase = i + variant * 1.3
         if is_ai_clip:
             # Clean aspect-preserving Lanczos upscale into explicit BT.709 TV range +
@@ -1095,7 +1088,7 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
         else:
             filters.append(f"[{i}:v:0]scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos:out_color_matrix=bt709:out_range=tv,"
                            f"crop={width}:{height}:x='(iw-ow)*(0.5+0.45*sin(t/3+{pan_phase:.2f}))':y='(ih-oh)/2',"
-                           f"{motion}setsar=1,fps=30,{trim_filter},setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
+                           f"setsar=1,fps=30,{trim_filter},setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
     labels = "".join(f"[v{i}]" for i in range(len(sources)))
     filters.append(labels + f"concat=n={len(sources)}:v=1:a=0[visuals]")
     visual_label = "[visuals]"
