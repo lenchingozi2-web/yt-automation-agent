@@ -119,6 +119,57 @@ async function withPreviewUrl(row: PodcastVisualAssetRow): Promise<PodcastVisual
   return asset;
 }
 
+export const PODCAST_ASSET_PAGE_SIZE = 500;
+const MAX_PODCAST_ASSET_PAGES = 40;
+
+/**
+ * Fetch every podcast_visual_assets row owned by `ownerEmail` across PostgREST pages.
+ * Uses a stable (updated_at DESC, id ASC) ordering and deduplicates by id so rows are
+ * never skipped or duplicated across page boundaries when timestamps tie or update.
+ */
+export async function fetchAllPodcastVisualAssetRows(
+  db: SupabaseClient,
+  ownerEmail: string,
+  options?: {
+    select?: string;
+    pageSize?: number;
+    maxPages?: number;
+  },
+): Promise<{ rows: PodcastVisualAssetRow[]; error: unknown | null }> {
+  const owner = ownerEmail.trim().toLowerCase();
+  const columns = options?.select || SELECT_COLUMNS;
+  const pageSize = Math.max(1, Math.min(1000, Math.round(options?.pageSize ?? PODCAST_ASSET_PAGE_SIZE)));
+  const maxPages = Math.max(1, Math.round(options?.maxPages ?? MAX_PODCAST_ASSET_PAGES));
+  const rows: PodcastVisualAssetRow[] = [];
+  const seenIds = new Set<string>();
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const start = page * pageSize;
+    const end = start + pageSize - 1;
+    const { data, error } = await db
+      .from(TABLE)
+      .select(columns)
+      .eq("owner_email", owner)
+      .order("updated_at", { ascending: false })
+      .order("id", { ascending: true })
+      .range(start, end);
+
+    if (error) return { rows: [], error };
+    const batch = (data || []) as unknown as PodcastVisualAssetRow[];
+    for (const row of batch) {
+      const rowId = typeof row?.id === "string" ? row.id : "";
+      if (rowId) {
+        if (seenIds.has(rowId)) continue;
+        seenIds.add(rowId);
+      }
+      rows.push(row);
+    }
+    if (batch.length < pageSize) break;
+  }
+
+  return { rows, error: null };
+}
+
 export async function listPodcastVisualAssets(
   db: SupabaseClient,
   ownerEmail: string,
@@ -133,16 +184,10 @@ export async function listPodcastVisualAssets(
   assets: PodcastVisualAsset[];
   counts: { total: number; verified: number; unverified: number };
 }> {
-  const owner = ownerEmail.trim().toLowerCase();
-  const { data, error } = await db
-    .from(TABLE)
-    .select(SELECT_COLUMNS)
-    .eq("owner_email", owner)
-    .order("updated_at", { ascending: false })
-    .limit(500);
+  const { rows, error } = await fetchAllPodcastVisualAssetRows(db, ownerEmail);
 
   if (error) wrapDbError(error);
-  const all = ((data || []) as unknown as PodcastVisualAssetRow[]).map((row) => normalizePodcastVisualAsset(row));
+  const all = rows.map((row) => normalizePodcastVisualAsset(row));
   const verifiedCount = all.filter((item) => item.verified).length;
   const filtered = filterPodcastAssetsForVault(all, filters || {});
   const withUrls = await Promise.all(

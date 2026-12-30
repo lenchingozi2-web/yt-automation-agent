@@ -435,6 +435,59 @@ class BroadcastSafeZoneAndFiltergraphTests(unittest.TestCase):
             self.assertTrue(any(r > 170 and g < 90 and b < 90 for r, g, b in col_pixels[:45]), "Top of portrait image was cropped in render_scene")
             self.assertTrue(any(g > 160 and r < 90 and b < 100 for r, g, b in col_pixels[-45:]), "Bottom of portrait image was cropped in render_scene")
 
+    def test_fetch_verified_podcast_assets_paginates_past_500_rows(self) -> None:
+        from worker import fetch_verified_podcast_assets
+
+        rows = [
+            {
+                "id": f"asset-{i:04d}",
+                "owner_email": "creator@lenxiq.test",
+                "title": "Lepromatous Leprosy" if i == 1016 else f"Slide {i}",
+                "verified": True,
+                "updated_at": "2026-12-30T00:00:00Z",
+            }
+            for i in range(1020)
+        ]
+        seen_ranges: list[tuple[int, int]] = []
+
+        class _Resp:
+            def __init__(self, data):
+                self.data = data
+
+        class _Query:
+            def __init__(self, data):
+                self._data = data
+                self._start = 0
+                self._end = len(data) - 1
+
+            def select(self, *_args, **_kwargs):
+                return self
+
+            def eq(self, col, val):
+                self._data = [r for r in self._data if r.get(col) == val]
+                return self
+
+            def order(self, *_args, **_kwargs):
+                return self
+
+            def range(self, start: int, end: int):
+                self._start = start
+                self._end = end
+                seen_ranges.append((start, end))
+                return self
+
+            def execute(self):
+                return _Resp(self._data[self._start : self._end + 1])
+
+        class _Client:
+            def table(self, _name: str):
+                return _Query(rows)
+
+        fetched = fetch_verified_podcast_assets(_Client(), owner_email="creator@lenxiq.test")
+        self.assertEqual(seen_ranges, [(0, 499), (500, 999), (1000, 1499)])
+        self.assertEqual(len(fetched), 1020)
+        self.assertTrue(any(item["id"] == "asset-1016" for item in fetched))
+
 
 if __name__ == "__main__":
     unittest.main()

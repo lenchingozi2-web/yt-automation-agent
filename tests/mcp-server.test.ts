@@ -41,6 +41,7 @@ function makeMockDb(initial: TableStore = {}) {
     let op: "select" | "insert" | "update" = "select";
     let payload: Record<string, unknown> | null = null;
     const filters: ((row: Record<string, unknown>) => boolean)[] = [];
+    let rangeBounds: [number, number] | null = null;
     let limitCount = Infinity;
     let wantSingle: "single" | "maybeSingle" | null = null;
 
@@ -70,7 +71,9 @@ function makeMockDb(initial: TableStore = {}) {
         }
         return { data: updated, error: null };
       }
-      const sliced = matched.slice(0, limitCount);
+      const sliced = rangeBounds
+        ? matched.slice(rangeBounds[0], rangeBounds[1] + 1)
+        : matched.slice(0, limitCount);
       if (wantSingle === "single") {
         return sliced[0] ? { data: sliced[0], error: null } : { data: null, error: { message: "Row not found" } };
       }
@@ -87,6 +90,7 @@ function makeMockDb(initial: TableStore = {}) {
       eq(col: string, val: unknown) { filters.push((row) => row[col] === val); return builder; },
       gte(col: string, val: unknown) { filters.push((row) => String(row[col] || "") >= String(val)); return builder; },
       order() { return builder; },
+      range(from: number, to: number) { rangeBounds = [from, to]; return builder; },
       limit(n: number) { limitCount = n; return builder; },
       single() { wantSingle = "single"; return Promise.resolve(run()); },
       maybeSingle() { wantSingle = "maybeSingle"; return Promise.resolve(run()); },
@@ -306,6 +310,45 @@ test("update_podcast_asset_notes strictly blocks verified=true and search_podcas
   assert.match(blockResult.content[0].text, /cannot set verified=true/i);
   assert.equal(store.podcast_visual_assets[1].verified, false);
   assert.equal(store.mcp_audit_logs[0].status, "blocked");
+});
+
+test("search_podcast_assets paginates past 500 rows to find older verified assets", async () => {
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < 1050; i += 1) {
+    rows.push({
+      id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+      owner_email: "creator@lenxiq.test",
+      r2_key: `podcast-assets/batch/asset-${i}.png`,
+      filename: `asset-${i}.png`,
+      mime_type: "image/png",
+      title: i === 1042 ? "Lepromatous Leprosy — Leonine Facies" : `Slide ${i}`,
+      category: i === 1042 ? "clinical_image" : "histology_slide",
+      organ_system: i === 1042 ? "Infectious Disease & Microbiology" : "Respiratory",
+      primary_concepts: i === 1042 ? ["lepromatous leprosy", "leonine facies"] : ["slide"],
+      synonyms: [],
+      visible_structures: [],
+      negative_tags: [],
+      caption_label: "",
+      exam_notes: "",
+      copyright_status: "personal_study",
+      verified: true,
+      usage_count: 0,
+      updated_at: "2026-12-30T12:00:00Z",
+    });
+  }
+  const { client } = makeMockDb({ podcast_visual_assets: rows });
+  const search = await executeMcpTool(
+    "search_podcast_assets",
+    { query: "lepromatous leprosy", verified_only: true },
+    "creator@lenxiq.test",
+    { db: client },
+  );
+  assert.equal(search.ok, true);
+  if (search.ok) {
+    const assets = search.data.assets as { id: string; title: string }[];
+    assert.equal(assets.length, 1);
+    assert.equal(assets[0].id, "00000000-0000-4000-8000-000000001042");
+  }
 });
 
 test("create_podcast_job enforces daily MCP cap (LENXIQ_MCP_MAX_DAILY_JOBS) and queues dual-host turns", async () => {

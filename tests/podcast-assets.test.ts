@@ -341,3 +341,69 @@ test("auth, ownership guardrails, R2 inline presigning, and route contracts", as
   assert.ok(autoLabelRoute.includes("studioContext(request)"));
   assert.ok(autoLabelRoute.includes("verified: false"));
 });
+
+test("listPodcastVisualAssets paginates across multiple PostgREST pages past 500 rows", async () => {
+  const { listPodcastVisualAssets } = await import("../src/lib/podcast-assets-server.ts");
+  const allRows = Array.from({ length: 1025 }, (_, i) => ({
+    id: `00000000-0000-4000-9000-${String(i).padStart(12, "0")}`,
+    owner_email: "creator@lenxiq.test",
+    r2_key: `podcast-assets/batch/item-${i}.jpg`,
+    filename: `item-${i}.jpg`,
+    mime_type: "image/jpeg",
+    title: i === 1016 ? "Lepromatous Leprosy Clinical Photo" : `Asset ${i}`,
+    category: "clinical_image",
+    organ_system: "Infectious Disease",
+    stain_or_modality: "Clinical Photograph",
+    primary_concepts: i === 1016 ? ["lepromatous leprosy"] : ["pathology"],
+    synonyms: [],
+    visible_structures: [],
+    negative_tags: [],
+    caption_label: "",
+    exam_notes: "",
+    copyright_status: "personal_study",
+    verified: i % 2 === 0,
+    usage_count: 0,
+    created_at: "2026-12-30T00:00:00Z",
+    updated_at: "2026-12-30T00:00:00Z",
+  }));
+
+  const ranges: [number, number][] = [];
+  const mockDb = {
+    from() {
+      let rangeStart = 0;
+      let rangeEnd = 0;
+      const builder = {
+        select() { return builder; },
+        eq() { return builder; },
+        order() { return builder; },
+        range(start: number, end: number) {
+          rangeStart = start;
+          rangeEnd = end;
+          ranges.push([start, end]);
+          return builder;
+        },
+        then(resolve: (value: unknown) => void, reject?: (err: unknown) => void) {
+          return Promise.resolve({ data: allRows.slice(rangeStart, rangeEnd + 1), error: null }).then(resolve, reject);
+        },
+      };
+      return builder;
+    },
+  };
+
+  const result = await listPodcastVisualAssets(
+    mockDb as unknown as Parameters<typeof listPodcastVisualAssets>[0],
+    "creator@lenxiq.test",
+    { query: "lepromatous" },
+  );
+
+  assert.deepEqual(ranges, [
+    [0, 499],
+    [500, 999],
+    [1000, 1499],
+  ]);
+  assert.equal(result.counts.total, 1025);
+  assert.equal(result.counts.verified, 513);
+  assert.equal(result.counts.unverified, 512);
+  assert.equal(result.assets.length, 1);
+  assert.equal(result.assets[0].id, "00000000-0000-4000-9000-000000001016");
+});

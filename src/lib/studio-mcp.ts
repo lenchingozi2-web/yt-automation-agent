@@ -10,6 +10,7 @@ import {
   type PodcastVisualAssetRow,
 } from "./podcast-assets.ts";
 import {
+  fetchAllPodcastVisualAssetRows,
   findOwnedPodcastVisualAsset,
   updatePodcastVisualAsset,
 } from "./podcast-assets-server.ts";
@@ -628,15 +629,13 @@ export async function executeMcpTool(
       const excludeRestricted = args.exclude_restricted !== false;
       const limit = Math.max(1, Math.min(50, Math.round(Number(args.limit) || 20)));
 
-      const { data, error } = await db
-        .from("podcast_visual_assets")
-        .select("*")
-        .eq("owner_email", owner)
-        .order("updated_at", { ascending: false })
-        .limit(500);
-      if (error) return { ok: false, error: sanitizeUpstreamError(error.message || "Could not query podcast_visual_assets.", 240) };
+      const { rows, error } = await fetchAllPodcastVisualAssetRows(db, owner);
+      if (error) {
+        const message = (error as { message?: string } | null)?.message || "Could not query podcast_visual_assets.";
+        return { ok: false, error: sanitizeUpstreamError(message, 240) };
+      }
 
-      let assets = ((data || []) as unknown as PodcastVisualAssetRow[]).map((row) => normalizePodcastVisualAsset(row));
+      let assets = rows.map((row) => normalizePodcastVisualAsset(row));
       if (verifiedOnly) assets = assets.filter((item) => item.verified);
       if (excludeRestricted) assets = assets.filter((item) => item.copyright_status !== "restricted");
       if (category) assets = assets.filter((item) => item.category === category);

@@ -2062,16 +2062,52 @@ def resume_checkpoint(client, video, directory, fingerprint, checkpoint):
     cleanup_podcast_source(client, video)
 
 
-def fetch_verified_podcast_assets(supabase, owner_email: str | None = None) -> list[dict[str, Any]]:
-    """Load verified podcast_visual_assets rows for strict Tier 1 podcast cutaways."""
+PODCAST_ASSET_PAGE_SIZE = 500
+PODCAST_ASSET_MAX_PAGES = 40
+
+
+def fetch_verified_podcast_assets(
+    supabase,
+    owner_email: str | None = None,
+    *,
+    page_size: int = PODCAST_ASSET_PAGE_SIZE,
+    max_pages: int = PODCAST_ASSET_MAX_PAGES,
+) -> list[dict[str, Any]]:
+    """Load all verified podcast_visual_assets rows across paginated ranges for strict Tier 1 cutaways."""
+    results: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    normalized_owner = owner_email.strip().lower() if owner_email and owner_email.strip() else None
+    step = max(1, min(1000, int(page_size)))
+    limit_pages = max(1, int(max_pages))
     try:
-        query = supabase.table("podcast_visual_assets").select("*").eq("verified", True)
-        if owner_email and owner_email.strip():
-            query = query.eq("owner_email", owner_email.strip().lower())
-        rows = query.order("updated_at", desc=True).limit(500).execute().data or []
-        return [row for row in rows if isinstance(row, dict) and row.get("verified") is True]
+        for page in range(limit_pages):
+            start = page * step
+            end = start + step - 1
+            query = supabase.table("podcast_visual_assets").select("*").eq("verified", True)
+            if normalized_owner:
+                query = query.eq("owner_email", normalized_owner)
+            rows = (
+                query.order("updated_at", desc=True)
+                .order("id", desc=False)
+                .range(start, end)
+                .execute()
+                .data
+                or []
+            )
+            for row in rows:
+                if not isinstance(row, dict) or row.get("verified") is not True:
+                    continue
+                row_id = str(row.get("id") or "")
+                if row_id:
+                    if row_id in seen_ids:
+                        continue
+                    seen_ids.add(row_id)
+                results.append(row)
+            if len(rows) < step:
+                break
+        return results
     except Exception:
-        return []
+        return results
 
 
 def increment_podcast_asset_usage(supabase, asset_ids: Sequence[str]) -> None:
