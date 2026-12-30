@@ -126,12 +126,20 @@ function buildAdapters() {
   const dbAdapter = {
     async findByR2Keys(keys) {
       if (!keys.length) return [];
-      const { data, error } = await db
-        .from("podcast_visual_assets")
-        .select("r2_key,owner_email,verified")
-        .in("r2_key", keys);
-      if (error) throw new Error(`Supabase lookup failed: ${error.message}`);
-      return data || [];
+      const rows = [];
+      const chunkSize = 50;
+      for (let i = 0; i < keys.length; i += chunkSize) {
+        const chunk = keys.slice(i, i + chunkSize);
+        const { data, error } = await db
+          .from("podcast_visual_assets")
+          .select("r2_key,owner_email,verified")
+          .in("r2_key", chunk);
+        if (error) {
+          throw new Error(`Supabase lookup failed: ${error.message || error.code || JSON.stringify(error)}`);
+        }
+        if (data?.length) rows.push(...data);
+      }
+      return rows;
     },
     async upsertRow(row, isExisting) {
       if (isExisting) {
@@ -140,13 +148,17 @@ function buildAdapters() {
           .update(row)
           .eq("r2_key", row.r2_key)
           .eq("owner_email", row.owner_email);
-        if (error) throw new Error(`Supabase update failed for ${row.r2_key}: ${error.message}`);
+        if (error) {
+          throw new Error(`Supabase update failed for ${row.r2_key}: ${error.message || error.code || JSON.stringify(error)}`);
+        }
         return;
       }
       const { error } = await db
         .from("podcast_visual_assets")
         .upsert(row, { onConflict: "r2_key" });
-      if (error) throw new Error(`Supabase upsert failed for ${row.r2_key}: ${error.message}`);
+      if (error) {
+        throw new Error(`Supabase upsert failed for ${row.r2_key}: ${error.message || error.code || JSON.stringify(error)}`);
+      }
     },
   };
 
