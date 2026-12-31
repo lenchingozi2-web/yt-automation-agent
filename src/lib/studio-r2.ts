@@ -180,14 +180,36 @@ export async function r2Client() {
   return { client: new S3Client({ region: "auto", endpoint: `https://${account}.r2.cloudflarestorage.com`, credentials: { accessKeyId, secretAccessKey } }), bucket };
 }
 
+export function toR2RequestError(error: unknown, operation: "list" | "read" | "write" | "delete"): StudioRequestError {
+  if (error instanceof StudioRequestError) return error;
+  const err = error as { name?: string; Code?: string; code?: string; message?: string; $metadata?: { httpStatusCode?: number } } | null;
+  const status = err?.$metadata?.httpStatusCode;
+  const code = String(err?.Code || err?.code || err?.name || "");
+  const message = String(err?.message || "");
+  if (status === 403 || /AccessDenied/i.test(code) || /\bAccess\s*Denied\b/i.test(message)) {
+    const detail = operation === "write" || operation === "delete"
+      ? "Cloudflare R2 returned 403 AccessDenied. Your R2 API token may be Read-Only — update it to Object Read & Write permissions for this bucket."
+      : "Cloudflare R2 returned 403 AccessDenied. Verify the R2 API token is valid and has access to this bucket (Object Read & Write recommended).";
+    return new StudioRequestError(detail, 403);
+  }
+  return new StudioRequestError(
+    message ? `Cloudflare R2 ${operation} failed: ${message.slice(0, 180)}` : `Cloudflare R2 ${operation} failed.`,
+    status && status >= 400 && status < 600 ? status : 502,
+  );
+}
+
 export async function listObjects(client: S3Client, bucket: string) {
   const all: { key: string; size: number; lastModified?: Date }[] = [];
   let ContinuationToken: string | undefined;
-  do {
-    const page = await client.send(new ListObjectsV2Command({ Bucket: bucket, ContinuationToken }));
-    for (const item of page.Contents || []) if (item.Key && !item.Key.endsWith("/")) all.push({ key: item.Key, size: item.Size || 0, lastModified: item.LastModified });
-    ContinuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
-  } while (ContinuationToken);
+  try {
+    do {
+      const page = await client.send(new ListObjectsV2Command({ Bucket: bucket, ContinuationToken }));
+      for (const item of page.Contents || []) if (item.Key && !item.Key.endsWith("/")) all.push({ key: item.Key, size: item.Size || 0, lastModified: item.LastModified });
+      ContinuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (ContinuationToken);
+  } catch (error) {
+    throw toR2RequestError(error, "list");
+  }
   return all;
 }
 
@@ -227,7 +249,11 @@ async function referencedKeys(db: SupabaseClient) {
 }
 
 async function removeAsset(client: S3Client, bucket: string, db: SupabaseClient, asset: R2Asset) {
-  await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: asset.file_key }));
+  try {
+    await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: asset.file_key }));
+  } catch (error) {
+    throw toR2RequestError(error, "delete");
+  }
   const result = await db.from("r2_assets").delete().eq("id", asset.id);
   if (result.error) throw result.error;
 }
@@ -272,7 +298,12 @@ export async function readAssetPreview(fileKey: string): Promise<{ bytes: Uint8A
     throw new StudioRequestError("Inline preview is only available for image assets.", 415);
   }
   const { client, bucket } = await r2Client();
-  const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: fileKey }));
+  let response;
+  try {
+    response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: fileKey }));
+  } catch (error) {
+    throw toR2RequestError(error, "read");
+  }
   if ((response.ContentLength || 0) > 8 * 1024 * 1024) {
     throw new StudioRequestError("Preview image exceeds size limit.", 413);
   }
@@ -334,7 +365,11 @@ export async function uploadAsset(
   const cleanTags = normalizeR2Tags(tags);
   const cleanNotes = sanitizeNotes(options?.notes);
   const key = `${folder}/${crypto.randomUUID()}-${safeFilename}`;
-  await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentLength: bytes.length, ContentType: mime || "application/octet-stream" }));
+  try {
+    await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentLength: bytes.length, ContentType: mime || "application/octet-stream" }));
+  } catch (error) {
+    throw toR2RequestError(error, "write");
+  }
   let { data, error }: { data: unknown; error: unknown } = await db.from("r2_assets").insert({
     file_key: key, folder, display_name: label, tags: cleanTags, notes: cleanNotes,
     size_bytes: bytes.length, status: "active", use_count: 0, is_pinned: PROTECTED.has(folder),
@@ -345,7 +380,12 @@ export async function uploadAsset(
       size_bytes: bytes.length, status: "active", use_count: 0, is_pinned: PROTECTED.has(folder),
     }).select(SELECT_BASE).single());
   }
-  if (error) { await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })); throw error; }
+  if (error) {
+    try {
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    } catch { /* best-effort rollback */ }
+    throw error;
+  }
   return normalizeR2Asset(data as R2AssetRow);
 }
 
