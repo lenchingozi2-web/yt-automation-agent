@@ -1,5 +1,5 @@
 import app from "vinext/server/fetch-handler";
-import { scheduledQueue, scheduledResearch } from "./src/lib/studio-schedule.ts";
+import { scheduledJarvisWakeup, scheduledQueue, scheduledResearch } from "./src/lib/studio-schedule.ts";
 export * from "vinext/server/fetch-handler";
 
 const studio = {
@@ -14,9 +14,15 @@ const studio = {
       key: env.SUPABASE_SERVICE_ROLE_KEY,
       token: env.STUDIO_GITHUB_DISPATCH_TOKEN,
     };
-    return controller.cron === "*/10 * * * *"
-      ? scheduledQueue(config)
-      : scheduledResearch(config, new Date(controller.scheduledTime));
+    if (controller.cron === "*/10 * * * *") {
+      try {
+        await scheduledJarvisWakeup(config);
+      } catch (err) {
+        console.warn("[jarvis wakeup] deferred:", err instanceof Error ? err.message : String(err));
+      }
+      return scheduledQueue(config);
+    }
+    return scheduledResearch(config, new Date(controller.scheduledTime));
   },
 };
 export default studio;

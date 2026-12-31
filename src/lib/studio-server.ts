@@ -83,6 +83,7 @@ export function scriptPayload(draft: Draft) {
     tags: draft.tags, sources: draft.sources, community_post: draft.community_post,
     thumbnail_mode: draft.thumbnail_mode === "video_frame" ? "video_frame" : "brand",
     thumbnail_asset_key: draft.thumbnail_asset_key || null, custom_creation: draft.custom_creation === true,
+    ...(draft.jarvis_ticket_id ? { jarvis_ticket_id: draft.jarvis_ticket_id } : {}),
     ...(draft.ai_cinema_mode === true ? { ai_cinema_mode: true, ai_video_tier: draft.ai_video_tier || "eco_480p",
       ai_strategy: draft.ai_strategy || "hybrid", ai_style_bible: draft.ai_style_bible || "",
       ai_fallback_on_cap: draft.ai_fallback_on_cap !== false, ai_include_presenter: draft.ai_include_presenter === true,

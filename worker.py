@@ -1966,21 +1966,24 @@ def prepare_selected_thumbnail(
             return "video_frame"
         except Exception as error:
             print(f"[thumbnail] video_frame extraction fell back to brand thumbnail ({type(error).__name__})", flush=True)
+    selected = details.get("thumbnail_asset_key")
+    if isinstance(selected, str) and selected:
+        try:
+            source = r2_download_asset(selected, thumbnail_path.parent)
+            from PIL import Image, ImageOps
+            from studio_media import save_thumbnail, thumbnail_size
+            with Image.open(source) as image:
+                fitted = ImageOps.fit(image.convert("RGB"), thumbnail_size(ratio), method=Image.Resampling.LANCZOS)
+                save_thumbnail(fitted, thumbnail_path, ratio)
+            return "podcast_asset" if selected.startswith("podcast-assets/") else "custom"
+        except Exception as error:
+            print(f"[thumbnail] thumbnail_asset_key fell back ({type(error).__name__})", flush=True)
     if details.get("podcast_mode") is True:
         male, female = podcast_thumbnail_hosts(details, thumbnail_path.parent)
         render_podcast_thumbnail(male, female, thumbnail_path,
                                  title=str(details.get("thumbnail_title") or video.get("title") or "Podcast Studio"),
                                  ratio=ratio)
         return "podcast"
-    selected = details.get("thumbnail_asset_key")
-    if isinstance(selected, str) and selected:
-        source = r2_download_asset(selected, thumbnail_path.parent)
-        from PIL import Image, ImageOps
-        from studio_media import save_thumbnail, thumbnail_size
-        with Image.open(source) as image:
-            fitted = ImageOps.fit(image.convert("RGB"), thumbnail_size(ratio), method=Image.Resampling.LANCZOS)
-            save_thumbnail(fitted, thumbnail_path, ratio)
-        return "custom"
     branded_thumbnail(details.get("thumbnail_title") or video.get("title") or "LenxiQ", thumbnail_path,
                       ratio, title=video.get("title") or details.get("title"))
     return "branded"

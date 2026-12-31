@@ -32,3 +32,34 @@ export async function dispatchWorkflow(token: string, workflow: StudioWorkflow,
   }
   return { dispatched: true, active: false };
 }
+
+/** Fire a lightweight GitHub Actions repository_dispatch event (e.g. jarvis_wakeup). */
+export async function dispatchRepositoryEvent(
+  token: string,
+  eventType: string,
+  clientPayload: Record<string, unknown> = {},
+  request: typeof fetch = fetch,
+) {
+  if (!token.trim()) throw new Error("Studio worker dispatch is not configured.");
+  const response = await request(
+    "https://api.github.com/repos/lenchingozi2-web/yt-automation-agent/dispatches",
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: "Bearer " + token.trim(),
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
+        "User-Agent": "LenxiQ-Studio",
+      },
+      body: JSON.stringify({ event_type: eventType, client_payload: clientPayload }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    },
+  );
+  if (!response.ok) {
+    const detail = await readUpstreamErrorDetail(response);
+    throw new Error("Repository dispatch failed: HTTP " + response.status + (detail ? ": " + detail : ""));
+  }
+  return { dispatched: true, eventType };
+}
