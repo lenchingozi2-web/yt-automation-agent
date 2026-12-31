@@ -6,6 +6,11 @@ const studio = {
   ...app,
   async fetch(request, env, ctx) {
     globalThis.__LENSIQ_CLOUDFLARE_ENV__ = env;
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/tts/v1") && url.pathname.endsWith("/")) {
+      url.pathname = url.pathname.replace(/\/+$/, "");
+      return app.fetch(new Request(url.toString(), request), env, ctx);
+    }
     return app.fetch(request, env, ctx);
   },
   async scheduled(controller, env) {

@@ -33,11 +33,13 @@ export const MAX_TTS_CHARS = 1200;
 
 export const TTS_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept",
   "Access-Control-Expose-Headers": "X-LenxiQ-TTS-Speaker, X-LenxiQ-TTS-Chars",
   "Cache-Control": "no-store",
 };
+
+export const TTS_MODELS = ["tts-1", "tts-1-hd", "aura-1"] as const;
 
 export function handleTtsOptions(): Response {
   return new Response(null, { status: 204, headers: TTS_CORS_HEADERS });
@@ -45,6 +47,48 @@ export function handleTtsOptions(): Response {
 
 function ttsJson(payload: unknown, status: number): Response {
   return Response.json(payload, { status, headers: TTS_CORS_HEADERS });
+}
+
+export function handleTtsModelsGet(): Response {
+  return ttsJson(
+    {
+      object: "list",
+      data: TTS_MODELS.map((id) => ({
+        id,
+        object: "model",
+        created: 0,
+        owned_by: "lenxiq-cloudflare-ai",
+      })),
+    },
+    200,
+  );
+}
+
+export function handleTtsVoicesGet(): Response {
+  return ttsJson(
+    {
+      object: "list",
+      voices: Array.from(AURA_SPEAKERS),
+      aliases: OPENAI_VOICE_MAP,
+      default_voice: "orion",
+    },
+    200,
+  );
+}
+
+export function handleTtsInfoGet(aiOverride?: WorkersAiBinding | null): Response {
+  const ai = aiOverride !== undefined ? aiOverride : getWorkersAiBinding();
+  return ttsJson(
+    {
+      ok: Boolean(ai),
+      provider: "@cf/deepgram/aura-1",
+      ai_binding: Boolean(ai),
+      speech_endpoint: "/api/tts/v1/audio/speech",
+      models: TTS_MODELS,
+      default_voice: "orion",
+    },
+    ai ? 200 : 503,
+  );
 }
 
 export type WorkersAiBinding = {
@@ -101,7 +145,8 @@ export async function handleTtsSpeechPost(
     return ttsJson({ error: "Invalid JSON request body." }, 400);
   }
 
-  const text = sanitizeTtsInput(body.input, MAX_TTS_CHARS);
+  const rawInput = typeof body.input === "string" && body.input.trim() ? body.input : body.text;
+  const text = sanitizeTtsInput(rawInput, MAX_TTS_CHARS);
   if (!text) {
     return ttsJson({ error: "Provide a non-empty 'input' string." }, 400);
   }

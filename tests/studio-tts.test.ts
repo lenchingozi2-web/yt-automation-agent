@@ -1,6 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_TTS_CHARS, handleTtsOptions, handleTtsSpeechPost, resolveAuraSpeaker, sanitizeTtsInput } from "../src/lib/studio-tts.ts";
+import {
+  MAX_TTS_CHARS,
+  handleTtsInfoGet,
+  handleTtsModelsGet,
+  handleTtsOptions,
+  handleTtsSpeechPost,
+  handleTtsVoicesGet,
+  resolveAuraSpeaker,
+  sanitizeTtsInput,
+} from "../src/lib/studio-tts.ts";
 
 async function withEnv(vars: Record<string, string | undefined>, fn: () => Promise<void> | void) {
   const saved: Record<string, string | undefined> = {};
@@ -47,7 +56,21 @@ test("handleTtsSpeechPost enforces Bearer auth, validates input, and returns aud
     const preflight = handleTtsOptions();
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
-    assert.equal(preflight.headers.get("access-control-allow-methods"), "POST, OPTIONS");
+    assert.equal(preflight.headers.get("access-control-allow-methods"), "GET, POST, OPTIONS");
+
+    const info = handleTtsInfoGet(fakeAi);
+    assert.equal(info.status, 200);
+    assert.equal(info.headers.get("access-control-allow-origin"), "*");
+    assert.equal((await info.json()).ai_binding, true);
+
+    const models = handleTtsModelsGet();
+    assert.equal(models.status, 200);
+    assert.equal(models.headers.get("access-control-allow-origin"), "*");
+    assert.equal((await models.json()).data[0].id, "tts-1");
+
+    const voices = handleTtsVoicesGet();
+    assert.equal(voices.status, 200);
+    assert.equal((await voices.json()).default_voice, "orion");
 
     const unauth = await handleTtsSpeechPost(
       new Request("https://lenxiq-studio.lenxiq.workers.dev/api/tts/v1/audio/speech", {
@@ -91,5 +114,18 @@ test("handleTtsSpeechPost enforces Bearer auth, validates input, and returns aud
     assert.equal(calls[0].input.speaker, "asteria");
     assert.equal(calls[0].input.encoding, "mp3");
     assert.equal(calls[0].options?.returnRawResponse, true);
+
+    const textFallback = await handleTtsSpeechPost(
+      new Request("https://lenxiq-studio.lenxiq.workers.dev/api/tts/v1", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer secret-tts-token" },
+        body: JSON.stringify({ model: "tts-1", voice: "orion", text: "Hello Jarvis" }),
+      }),
+      fakeAi,
+    );
+    assert.equal(textFallback.status, 200);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].input.text, "Hello Jarvis");
+    assert.equal(calls[1].input.speaker, "orion");
   });
 });

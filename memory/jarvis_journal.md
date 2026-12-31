@@ -18,3 +18,10 @@
 - Note: Cloudflare Worker `lenxiq-studio` also stores `YOUTUBE_TOKEN_JSON`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `YOUTUBE_REFRESH_TOKEN` as Worker secrets — sync them via Cloudflare Dashboard / Wrangler / `cf` when ready so live MCP YouTube Analytics uses the same Personal Mode token.
 - Fixed Jarvis Voice Output HTTP 404 on `/api/tts/v1` by adding `app/api/tts/v1/route.ts` and CORS/OPTIONS handling across `app/api/tts/v1/audio/speech/route.ts` and `src/lib/studio-tts.ts` (`e650eca`, deployed as CF Worker version `d7a73d54-4e04-4f79-905d-cd4643661204`).
 - Verified live `POST /api/tts/v1` and `POST /api/tts/v1/audio/speech` both return `HTTP 200` with `audio/mpeg` (`9561` bytes, `x-lenxiq-tts-speaker: orion`, `access-control-allow-origin: *`).
+
+## Cloudflare Worker Secrets Synced & Voice Routes Hardened — 2027-01-01
+- Synced `YOUTUBE_TOKEN_JSON`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `YOUTUBE_REFRESH_TOKEN` on `lenxiq-studio` to Personal Mode OAuth client `13049438132-...` (matching GitHub Actions `YOUTUBE_TOKEN_JSON`) and deleted the temporary `0600` file in `$TMPDIR`.
+- Confirmed all 15 secrets (including `GEMINI_API_KEY`, `LENXIQ_MCP_TOKEN`, R2, Supabase, and YouTube) plus `AI` and `ASSETS` bindings are active on `lenxiq-studio`.
+- Verified live `jarvis_mcp:list_channel_videos` (`ok: true`, `channel_id: UCIVB-T9CEXzJ4W8bImcb-AQ`, `client_id: 13049438132-...`) and `jarvis_mcp:get_video_performance` (`pR09seEZ8DU`, `analytics_status: "ok"`, 393 min watched).
+- Hardened `/api/tts/v1*` endpoints against red client errors: added `GET /api/tts/v1` (health/binding info), `GET /api/tts/v1/models` (OpenAI-compatible list), `GET /api/tts/v1/voices`, `body.text` fallback, `GET` CORS method, and trailing-slash normalization in `cloudflare-entry.js`.
+- Flagged malformed URL spotted in Cloudflare telemetry (`antigravity-client/2.42.0` hitting `/api/mcp](https://lenxiq-studio.lenxiq.workers.dev/api/mcp` → `404`/`308`).
