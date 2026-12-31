@@ -327,7 +327,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
             show_captions: true,
           }
         : {};
-      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, ...customFields, ...podcastFields, thumbnail_mode: thumbnailMode, skip_source_verification: (customCreation || Boolean(aiSettings?.ai_cinema_mode)) && !podcastMode, ...aiSettings });
+      const result = await post<GenerateResult>("/api/generate", { prompt, duration, format, autoRender: !review, requestId, custom_creation: customCreation, podcast_mode: podcastMode, ...customFields, ...podcastFields, thumbnail_mode: thumbnailMode, skip_source_verification: customCreation || Boolean(aiSettings?.ai_cinema_mode) || podcastMode, ...aiSettings });
       if (review || !result.video) {
         edit({
           ...aiSettings,
@@ -405,7 +405,7 @@ function Workspace({ user, install, signOut }: { user: User; install: (() => voi
         thumbnail_mode: draft.thumbnail_mode || "brand",
         custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
         custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode,
-        skip_source_verification: (draft.custom_creation === true || draft.ai_cinema_mode === true) && draft.podcast_mode !== true,
+        skip_source_verification: draft.custom_creation === true || draft.ai_cinema_mode === true || draft.podcast_mode === true,
         ...podcastFields, ...aiFields });
       edit({ ...aiFields, ...normalizeDraft(result.draft), ...podcastFields, thumbnail_mode: draft.thumbnail_mode || "brand", custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
         custom_fill_mode: draft.custom_fill_mode, footage_fill_mode: draft.footage_fill_mode });

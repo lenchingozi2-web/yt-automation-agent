@@ -74,8 +74,17 @@ export async function POST(request: Request) {
       body.podcast_display_mode === "popup_callout" || body.podcast_display_mode === "detail_pip"
         ? body.podcast_display_mode
         : "showcase_panel";
+    const researchWarnings: string[] = [];
     const podcastLipsyncEnabled = podcastMode ? body.lipsync_enabled !== false : false;
-    let draft: Draft = { ...await researchedDraft(brief, seconds, format, await recentTitles(client), story, (customCreation || aiCinemaMode) && body.skip_source_verification === true),
+    let draft: Draft = { ...await researchedDraft(
+      brief,
+      seconds,
+      format,
+      await recentTitles(client),
+      story,
+      podcastMode || ((customCreation || aiCinemaMode) && body.skip_source_verification === true),
+      podcastMode ? { softEvidenceCheck: true, onWarning: (message) => researchWarnings.push(message) } : undefined,
+    ),
       thumbnail_mode: thumbnailMode,
       custom_creation: body.custom_creation === true || body.podcast_mode === true,
       podcast_mode: podcastMode,
@@ -127,15 +136,16 @@ export async function POST(request: Request) {
         if (gate.warning) aiBudgetNote = "Modal usage is at or above the $22 soft-warning threshold; this request was reserved under the $26.50 safe cap.";
       }
     }
+    const combinedNote = [aiBudgetNote, ...researchWarnings].filter(Boolean).join(" ");
     if (!autoRender) return NextResponse.json({ ok: true, message: "Script researched and checked. Review your scenes below.", draft,
-      ...(aiBudgetNote ? { note: aiBudgetNote } : {}) });
+      ...(combinedNote ? { note: combinedNote } : {}) });
     stage = "queue";
     try {
       const saved = await safeInsertVideo(client, draft, userId, requestId);
       if (storyId) await markBriefingQueued(client, storyId);
       const dispatch = await dispatchStudioWorker();
       return NextResponse.json({ ok: true, draft, video: normalizeVideo(saved), message: "Video queued automatically.",
-        note: [dispatch.note, aiBudgetNote].filter(Boolean).join(" ") });
+        note: [dispatch.note, combinedNote].filter(Boolean).join(" ") });
     } catch (error) {
       console.error("Studio could not queue generated draft", error);
       if (storyId) throw error;

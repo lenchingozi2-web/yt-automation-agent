@@ -71,6 +71,70 @@ test("short ~105-word historical documentary script passes AI Cinema verificatio
   assert.ok(!draft.scenes[0].narration.includes("The source for this point is Wikipedia"));
 });
 
+test("podcast softEvidenceCheck downgrades persistent evidence audit mismatches to warnings instead of throwing", async (context) => {
+  resetProviderCooldowns();
+  const oldGemini = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "fixture-key";
+  context.after(() => {
+    resetProviderCooldowns();
+    if (oldGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldGemini;
+  });
+
+  const longIssue =
+    "Scene 1: The narration claims the study observed sperm samples over a 2 to 12-year range to see how storage duration affects biological stability, but the source (ID 1) specifies the study evaluated 450 frozen samples stored between 1 and 10 years for DNA fragmentation only.";
+
+  context.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("europepmc")) return Response.json({ resultList: { result: [] } });
+    if (url.includes("api.ies.ed.gov")) return Response.json({ response: { docs: [] } });
+    if (url.includes("wikipedia")) {
+      return Response.json({
+        query: {
+          pages: [{
+            pageid: 901,
+            title: "Cryopreservation",
+            extract: "Cryopreservation preserves organelles, cells, tissues, or any other biological constructs susceptible to damage caused by unregulated chemical kinetics at low temperatures.",
+          }],
+        },
+      });
+    }
+    const prompt = JSON.parse(String(init?.body)).contents[0].parts[0].text as string;
+    let payload: unknown;
+    if (prompt.startsWith("You are an independent fact checker")) {
+      payload = { issues: [longIssue] };
+    } else if (prompt.startsWith("Plan research")) {
+      payload = { angle: "Cryopreservation stability", clinical: false, queries: ["cryopreservation"] };
+    } else if (prompt.startsWith("You are a YouTube editorial packaging specialist")) {
+      payload = { candidates: [] };
+    } else {
+      payload = {
+        title: "Cryopreservation and Biological Stability",
+        description: "A podcast exploring how cold storage preserves biological samples.",
+        tags: ["science", "cryopreservation"],
+        thumbnail_title: "How Long Do Frozen Samples Last?",
+        scenes: HISTORICAL_SCENES.map((scene) => ({ ...scene, source_ids: [1] })),
+      };
+    }
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] });
+  });
+
+  const warnings: string[] = [];
+  const draft = await researchedDraft(
+    "Discuss cryopreservation and biological sample stability.",
+    60,
+    "16:9",
+    [],
+    undefined,
+    true,
+    { softEvidenceCheck: true, onWarning: (msg) => warnings.push(msg) },
+  );
+  assert.ok(draft.scenes.length >= 4);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Non-blocking source-check warning/);
+  assert.match(warnings[0], /1 and 10 years for DNA fragmentation only/);
+});
+
 test("creator-mode AI Cinema falls back cleanly when the audit LLM fails transiently", async (context) => {
   resetProviderCooldowns();
   const oldGemini = process.env.GEMINI_API_KEY;

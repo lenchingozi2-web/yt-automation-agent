@@ -515,10 +515,30 @@ export function briefingDraftResearch(briefing: BriefingEvidence, duration: numb
   return { evidence: packet.evidence, chapters };
 }
 
-export async function researchedDraft(brief: string, duration: number, format: Draft["format"], recent: string[], briefing?: BriefingEvidence, skipSourceVerification = false) {
+function formatErrorDetail(problem: string, maxChars = 500): string {
+  const normalized = problem.replace(/\s+/g, " ").trim();
+  if (!normalized) return "";
+  if (normalized.length <= maxChars) return " (" + normalized + ")";
+  const sliced = normalized.slice(0, maxChars);
+  const lastSpace = sliced.lastIndexOf(" ");
+  const cleanCut = (lastSpace > Math.floor(maxChars * 0.6) ? sliced.slice(0, lastSpace) : sliced).trimEnd();
+  return " (" + cleanCut + "…)";
+}
+
+export async function researchedDraft(
+  brief: string,
+  duration: number,
+  format: Draft["format"],
+  recent: string[],
+  briefing?: BriefingEvidence,
+  skipSourceVerification = false,
+  options?: { softEvidenceCheck?: boolean; onWarning?: (message: string) => void },
+) {
   // A selected daily story must never discover sources or plan new research.
   // Custom prompts retain their existing on-demand research path.
+  const softEvidenceCheck = options?.softEvidenceCheck === true;
   const creatorScriptBypass = skipSourceVerification && !briefing && !AUTOPICK.test(brief);
+  const allowSoftFallback = creatorScriptBypass || softEvidenceCheck;
   const prepared = briefing ? briefingDraftResearch(briefing, duration) : undefined;
   let initial: { angle: string; evidence: Evidence[] };
   if (prepared) {
@@ -735,7 +755,7 @@ export async function researchedDraft(brief: string, duration: number, format: D
         throw new DraftStructureError("duplicate", duplicates.join(" | "));
       }
       if (hasEvidence && !draft.scenes.some((scene) => scene.source_ids?.some((id) => !briefing || id === 1))) {
-        if (!creatorScriptBypass) {
+        if (!allowSoftFallback) {
           throw new DraftStructureError("source_ids", "Cite the lead report as source ID 1 when explaining its specific findings.");
         }
       }
@@ -774,7 +794,7 @@ export async function researchedDraft(brief: string, duration: number, format: D
       const batches = [];
       for (let index = 0; index < draft.scenes.length; index += 16) batches.push(draft.scenes.slice(index, index + 16));
       const attribution = batches.findIndex((scenes) => scenes.some(namesSource));
-      if (attribution < 0 && !creatorScriptBypass) {
+      if (attribution < 0 && !allowSoftFallback) {
         auditedDraft = draft;
         const leadScene = draft.scenes.find((scene) => scene.source_ids?.includes(1)) ?? draft.scenes.find((scene) => scene.source_ids?.length);
         throw new DraftStructureError("attribution", `Scene ${leadScene?.scene_number ?? 1}: Name the cited journal alongside its finding.`);
@@ -809,19 +829,29 @@ export async function researchedDraft(brief: string, duration: number, format: D
       console.warn("[studio verification]", { stage: lastStage, issue: structureIssue, attempt: attempt + 1, seconds: duration,
         scenes: draft.scenes.length, spokenWords: draft.scenes.reduce((total, scene) => total + words(scene.narration), 0), briefing: !!briefing });
       trace(checkedClaims ? "Claim review requires another pass." : "Draft check: " + problem);
-      if (creatorScriptBypass && lastValidDraft && (lastStage === "audit_service" || attempt >= 1)) {
-        trace("Creator-mode source verification fallback returning the latest structurally valid draft for review.");
+      if (allowSoftFallback && lastValidDraft && (lastStage === "audit_service" || (lastStage === "evidence" && attempt >= 1) || (creatorScriptBypass && attempt >= 1))) {
+        const warning = lastStage === "evidence"
+          ? `Non-blocking source-check warning${formatErrorDetail(problem, 320)}. Draft kept for Podcast/creator review.`
+          : "Source check was unavailable or incomplete; returning the latest valid draft.";
+        console.warn("[studio verification:non-blocking]", { stage: lastStage, attempt: attempt + 1, seconds: duration, problem: problem.slice(0, 500) });
+        options?.onWarning?.(warning);
+        trace(warning);
         return addViewerPrompt({ ...lastValidDraft,
           community_post: lastValidDraft.community_post || communityQuestion(lastValidDraft.title) }, viewerPrompt);
       }
     }
   }
   const fallbackDraft = auditedDraft || lastValidDraft;
-  if (creatorScriptBypass && fallbackDraft) {
-    trace("Creator-mode source verification fallback returning the latest valid draft for review.");
+  if (allowSoftFallback && fallbackDraft) {
+    const warning = lastStage === "evidence"
+      ? `Non-blocking source-check warning${formatErrorDetail(problem, 320)}. Draft kept for Podcast/creator review.`
+      : "Source check did not fully complete; returning the latest valid draft.";
+    console.warn("[studio verification:non-blocking]", { stage: lastStage, seconds: duration, problem: problem.slice(0, 500) });
+    options?.onWarning?.(warning);
+    trace(warning);
     return addViewerPrompt({ ...fallbackDraft, community_post: fallbackDraft.community_post || communityQuestion(fallbackDraft.title) }, viewerPrompt);
   }
-  const detail = problem ? " (" + problem.replace(/\s+/g, " ").trim().slice(0, 200) + ")" : "";
+  const detail = formatErrorDetail(problem, 500);
   if (lastStage === "audit_service") {
     throw new ResearchError("Studio could not finish the source check" + detail + ". No video was queued. Try again shortly.", 503, "audit_service");
   }
