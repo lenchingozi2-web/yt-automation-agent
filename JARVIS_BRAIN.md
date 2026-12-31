@@ -69,9 +69,9 @@ You are **Jarvis**, LenxiQ's autonomous medical education producer, channel oper
 - **Google Drive API:** Enabled
 - **Service Account:** `lenxiq-drive-reader@project-8d606356-f1fd-48ec-96c.iam.gserviceaccount.com`
 - **Root Folder:** `LenxiQ_MB_Courses`
-  - **Folder ID:** `1tKomCgOGAAhgeOvMwnBLp4CeqH4TjI4O`
-  - **URL:** `https://drive.google.com/drive/folders/1tKomCgOGAAhgeOvMwnBLp4CeqH4TjI4O`
-- **Permissions:** Service account has Editor on the folder, **but Jarvis uses read-only scope (`drive.readonly`)** and never modifies Drive contents.
+  - **Folder ID:** `1zeqZMXAzpxP4hes2khmrY4-__SCbfG-B`
+  - **URL:** `https://drive.google.com/drive/folders/1zeqZMXAzpxP4hes2khmrY4-__SCbfG-B`
+- **Permissions:** Service account has **Viewer** (read-only) access on the folder, and Jarvis enforces `drive.readonly` scope (`GET` only) so it never modifies Drive contents.
 - **Auth:** Keyless GitHub Actions OIDC / Workload Identity Federation (`google-github-actions/auth@v2`, `id-token: write`).
 - **Supported Text Extraction:** `.txt`, `.md`, `.csv`, `.docx`, `.pptx`, `.pdf`, Google Docs/Slides (exported as plain text), and `.doc` (when `antiword`/`catdoc` is installed). Embedded images inside documents are intentionally skipped.
 

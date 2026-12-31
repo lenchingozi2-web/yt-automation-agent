@@ -362,8 +362,27 @@ def run_drive_scan(
 ) -> tuple[str, list[str]]:
     """Scan Drive read-only for today's course text and flag unmapped files (never guesses)."""
     notes: list[str] = []
+    root_folder_id = (os.getenv("JARVIS_DRIVE_FOLDER_ID") or "").strip() or str(state["drive"]["folder_id"])
     if dry_run:
-        notes.append(f"[dry-run] Would scan Drive folder {state['drive']['folder_id']} (read-only) for '{course}'.")
+        has_token = bool((os.getenv("GOOGLE_OAUTH_ACCESS_TOKEN") or os.getenv("GDRIVE_ACCESS_TOKEN") or "").strip())
+        if not has_token:
+            notes.append(f"[dry-run] Would scan Drive folder {root_folder_id} (read-only) for '{course}'.")
+            return "", notes
+        try:
+            token = get_keyless_access_token()
+            client = ReadOnlyDriveClient(token, root_folder_id=root_folder_id)
+            top_items = client.list_children(root_folder_id)
+            mapped, unmapped = client.scan_course_files()
+            top_names = [f"{i.get('name')} ({'folder' if i.get('mimeType') == 'application/vnd.google-apps.folder' else 'file'})" for i in top_items[:25]]
+            notes.append(
+                f"[dry-run] Drive folder {root_folder_id} readable: {len(top_items)} top-level item(s) -> {top_names}"
+            )
+            counts = {c: len(fs) for c, fs in mapped.items() if fs}
+            notes.append(f"[dry-run] Mapped course text-file counts: {counts or 'none'} | Unmapped items: {len(unmapped)}")
+            if unmapped:
+                notes.append(f"[dry-run] Unmapped sample: {[u.get('path') or u.get('name') for u in unmapped[:15]]}")
+        except Exception as exc:
+            notes.append(f"[dry-run] Drive read-only probe failed for {root_folder_id}: {exc}")
         return "", notes
     try:
         token = get_keyless_access_token()
@@ -371,7 +390,7 @@ def run_drive_scan(
         notes.append(f"Drive keyless auth unavailable ({exc}); skipping Drive text pull this run.")
         return "", notes
 
-    client = ReadOnlyDriveClient(token, root_folder_id=str(state["drive"]["folder_id"]))
+    client = ReadOnlyDriveClient(token, root_folder_id=root_folder_id)
     mapped, unmapped = client.scan_course_files()
     state["drive"]["last_scan_at"] = utc_now().isoformat()
     state["drive"]["unmapped_files"] = unmapped[:100]

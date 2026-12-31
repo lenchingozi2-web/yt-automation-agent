@@ -24,7 +24,7 @@ COURSES: tuple[str, ...] = (
     "Pharmacology",
 )
 
-DRIVE_FOLDER_ID = "1tKomCgOGAAhgeOvMwnBLp4CeqH4TjI4O"
+DRIVE_FOLDER_ID = os.getenv("JARVIS_DRIVE_FOLDER_ID", "").strip() or "1zeqZMXAzpxP4hes2khmrY4-__SCbfG-B"
 DRIVE_FOLDER_NAME = "LenxiQ_MB_Courses"
 SERVICE_ACCOUNT_EMAIL = "lenxiq-drive-reader@project-8d606356-f1fd-48ec-96c.iam.gserviceaccount.com"
 GCP_PROJECT_ID = "project-8d606356-f1fd-48ec-96c"

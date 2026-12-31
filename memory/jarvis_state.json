@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": null,
+  "updated_at": "2026-12-31T19:02:05+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -24,7 +24,7 @@
     "course_history": []
   },
   "drive": {
-    "folder_id": "1tKomCgOGAAhgeOvMwnBLp4CeqH4TjI4O",
+    "folder_id": "1zeqZMXAzpxP4hes2khmrY4-__SCbfG-B",
     "folder_name": "LenxiQ_MB_Courses",
     "service_account": "lenxiq-drive-reader@project-8d606356-f1fd-48ec-96c.iam.gserviceaccount.com",
     "gcp_project": "project-8d606356-f1fd-48ec-96c",
