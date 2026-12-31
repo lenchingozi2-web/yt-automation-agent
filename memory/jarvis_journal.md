@@ -11,3 +11,10 @@
 - Cloud Shell confirmed GCP WIF is `ACTIVE` on project `project-8d606356-f1fd-48ec-96c` (`254746005994`), pool `github-pool`, provider `github-provider` (default audience, repo condition `assertion.repository == 'lenchingozi2-web/yt-automation-agent'`).
 - Service account `lenxiq-drive-reader@project-8d606356-f1fd-48ec-96c.iam.gserviceaccount.com` verified with `USER_KEYS_COUNT=0` (keyless only) and granted Viewer access on root MBBS folder `1zeqZMXAzpxP4hes2khmrY4-__SCbfG-B`.
 - Pushed `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, and `JARVIS_DRIVE_FOLDER_ID` GitHub Actions variables; wired `JARVIS_DRIVE_FOLDER_ID` override and read-only dry-run Drive listing probe.
+
+## YouTube OAuth Cleared & TTS `/api/tts/v1` Live — 2026-12-31
+- Minted Personal Mode YouTube OAuth2 token with `youtube.upload`, `youtube`, and `yt-analytics.readonly` scopes, verified `refresh_token` refresh grant, and updated GitHub Actions secret `YOUTUBE_TOKEN_JSON` (no secrets logged).
+- `Studio integration probe` run `53048420573` passed with zero `BLOCKED` errors (`OK: YouTube credentials refreshed successfully`).
+- Note: Cloudflare Worker `lenxiq-studio` also stores `YOUTUBE_TOKEN_JSON`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `YOUTUBE_REFRESH_TOKEN` as Worker secrets — sync them via Cloudflare Dashboard / Wrangler / `cf` when ready so live MCP YouTube Analytics uses the same Personal Mode token.
+- Fixed Jarvis Voice Output HTTP 404 on `/api/tts/v1` by adding `app/api/tts/v1/route.ts` and CORS/OPTIONS handling across `app/api/tts/v1/audio/speech/route.ts` and `src/lib/studio-tts.ts` (`e650eca`, deployed as CF Worker version `d7a73d54-4e04-4f79-905d-cd4643661204`).
+- Verified live `POST /api/tts/v1` and `POST /api/tts/v1/audio/speech` both return `HTTP 200` with `audio/mpeg` (`9561` bytes, `x-lenxiq-tts-speaker: orion`, `access-control-allow-origin: *`).
