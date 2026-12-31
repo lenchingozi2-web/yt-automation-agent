@@ -7,7 +7,6 @@ import {
   sanitizeAssetText,
   sanitizeMultilineText,
   type PodcastVisualAsset,
-  type PodcastVisualAssetRow,
 } from "./podcast-assets.ts";
 import {
   fetchAllPodcastVisualAssetRows,

@@ -27,6 +27,8 @@ export type YouTubeTokenConfig = {
 
 export type YouTubeConnectionStatus = {
   configured: boolean;
+  source?: "token_json" | "split_env" | null;
+  config_issue?: string | null;
   has_upload_scope: boolean | null;
   has_manage_scope: boolean | null;
   has_analytics_scope: boolean | null;
@@ -99,44 +101,148 @@ export function parseIso8601DurationSeconds(raw: unknown): number | null {
   return total > 0 ? total : null;
 }
 
-export function parseYouTubeTokenConfig(): YouTubeTokenConfig | null {
+const DEFAULT_YOUTUBE_TOKEN_URI = "https://oauth2.googleapis.com/token";
+const DEFAULT_UNCONFIGURED_YOUTUBE_NOTE =
+  "Set YOUTUBE_TOKEN_JSON (or GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and YOUTUBE_REFRESH_TOKEN) in Cloudflare Worker secrets to enable live YouTube Analytics and 1-tap metadata updates.";
+
+function readFirstEnv(...names: string[]): string {
+  for (const name of names) {
+    const value = runtimeEnv(name).trim();
+    if (value) return value;
+  }
+  return "";
+}
+
+function asPlainObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function parseScopesField(parsed: Record<string, unknown>): string[] {
+  if (Array.isArray(parsed.scopes)) {
+    return parsed.scopes.filter((item): item is string => typeof item === "string" && !!item.trim()).map((s) => s.trim());
+  }
+  if (typeof parsed.scope === "string") {
+    return parsed.scope.split(/\s+/).filter(Boolean);
+  }
+  return [];
+}
+
+function parseTokenJsonValue(raw: string): unknown {
+  const cleaned = raw.replace(/^\uFEFF/, "").trim();
+  try {
+    let decoded: unknown = JSON.parse(cleaned);
+    // Tolerate JSON pasted as an escaped JSON string literal once.
+    if (typeof decoded === "string") {
+      decoded = JSON.parse(decoded);
+    }
+    return decoded;
+  } catch (firstError) {
+    if (
+      cleaned.length >= 2 &&
+      ((cleaned.startsWith("'") && cleaned.endsWith("'")) || (cleaned.startsWith('"') && cleaned.endsWith('"')))
+    ) {
+      const inner = cleaned.slice(1, -1).trim();
+      if (inner.startsWith("{") && inner.endsWith("}")) {
+        return JSON.parse(inner);
+      }
+    }
+    throw firstError;
+  }
+}
+
+export function diagnoseYouTubeTokenConfig(): {
+  config: YouTubeTokenConfig | null;
+  source: "token_json" | "split_env" | null;
+  issue: string | null;
+} {
+  const splitClientId = readFirstEnv("YOUTUBE_CLIENT_ID", "GOOGLE_CLIENT_ID");
+  const splitClientSecret = readFirstEnv("YOUTUBE_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET");
+  const splitRefreshToken = readFirstEnv("YOUTUBE_REFRESH_TOKEN");
   const rawJson = runtimeEnv("YOUTUBE_TOKEN_JSON").trim();
+
+  let jsonIssue: string | null = null;
   if (rawJson) {
     try {
-      const parsed = JSON.parse(rawJson) as Record<string, unknown> | null;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const clientId = typeof parsed.client_id === "string" ? parsed.client_id.trim() : "";
-        const clientSecret = typeof parsed.client_secret === "string" ? parsed.client_secret.trim() : "";
-        const refreshToken = typeof parsed.refresh_token === "string" ? parsed.refresh_token.trim() : "";
-        const tokenUri = typeof parsed.token_uri === "string" && /^https:\/\//i.test(parsed.token_uri.trim())
-          ? parsed.token_uri.trim()
-          : "https://oauth2.googleapis.com/token";
-        const scopes = Array.isArray(parsed.scopes)
-          ? parsed.scopes.filter((item): item is string => typeof item === "string" && !!item.trim())
-          : typeof parsed.scope === "string"
-            ? parsed.scope.split(/\s+/).filter(Boolean)
-            : [];
+      const decoded = parseTokenJsonValue(rawJson);
+      const parsed = asPlainObject(decoded);
+      if (!parsed) {
+        jsonIssue = "YOUTUBE_TOKEN_JSON must be a JSON object with client_id, client_secret, and refresh_token.";
+      } else {
+        const nested = asPlainObject(parsed.installed) ?? asPlainObject(parsed.web);
+        const clientId =
+          (typeof parsed.client_id === "string" ? parsed.client_id.trim() : "") ||
+          (typeof nested?.client_id === "string" ? nested.client_id.trim() : "") ||
+          splitClientId;
+        const clientSecret =
+          (typeof parsed.client_secret === "string" ? parsed.client_secret.trim() : "") ||
+          (typeof nested?.client_secret === "string" ? nested.client_secret.trim() : "") ||
+          splitClientSecret;
+        const refreshToken =
+          (typeof parsed.refresh_token === "string" ? parsed.refresh_token.trim() : "") ||
+          splitRefreshToken;
+        const rawTokenUri =
+          (typeof parsed.token_uri === "string" ? parsed.token_uri.trim() : "") ||
+          (typeof nested?.token_uri === "string" ? nested.token_uri.trim() : "");
+        const tokenUri = /^https:\/\//i.test(rawTokenUri) ? rawTokenUri : DEFAULT_YOUTUBE_TOKEN_URI;
+        const scopes = parseScopesField(parsed);
+
         if (clientId && clientSecret && refreshToken) {
-          return { client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, token_uri: tokenUri, scopes };
+          return {
+            config: { client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, token_uri: tokenUri, scopes },
+            source: "token_json",
+            issue: null,
+          };
         }
+        const missing = [
+          !clientId ? "client_id" : "",
+          !clientSecret ? "client_secret" : "",
+          !refreshToken ? "refresh_token" : "",
+        ].filter(Boolean);
+        jsonIssue = `YOUTUBE_TOKEN_JSON is set but missing required field(s): ${missing.join(", ")}.`;
       }
     } catch {
-      return null;
+      jsonIssue = "YOUTUBE_TOKEN_JSON is set in Worker secrets but could not be parsed as valid JSON (check quotes or newlines).";
     }
   }
-  const clientId = runtimeEnv("YOUTUBE_CLIENT_ID").trim();
-  const clientSecret = runtimeEnv("YOUTUBE_CLIENT_SECRET").trim();
-  const refreshToken = runtimeEnv("YOUTUBE_REFRESH_TOKEN").trim();
-  if (clientId && clientSecret && refreshToken) {
+
+  if (splitClientId && splitClientSecret && splitRefreshToken) {
     return {
-      client_id: clientId,
-      client_secret: clientSecret,
-      refresh_token: refreshToken,
-      token_uri: "https://oauth2.googleapis.com/token",
-      scopes: [],
+      config: {
+        client_id: splitClientId,
+        client_secret: splitClientSecret,
+        refresh_token: splitRefreshToken,
+        token_uri: DEFAULT_YOUTUBE_TOKEN_URI,
+        scopes: [],
+      },
+      source: "split_env",
+      issue: jsonIssue,
     };
   }
-  return null;
+
+  if (jsonIssue) {
+    return { config: null, source: null, issue: jsonIssue };
+  }
+
+  if (splitClientId || splitClientSecret || splitRefreshToken) {
+    const missingSplit = [
+      !splitClientId ? "GOOGLE_CLIENT_ID (or YOUTUBE_CLIENT_ID)" : "",
+      !splitClientSecret ? "GOOGLE_CLIENT_SECRET (or YOUTUBE_CLIENT_SECRET)" : "",
+      !splitRefreshToken ? "YOUTUBE_REFRESH_TOKEN" : "",
+    ].filter(Boolean);
+    return {
+      config: null,
+      source: null,
+      issue: `Partial YouTube OAuth secrets detected — missing: ${missingSplit.join(", ")}.`,
+    };
+  }
+
+  return { config: null, source: null, issue: null };
+}
+
+export function parseYouTubeTokenConfig(): YouTubeTokenConfig | null {
+  return diagnoseYouTubeTokenConfig().config;
 }
 
 export function buildYouTubeOAuthConsentUrl(options?: {
@@ -146,7 +252,7 @@ export function buildYouTubeOAuthConsentUrl(options?: {
   scopes?: readonly string[];
 }): string | null {
   const config = parseYouTubeTokenConfig();
-  const clientId = (options?.clientId || config?.client_id || runtimeEnv("YOUTUBE_CLIENT_ID")).trim();
+  const clientId = (options?.clientId || config?.client_id || readFirstEnv("YOUTUBE_CLIENT_ID", "GOOGLE_CLIENT_ID")).trim();
   if (!clientId) return null;
   const redirectUri = (
     options?.redirectUri ||
@@ -215,17 +321,19 @@ export async function getYouTubeConnectionStatus(
   fetchImpl: typeof fetch = fetch,
   options?: { verifyToken?: boolean },
 ): Promise<YouTubeConnectionStatus> {
-  const config = parseYouTubeTokenConfig();
+  const { config, source, issue } = diagnoseYouTubeTokenConfig();
   const reconnectUrl = buildYouTubeOAuthConsentUrl();
   if (!config) {
     return {
       configured: false,
+      source: null,
+      config_issue: issue,
       has_upload_scope: null,
       has_manage_scope: null,
       has_analytics_scope: null,
       reconnect_required: false,
       reconnect_url: reconnectUrl,
-      note: "Set YOUTUBE_TOKEN_JSON in Cloudflare Worker secrets to enable live YouTube Analytics and 1-tap metadata updates.",
+      note: issue || DEFAULT_UNCONFIGURED_YOUTUBE_NOTE,
     };
   }
   let scopes = config.scopes;
@@ -236,6 +344,8 @@ export async function getYouTubeConnectionStatus(
     } catch (error) {
       return {
         configured: true,
+        source,
+        config_issue: issue,
         has_upload_scope: hasScope(scopes, YOUTUBE_UPLOAD_SCOPE),
         has_manage_scope: hasScope(scopes, YOUTUBE_MANAGE_SCOPE),
         has_analytics_scope: hasScope(scopes, YOUTUBE_ANALYTICS_SCOPE),
@@ -251,6 +361,8 @@ export async function getYouTubeConnectionStatus(
   const reconnectRequired = hasAnalytics === false || hasManage === false;
   return {
     configured: true,
+    source,
+    config_issue: issue,
     has_upload_scope: hasUpload,
     has_manage_scope: hasManage,
     has_analytics_scope: hasAnalytics,
@@ -260,7 +372,9 @@ export async function getYouTubeConnectionStatus(
       ? "YouTube is connected, but the token needs youtube + yt-analytics.readonly scopes for Analytics & 1-tap metadata updates."
       : hasAnalytics === true
         ? "YouTube Data & Analytics scopes are active."
-        : "YouTube OAuth token is configured.",
+        : source === "split_env" && issue
+          ? "YouTube OAuth is active via split secrets. Tap Check to verify live Analytics & metadata scopes."
+          : "YouTube OAuth secrets are configured. Tap Check to verify live Analytics & metadata scopes.",
   };
 }
 
@@ -279,7 +393,7 @@ export async function listChannelVideos(options: {
 }> {
   const limit = Math.max(1, Math.min(50, Math.round(Number(options.limit) || 20)));
   const fetchImpl = options.fetchImpl || fetch;
-  const config = parseYouTubeTokenConfig();
+  const { config, issue } = diagnoseYouTubeTokenConfig();
   const reconnectUrl = buildYouTubeOAuthConsentUrl();
 
   const fallbackFromStudio = async (diagnostic: string, reconnectRequired: boolean) => {
@@ -324,7 +438,9 @@ export async function listChannelVideos(options: {
 
   if (!config) {
     return fallbackFromStudio(
-      "YOUTUBE_TOKEN_JSON is not configured on the Cloudflare Worker; returning recent Studio upload history instead.",
+      issue
+        ? `${issue} Returning recent Studio upload history instead.`
+        : "YOUTUBE_TOKEN_JSON is not configured on the Cloudflare Worker; returning recent Studio upload history instead.",
       false,
     );
   }
@@ -499,7 +615,7 @@ export async function getVideoPerformance(options: {
     throw new Error("Provide a valid 11-character YouTube video_id.");
   }
 
-  const config = parseYouTubeTokenConfig();
+  const { config, issue } = diagnoseYouTubeTokenConfig();
   if (!config) {
     return {
       ok: false,
@@ -514,7 +630,7 @@ export async function getVideoPerformance(options: {
       analytics: null,
       reconnect_required: false,
       reconnect_url: reconnectUrl,
-      diagnostic: "YOUTUBE_TOKEN_JSON is not configured on the Cloudflare Worker. Add it to enable live YouTube performance and retention queries.",
+      diagnostic: issue || "YOUTUBE_TOKEN_JSON is not configured on the Cloudflare Worker. Add it to enable live YouTube performance and retention queries.",
     };
   }
 
@@ -718,9 +834,9 @@ export async function applyYouTubeProposalUpdate(options: {
   if (!isValidYouTubeVideoId(videoId)) {
     throw new Error("A valid 11-character YouTube video_id is required to apply metadata changes.");
   }
-  const config = parseYouTubeTokenConfig();
+  const { config, issue } = diagnoseYouTubeTokenConfig();
   if (!config) {
-    throw new Error("YOUTUBE_TOKEN_JSON is not configured on the Cloudflare Worker. Configure it before applying live YouTube updates.");
+    throw new Error(issue || "YOUTUBE_TOKEN_JSON is not configured on the Cloudflare Worker. Configure it before applying live YouTube updates.");
   }
   const fetchImpl = options.fetchImpl || fetch;
   const { accessToken } = await refreshYouTubeAccessToken(config, fetchImpl);

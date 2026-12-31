@@ -19,8 +19,10 @@ import {
   YOUTUBE_MANAGE_SCOPE,
   YOUTUBE_UPLOAD_SCOPE,
   buildYouTubeOAuthConsentUrl,
+  diagnoseYouTubeTokenConfig,
   extractHookRetention,
   getVideoPerformance,
+  getYouTubeConnectionStatus,
 } from "../src/lib/studio-youtube.ts";
 
 type TableStore = Record<string, Record<string, unknown>[]>;
@@ -658,4 +660,101 @@ test("propose_channel_optimization creates pending-only rows and only human appr
   );
   const dismissed = await dismissOptimizationProposal(client, "creator@lenxiq.test", secondId, "Keep brief brand intro");
   assert.equal(dismissed.proposal.status, "dismissed");
+});
+
+test("YouTube secret detection supports GOOGLE_CLIENT_* split fallbacks and malformed YOUTUBE_TOKEN_JSON diagnostics", async () => {
+  // 1. Split secrets using GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET + YOUTUBE_REFRESH_TOKEN
+  await withEnv(
+    {
+      YOUTUBE_TOKEN_JSON: undefined,
+      YOUTUBE_CLIENT_ID: undefined,
+      YOUTUBE_CLIENT_SECRET: undefined,
+      GOOGLE_CLIENT_ID: "google-cid.apps.googleusercontent.com",
+      GOOGLE_CLIENT_SECRET: "google-csec",
+      YOUTUBE_REFRESH_TOKEN: "refresh-split-1",
+    },
+    async () => {
+      const status = await getYouTubeConnectionStatus(fetch, { verifyToken: false });
+      assert.equal(status.configured, true);
+      assert.equal(status.source, "split_env");
+      assert.equal(status.config_issue, null);
+      const consent = buildYouTubeOAuthConsentUrl();
+      assert.ok(consent?.includes("google-cid.apps.googleusercontent.com"));
+    },
+  );
+
+  // 2. Malformed YOUTUBE_TOKEN_JSON still falls back to split secrets and surfaces a safe config_issue
+  await withEnv(
+    {
+      YOUTUBE_TOKEN_JSON: "{bad-json-secret-value",
+      YOUTUBE_CLIENT_ID: undefined,
+      YOUTUBE_CLIENT_SECRET: undefined,
+      GOOGLE_CLIENT_ID: "google-cid.apps.googleusercontent.com",
+      GOOGLE_CLIENT_SECRET: "google-csec",
+      YOUTUBE_REFRESH_TOKEN: "refresh-split-2",
+    },
+    async () => {
+      const status = await getYouTubeConnectionStatus(fetch, { verifyToken: false });
+      assert.equal(status.configured, true);
+      assert.equal(status.source, "split_env");
+      assert.ok(status.config_issue?.includes("YOUTUBE_TOKEN_JSON"));
+      assert.ok(!status.config_issue?.includes("bad-json-secret-value"));
+    },
+  );
+
+  // 3. Malformed YOUTUBE_TOKEN_JSON with no split fallback reports format issue cleanly without leaking secret
+  await withEnv(
+    {
+      YOUTUBE_TOKEN_JSON: "{not-json-super-secret",
+      YOUTUBE_CLIENT_ID: undefined,
+      YOUTUBE_CLIENT_SECRET: undefined,
+      GOOGLE_CLIENT_ID: undefined,
+      GOOGLE_CLIENT_SECRET: undefined,
+      YOUTUBE_REFRESH_TOKEN: undefined,
+    },
+    async () => {
+      const status = await getYouTubeConnectionStatus(fetch, { verifyToken: false });
+      assert.equal(status.configured, false);
+      assert.ok(status.config_issue?.includes("could not be parsed"));
+      assert.ok(!status.config_issue?.includes("super-secret"));
+    },
+  );
+
+  // 4. Outer-quoted / double-encoded and partial YOUTUBE_TOKEN_JSON merged with GOOGLE_CLIENT_*
+  const partial = JSON.stringify({ refresh_token: "rt-partial", scopes: [YOUTUBE_UPLOAD_SCOPE, YOUTUBE_ANALYTICS_SCOPE] });
+  await withEnv(
+    {
+      YOUTUBE_TOKEN_JSON: `'${partial}'`,
+      GOOGLE_CLIENT_ID: "google-cid.apps.googleusercontent.com",
+      GOOGLE_CLIENT_SECRET: "google-csec",
+      YOUTUBE_REFRESH_TOKEN: undefined,
+    },
+    () => {
+      const diag = diagnoseYouTubeTokenConfig();
+      assert.equal(diag.source, "token_json");
+      assert.equal(diag.issue, null);
+      assert.equal(diag.config?.client_id, "google-cid.apps.googleusercontent.com");
+      assert.equal(diag.config?.refresh_token, "rt-partial");
+      assert.deepEqual(diag.config?.scopes, [YOUTUBE_UPLOAD_SCOPE, YOUTUBE_ANALYTICS_SCOPE]);
+    },
+  );
+  await withEnv(
+    {
+      YOUTUBE_TOKEN_JSON: JSON.stringify(JSON.stringify({
+        client_id: "double-cid",
+        client_secret: "double-csec",
+        refresh_token: "double-rt",
+        scopes: [YOUTUBE_ANALYTICS_SCOPE],
+      })),
+      GOOGLE_CLIENT_ID: undefined,
+      GOOGLE_CLIENT_SECRET: undefined,
+      YOUTUBE_REFRESH_TOKEN: undefined,
+    },
+    () => {
+      const diag = diagnoseYouTubeTokenConfig();
+      assert.equal(diag.source, "token_json");
+      assert.equal(diag.config?.client_id, "double-cid");
+      assert.equal(diag.config?.refresh_token, "double-rt");
+    },
+  );
 });

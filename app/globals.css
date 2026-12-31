@@ -1139,6 +1139,8 @@ html[data-theme="light"] .pv-card-thumb { background: #eef2f6; }
 .jarvis-pill-good { color: #d6f8e5; background: rgba(20, 88, 56, .68); border-color: rgba(126, 224, 173, .55); }
 .jarvis-pill-warn { color: #ffe7b8; background: rgba(112, 74, 16, .68); border-color: rgba(242, 189, 88, .55); }
 .jarvis-pill-neutral, .jarvis-pill-muted { color: var(--muted); background: var(--field); }
+html[data-theme="light"] .jarvis-pill-good { color: #125838; background: rgba(20, 128, 76, .12); border-color: rgba(20, 128, 76, .35); }
+html[data-theme="light"] .jarvis-pill-warn { color: #7a4b0b; background: rgba(188, 120, 18, .14); border-color: rgba(188, 120, 18, .38); }
 .jarvis-endpoint-row {
   display: flex;
   flex-wrap: wrap;

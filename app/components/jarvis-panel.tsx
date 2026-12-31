@@ -113,13 +113,33 @@ export function JarvisPanel({ request }: Props) {
     ? proposals.filter((item) => item.status === "pending" || item.status === "failed")
     : proposals;
 
-  const ytBadge = !data?.youtube.configured
-    ? { label: "YouTube: Worker secret unset", tone: "muted" as const }
-    : data.youtube.has_analytics_scope === true
-      ? { label: "YouTube Analytics: Active", tone: "good" as const }
-      : data.youtube.reconnect_required
-        ? { label: "Reconnect YouTube for Analytics", tone: "warn" as const }
-        : { label: "YouTube: Connected", tone: "good" as const };
+  const mcpBadge = !data
+    ? loading
+      ? { label: "MCP: Checking…", tone: "neutral" as const }
+      : { label: "MCP: Unavailable", tone: "muted" as const }
+    : data.mcp.configured
+      ? { label: "MCP Configured", tone: "good" as const }
+      : { label: "Needs LENXIQ_MCP_TOKEN", tone: "warn" as const };
+
+  const ytBadge = !data
+    ? loading
+      ? { label: "YouTube: Checking…", tone: "neutral" as const }
+      : { label: "YouTube: Unavailable", tone: "muted" as const }
+    : !data.youtube.configured
+      ? data.youtube.config_issue
+        ? { label: "YouTube: Secret format issue", tone: "warn" as const }
+        : { label: "YouTube: Worker secret unset", tone: "muted" as const }
+      : data.youtube.has_analytics_scope === true
+        ? { label: "YouTube Analytics: Active", tone: "good" as const }
+        : data.youtube.reconnect_required
+          ? { label: "Reconnect YouTube for Analytics", tone: "warn" as const }
+          : { label: "YouTube: Connected", tone: "good" as const };
+
+  const showConfigIssueAlert = Boolean(data?.youtube.config_issue);
+  const showYoutubeNote = Boolean(
+    data?.youtube.note &&
+    !(showConfigIssueAlert && !data.youtube.configured && data.youtube.note === data.youtube.config_issue),
+  );
 
   return (
     <section className="resources-panel panel jarvis-panel" aria-labelledby="jarvis-mcp-title">
@@ -145,11 +165,11 @@ export function JarvisPanel({ request }: Props) {
 
       <div className="jarvis-status-grid">
         <div className="jarvis-pill-row">
-          <span className={`jarvis-pill ${data?.mcp.configured ? "jarvis-pill-good" : "jarvis-pill-warn"}`}>
-            {data?.mcp.configured ? "MCP Configured" : "Needs LENXIQ_MCP_TOKEN"}
+          <span className={`jarvis-pill jarvis-pill-${mcpBadge.tone}`}>
+            {mcpBadge.label}
           </span>
           <span className="jarvis-pill jarvis-pill-neutral">
-            MCP Jobs: {data ? `${data.mcp.daily_jobs_used} / ${data.mcp.daily_jobs_limit} today` : "—"}
+            MCP Jobs: {data ? `${data.mcp.daily_jobs_used} / ${data.mcp.daily_jobs_limit} today` : loading ? "Checking…" : "—"}
           </span>
           <span className={`jarvis-pill jarvis-pill-${ytBadge.tone}`}>
             <Tv size={13} aria-hidden="true" /> {ytBadge.label}
@@ -164,7 +184,13 @@ export function JarvisPanel({ request }: Props) {
           </button>
         </div>
 
-        {data?.youtube.note && (
+        {showConfigIssueAlert && (
+          <p className="jarvis-alert" role="status">
+            {data?.youtube.config_issue}
+          </p>
+        )}
+
+        {showYoutubeNote && data?.youtube.note && (
           <p className="jarvis-note">
             {data.youtube.note}
             {data.youtube.reconnect_url && data.youtube.reconnect_required && (
