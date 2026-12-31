@@ -362,6 +362,52 @@ class TestTeaserShortAndAnalytics(unittest.TestCase):
             self.assertTrue(is_thumbnail_locked(locked_meta))
             self.assertFalse(thumbnail_due({"status": "completed", "scenes": [{"_studio": locked_meta}]}, "v1", now))
 
+    def test_llm_json_model_fallback_and_override(self):
+        import io
+        import urllib.error
+        from unittest.mock import patch
+        from jarvis.orchestrator import DEFAULT_GEMINI_MODELS, _call_llm_json, _gemini_model_candidates
+
+        with patch.dict("os.environ", {"JARVIS_SCRIPT_MODEL": "gemini-custom-test"}, clear=False):
+            cands = _gemini_model_candidates()
+            self.assertEqual(cands[0], "gemini-custom-test")
+            self.assertEqual(tuple(cands[1:]), DEFAULT_GEMINI_MODELS)
+
+        with patch.dict("os.environ", {"JARVIS_SCRIPT_MODEL": "gemini-2.5-flash"}, clear=False):
+            cands = _gemini_model_candidates()
+            self.assertEqual(cands[0], "gemini-2.5-flash")
+            self.assertEqual(len(cands), len(set(cands)))
+
+        calls = []
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({
+                    "candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]
+                }).encode("utf-8")
+
+        def fake_urlopen(req, timeout=90):
+            calls.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b""))
+            return FakeResp()
+
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "test-key", "JARVIS_SCRIPT_MODEL": ""}, clear=False):
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                out = _call_llm_json("Say ok", max_tokens=200)
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(len(calls), 2)
+        self.assertIn("gemini-3.1-flash-lite", calls[0][0])
+        self.assertEqual(calls[0][1]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "MINIMAL"})
+        self.assertIn("gemini-2.5-flash", calls[1][0])
+        self.assertEqual(calls[1][1]["generationConfig"]["thinkingConfig"], {"thinkingBudget": 0})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,8 @@ import json
 import os
 import re
 import subprocess
+import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -57,33 +59,87 @@ AUTO_LONG_TOPICS: tuple[str, ...] = (
 )
 
 
+DEFAULT_GEMINI_MODELS: tuple[str, ...] = (
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+)
+
+
+def _gemini_model_candidates() -> list[str]:
+    """Mirror src/lib/studio-research.ts model selection and fallback order."""
+    configured = (os.getenv("JARVIS_SCRIPT_MODEL") or os.getenv("STUDIO_SCRIPT_MODEL") or "").strip()
+    candidates: list[str] = []
+    for model in (configured, *DEFAULT_GEMINI_MODELS):
+        if model and model not in candidates:
+            candidates.append(model)
+    return candidates
+
+
 def _call_llm_json(prompt: str, max_tokens: int = 8000) -> dict[str, Any]:
-    """Generate structured JSON via GEMINI_API_KEY (REST, stdlib only)."""
-    gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    """Generate structured JSON via GEMINI_API_KEY (REST, stdlib only) with model fallback."""
+    gemini_key = (
+        os.getenv("GEMINI_API_KEY")
+        or os.getenv("GOOGLE_API_KEY")
+        or os.getenv("GOOGLE_GENERATIVE_AI_API_KEY")
+        or ""
+    ).strip().strip('"').strip("'")
     if not gemini_key:
         raise RuntimeError("GEMINI_API_KEY is not configured for script synthesis.")
-    model = os.getenv("JARVIS_SCRIPT_MODEL", "gemini-2.5-flash").strip()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    body = json.dumps({
-        "contents": [{"parts": [{"text": prompt + "\nReturn only valid JSON."}]}],
-        "generationConfig": {
+
+    failures: list[str] = []
+    for model in _gemini_model_candidates():
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{urllib.parse.quote(model, safe='')}:generateContent"
+        )
+        gen_config: dict[str, Any] = {
             "responseMimeType": "application/json",
             "maxOutputTokens": max_tokens,
             "temperature": 0.4,
-        },
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={"Content-Type": "application/json", "x-goog-api-key": gemini_key},
+        }
+        if "3." in model:
+            gen_config["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+        elif model == "gemini-2.5-flash":
+            gen_config["thinkingConfig"] = {"thinkingBudget": 0}
+        body = json.dumps({
+            "contents": [{"parts": [{"text": prompt + "\nReturn only valid JSON."}]}],
+            "generationConfig": gen_config,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json", "x-goog-api-key": gemini_key},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            if err.code in (404, 429, 500, 502, 503, 504):
+                failures.append(f"{model}: HTTP {err.code}")
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError) as err:
+            failures.append(f"{model}: {type(err).__name__}")
+            continue
+        parts = (raw.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
+        if not text:
+            failures.append(f"{model}: empty response")
+            continue
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            failures.append(f"{model}: invalid JSON")
+            continue
+
+    raise RuntimeError(
+        "Gemini JSON synthesis failed across all candidate models: " + "; ".join(failures)
     )
-    with urllib.request.urlopen(req, timeout=90) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
-    parts = (raw.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
-    text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
-    return json.loads(text)
 
 
 def build_teaser_short_payload(long_video_row: dict[str, Any], *, short_job_id: str, ticket_id: str) -> dict[str, Any] | None:
