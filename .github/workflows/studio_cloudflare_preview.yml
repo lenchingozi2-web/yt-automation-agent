@@ -12,6 +12,7 @@ jobs:
     env:
       NEXT_PUBLIC_SUPABASE_URL: https://studio-preview.invalid
       NEXT_PUBLIC_SUPABASE_ANON_KEY: non-production-preview-placeholder
+      STUDIO_CI_NO_REMOTE_BINDINGS: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

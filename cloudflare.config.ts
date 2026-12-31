@@ -14,7 +14,8 @@ export default defineConfig(({ isPreview }) => ({
     },
     env: {
       ASSETS: bindings.assets(),
-      AI: bindings.ai(),
+      // Workers AI binds remotely; omit only during credential-less CI preview smoke tests.
+      ...(isPreview || process.env.STUDIO_CI_NO_REMOTE_BINDINGS ? {} : { AI: bindings.ai() }),
       CLOUDFLARE_R2_ACCOUNT_ID: bindings.secret(),
       CLOUDFLARE_R2_ACCESS_KEY_ID: bindings.secret(),
       CLOUDFLARE_R2_SECRET_ACCESS_KEY: bindings.secret(),
