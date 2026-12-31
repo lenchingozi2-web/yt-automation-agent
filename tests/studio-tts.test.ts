@@ -61,16 +61,16 @@ test("handleTtsSpeechPost enforces Bearer auth, validates input, and returns aud
     const info = handleTtsInfoGet(fakeAi);
     assert.equal(info.status, 200);
     assert.equal(info.headers.get("access-control-allow-origin"), "*");
-    assert.equal((await info.json()).ai_binding, true);
+    assert.equal(((await info.json()) as { ai_binding: boolean }).ai_binding, true);
 
     const models = handleTtsModelsGet();
     assert.equal(models.status, 200);
     assert.equal(models.headers.get("access-control-allow-origin"), "*");
-    assert.equal((await models.json()).data[0].id, "tts-1");
+    assert.equal(((await models.json()) as { data: { id: string }[] }).data[0].id, "tts-1");
 
     const voices = handleTtsVoicesGet();
     assert.equal(voices.status, 200);
-    assert.equal((await voices.json()).default_voice, "orion");
+    assert.equal(((await voices.json()) as { default_voice: string }).default_voice, "orion");
 
     const unauth = await handleTtsSpeechPost(
       new Request("https://lenxiq-studio.lenxiq.workers.dev/api/tts/v1/audio/speech", {
