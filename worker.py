@@ -2349,6 +2349,7 @@ def prepare_briefing_script(video, client):
     settings = video["scenes"][0]["_studio"]
     request = {"brief": "Explain this briefing story and its verified evidence.",
                "briefing": story, "seconds": settings["duration_seconds"], "ratio": settings["format"],
+               "podcast_mode": settings.get("podcast_mode") is True,
                "recent": [row["title"] for row in (recent.data or []) + (archived.data or []) if row.get("title")]}
     writer = Path(__file__).resolve().parent / "src/lib/studio-daily.ts"
     result = subprocess.run(["node", "--experimental-strip-types", str(writer)], input=json.dumps(request),

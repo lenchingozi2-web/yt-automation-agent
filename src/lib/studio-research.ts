@@ -201,7 +201,10 @@ async function medicalSearch(query: string, clinical: boolean, deep = false): Pr
     const title = clean(hit.title, 220);
     const id = text(hit.pmid || hit.id);
     const abstract = clean(hit.abstractText, 8000);
-    const excerpt = deep ? depthExcerpt(abstract, 4000) : abstract.length <= 1800 ? abstract : abstract.slice(0, 700) + " […] " + abstract.slice(-1100);
+    // Keep up to 4000 chars (head+tail) for every search: eliding the middle
+    // of abstracts hid method details (e.g. sample ranges) from the audit
+    // and caused false-positive unsupported-claim flags.
+    const excerpt = depthExcerpt(abstract, 4000);
     return title && /^\d+$/.test(id) && excerpt.length >= 100
       ? [{ title, url: "https://pubmed.ncbi.nlm.nih.gov/" + id + "/", publisher: text(hit.journalTitle || object(object(hit.journalInfo).journal).title) || "PubMed", year: text(hit.pubYear), text: excerpt }] : [];
   });
@@ -668,6 +671,7 @@ export async function researchedDraft(
   let prior: Json | undefined;
   let auditedDraft: Draft | undefined;
   let lastValidDraft: Draft | undefined;
+  let lastDraft: Draft | undefined;
   let viewerPrompt: unknown;
   let lastStage = "format";
   let structureIssue: DraftIssue | undefined;
@@ -680,6 +684,11 @@ export async function researchedDraft(
     const correction = problem ? "\nCorrect every issue from the previous draft while retaining enough distinct, grounded narration for the selected duration. " +
       JSON.stringify(duration >= 300 ? { issues: problem } : { issues: problem, previous: prior }) : "";
     let raw: Json;
+    let checkedClaims = false;
+    let draft: Draft;
+    let scenes: Draft["scenes"];
+    let namesSource: (scene: Scene) => boolean | undefined;
+    try {
     if (attempt === repairLimit) {
       if (duration < 300 || lastStage !== "evidence" || !auditedDraft) break;
       const findings = problem.split(" | ");
@@ -728,9 +737,31 @@ export async function researchedDraft(
     auditedDraft = undefined;
     prior = raw;
     if (raw.viewer_prompt) viewerPrompt = raw.viewer_prompt;
-    let checkedClaims = false;
-    const { scenes, namesSource } = normalizeWrittenScenes(raw, evidence, briefing);
-    const draft = { ...normalizeDraft({ ...raw, sources: sourceList(evidence) }), scenes, format, duration_seconds: duration };
+    checkedClaims = false;
+    ({ scenes, namesSource } = normalizeWrittenScenes(raw, evidence, briefing));
+    draft = { ...normalizeDraft({ ...raw, sources: sourceList(evidence) }), scenes, format, duration_seconds: duration };
+    lastDraft = draft;
+    } catch (error) {
+      // Repair, write and normalize failures happen outside the audit
+      // try/catch below. Podcast soft-evidence mode must not hard-abort
+      // when a usable draft already exists; retry within the loop budget.
+      if (softEvidenceCheck) {
+        const fallback = auditedDraft || lastValidDraft || lastDraft;
+        const message = error instanceof Error ? error.message : "Invalid draft.";
+        if (fallback) {
+          const warning = `Non-blocking source-check warning${formatErrorDetail(message, 320)}. Draft kept for Podcast/creator review.`;
+          console.warn("[studio verification:non-blocking]", { stage: lastStage, attempt: attempt + 1, seconds: duration, problem: message.slice(0, 500) });
+          options?.onWarning?.(warning);
+          trace(warning);
+          return addViewerPrompt({ ...fallback, community_post: fallback.community_post || communityQuestion(fallback.title) }, viewerPrompt);
+        }
+        problem = message;
+        lastStage = "format";
+        trace("Draft check: " + message);
+        continue;
+      }
+      throw error;
+    }
     try {
       if (!text(raw.title)) throw new DraftStructureError("title", "Supply a clear video title.");
       if (draft.scenes.length < 3 || draft.scenes.length > 160) throw new DraftStructureError("scene_count", "Provide between 3 and 160 narrated scenes.");
@@ -829,7 +860,7 @@ export async function researchedDraft(
       console.warn("[studio verification]", { stage: lastStage, issue: structureIssue, attempt: attempt + 1, seconds: duration,
         scenes: draft.scenes.length, spokenWords: draft.scenes.reduce((total, scene) => total + words(scene.narration), 0), briefing: !!briefing });
       trace(checkedClaims ? "Claim review requires another pass." : "Draft check: " + problem);
-      if (allowSoftFallback && lastValidDraft && (lastStage === "audit_service" || (lastStage === "evidence" && attempt >= 1) || (creatorScriptBypass && attempt >= 1))) {
+      if (allowSoftFallback && lastValidDraft && (lastStage === "audit_service" || (lastStage === "evidence" && (attempt >= 1 || softEvidenceCheck)) || (creatorScriptBypass && attempt >= 1))) {
         const warning = lastStage === "evidence"
           ? `Non-blocking source-check warning${formatErrorDetail(problem, 320)}. Draft kept for Podcast/creator review.`
           : "Source check was unavailable or incomplete; returning the latest valid draft.";
@@ -841,7 +872,7 @@ export async function researchedDraft(
       }
     }
   }
-  const fallbackDraft = auditedDraft || lastValidDraft;
+  const fallbackDraft = auditedDraft || lastValidDraft || (softEvidenceCheck ? lastDraft : undefined);
   if (allowSoftFallback && fallbackDraft) {
     const warning = lastStage === "evidence"
       ? `Non-blocking source-check warning${formatErrorDetail(problem, 320)}. Draft kept for Podcast/creator review.`
