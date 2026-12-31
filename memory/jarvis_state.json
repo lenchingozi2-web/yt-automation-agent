@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "updated_at": null,
+  "timezone": "Africa/Lagos",
+  "safety": {
+    "allow_promotions": false,
+    "auto_custom_video": false,
+    "auto_ai_cinema": false,
+    "drive_read_only": true,
+    "min_schedule_minutes": 60,
+    "respect_manual_thumbnail_overrides": true
+  },
+  "course_cycle": {
+    "courses": [
+      "Anatomical Pathology",
+      "Chemical Pathology",
+      "Haematology/Immuno",
+      "Microbiology",
+      "Pharmacology"
+    ],
+    "rotation_index": 0,
+    "current_day_lagos": null,
+    "last_course_completed": null,
+    "course_history": []
+  },
+  "drive": {
+    "folder_id": "1tKomCgOGAAhgeOvMwnBLp4CeqH4TjI4O",
+    "folder_name": "LenxiQ_MB_Courses",
+    "service_account": "lenxiq-drive-reader@project-8d606356-f1fd-48ec-96c.iam.gserviceaccount.com",
+    "gcp_project": "project-8d606356-f1fd-48ec-96c",
+    "processed_files": {},
+    "unmapped_files": [],
+    "last_scan_at": null
+  },
+  "daily_slots": {},
+  "tickets": {},
+  "metrics_snapshots": {},
+  "growth_research": {
+    "focus_index": 0,
+    "notes": []
+  },
+  "run_history": []
+}

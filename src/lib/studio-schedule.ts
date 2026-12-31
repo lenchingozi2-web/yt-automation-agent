@@ -1,4 +1,4 @@
-import { dispatchWorkflow } from "./studio-dispatch.ts";
+import { dispatchRepositoryEvent, dispatchWorkflow } from "./studio-dispatch.ts";
 import { readUpstreamErrorDetail } from "./studio-env.ts";
 type ResearchSchedule = { url: string; key: string; token: string };
 type BriefingRow = { briefing_date: string; topic_area: string; references: string[]; research_ready: boolean };
@@ -46,4 +46,38 @@ export async function scheduledQueue(config: ResearchSchedule, request: typeof f
   if (!work.length) return { dispatched: false, active: false };
   // The Python probe retains approval, backoff, credential and duplicate-upload checks.
   return dispatchWorkflow(config.token, "studio_worker.yml", undefined, request, true);
+}
+
+/** Lightweight completion wake-up: fire repository_dispatch `jarvis_wakeup` once per finished Jarvis job. */
+export async function scheduledJarvisWakeup(config: ResearchSchedule, request: typeof fetch = fetch, now = new Date()) {
+  if (!config.url || !config.key || !config.token) return { woken: false, count: 0 };
+  const headers: Record<string, string> = { apikey: config.key, "Content-Type": "application/json" };
+  if (!config.key.startsWith("sb_secret_")) headers.Authorization = "Bearer " + config.key;
+  const query = "select=id,status,scenes&status=in.(completed,failed)&scenes->0->_studio->>jarvis_ticket_id=not.is.null&scenes->0->_studio->>jarvis_wakeup_sent_at=is.null&limit=5";
+  const res = await request(config.url.replace(/\/$/, "") + "/rest/v1/videos?" + query, {
+    headers, signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) return { woken: false, count: 0 };
+  const rows = await res.json() as { id: string; status: string; scenes: unknown }[];
+  if (!rows.length) return { woken: false, count: 0 };
+
+  const ticketIds: string[] = [];
+  for (const row of rows) {
+    const scenes = typeof row.scenes === "string" ? JSON.parse(row.scenes) : row.scenes;
+    if (!Array.isArray(scenes) || !scenes[0]?._studio) continue;
+    const meta = scenes[0]._studio as Record<string, unknown>;
+    if (typeof meta.jarvis_ticket_id === "string") ticketIds.push(meta.jarvis_ticket_id);
+    const updated = [{ ...scenes[0], _studio: { ...meta, jarvis_wakeup_sent_at: now.toISOString() } }, ...scenes.slice(1)];
+    const patchUrl = config.url.replace(/\/$/, "") + `/rest/v1/videos?id=eq.${encodeURIComponent(row.id)}&scenes->0->_studio->>jarvis_wakeup_sent_at=is.null`;
+    await request(patchUrl, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({ scenes: typeof row.scenes === "string" ? JSON.stringify(updated) : updated }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  }
+  if (!ticketIds.length) return { woken: false, count: 0 };
+  await dispatchRepositoryEvent(config.token, "jarvis_wakeup", { ticket_ids: ticketIds, triggered_at: now.toISOString() }, request);
+  console.log(JSON.stringify({ event: "jarvis-wakeup-dispatched", count: ticketIds.length, ticketIds }));
+  return { woken: true, count: ticketIds.length, ticketIds };
 }

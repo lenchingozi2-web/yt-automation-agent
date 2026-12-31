@@ -469,6 +469,8 @@ export const MCP_TOOLS = [
         display_style: { type: "string", enum: ["showcase_panel", "popup_callout", "detail_pip"], default: "showcase_panel" },
         aspect_ratio: { type: "string", enum: ["16:9", "9:16"], default: "16:9" },
         thumbnail_mode: { type: "string", enum: ["brand", "video_frame"], default: "brand" },
+        thumbnail_asset_key: { type: "string", description: "Optional podcast-assets/... or custom-clips/... R2 key for the podcast thumbnail." },
+        jarvis_ticket_id: { type: "string", description: "Optional Jarvis ticket ID (jrv-...) for async completion wake-up." },
         lipsync_enabled: { type: "boolean", default: true },
         tags: { type: "array", items: { type: "string" } },
       },
@@ -854,6 +856,12 @@ export async function executeMcpTool(
           : "showcase_panel";
       const aspectRatio = args.aspect_ratio === "9:16" ? "9:16" : "16:9";
       const thumbnailMode = args.thumbnail_mode === "video_frame" ? "video_frame" : "brand";
+      const rawThumbKey = typeof args.thumbnail_asset_key === "string" ? args.thumbnail_asset_key.trim() : "";
+      const thumbnailAssetKey = /^(?:podcast-assets|custom-clips)\/[A-Za-z0-9._/-]{1,220}\.(?:jpe?g|png|webp)$/i.test(rawThumbKey) && !rawThumbKey.includes("..") && !rawThumbKey.includes("//")
+        ? rawThumbKey
+        : undefined;
+      const rawJarvisTicketId = typeof args.jarvis_ticket_id === "string" ? args.jarvis_ticket_id.trim() : "";
+      const jarvisTicketId = /^jrv-[A-Za-z0-9:_-]{4,80}$/.test(rawJarvisTicketId) ? rawJarvisTicketId : undefined;
       const tags = Array.isArray(args.tags)
         ? args.tags.filter((t): t is string => typeof t === "string" && !!t.trim()).map((t) => t.trim().slice(0, 40)).slice(0, 20)
         : ["podcast", "lenxiq"];
@@ -868,6 +876,8 @@ export async function executeMcpTool(
         duration_seconds: durationSeconds,
         thumbnail_title: title,
         thumbnail_mode: thumbnailMode,
+        ...(thumbnailAssetKey ? { thumbnail_asset_key: thumbnailAssetKey } : {}),
+        ...(jarvisTicketId ? { jarvis_ticket_id: jarvisTicketId } : {}),
         custom_creation: true,
         podcast_mode: true,
         podcast_script_mode: "dual_kokoro",

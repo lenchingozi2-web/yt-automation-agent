@@ -1,0 +1,1 @@
+See [AGENTS.md](./AGENTS.md) and [JARVIS_BRAIN.md](./JARVIS_BRAIN.md). Always load `JARVIS_BRAIN.md`, `memory/jarvis_state.json`, and `memory/jarvis_journal.md` at session start and update `memory/` before finishing.
