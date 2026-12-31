@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_TTS_CHARS, handleTtsSpeechPost, resolveAuraSpeaker, sanitizeTtsInput } from "../src/lib/studio-tts.ts";
+import { MAX_TTS_CHARS, handleTtsOptions, handleTtsSpeechPost, resolveAuraSpeaker, sanitizeTtsInput } from "../src/lib/studio-tts.ts";
 
 async function withEnv(vars: Record<string, string | undefined>, fn: () => Promise<void> | void) {
   const saved: Record<string, string | undefined> = {};
@@ -44,6 +44,11 @@ test("handleTtsSpeechPost enforces Bearer auth, validates input, and returns aud
       },
     };
 
+    const preflight = handleTtsOptions();
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
+    assert.equal(preflight.headers.get("access-control-allow-methods"), "POST, OPTIONS");
+
     const unauth = await handleTtsSpeechPost(
       new Request("https://lenxiq-studio.lenxiq.workers.dev/api/tts/v1/audio/speech", {
         method: "POST",
@@ -53,6 +58,7 @@ test("handleTtsSpeechPost enforces Bearer auth, validates input, and returns aud
       fakeAi,
     );
     assert.equal(unauth.status, 401);
+    assert.equal(unauth.headers.get("access-control-allow-origin"), "*");
 
     const empty = await handleTtsSpeechPost(
       new Request("https://lenxiq-studio.lenxiq.workers.dev/api/tts/v1/audio/speech", {
@@ -63,6 +69,7 @@ test("handleTtsSpeechPost enforces Bearer auth, validates input, and returns aud
       fakeAi,
     );
     assert.equal(empty.status, 400);
+    assert.equal(empty.headers.get("access-control-allow-origin"), "*");
 
     const ok = await handleTtsSpeechPost(
       new Request("https://lenxiq-studio.lenxiq.workers.dev/api/tts/v1/audio/speech", {
@@ -75,6 +82,7 @@ test("handleTtsSpeechPost enforces Bearer auth, validates input, and returns aud
     assert.equal(ok.status, 200);
     assert.equal(ok.headers.get("content-type"), "audio/mpeg");
     assert.equal(ok.headers.get("cache-control"), "no-store");
+    assert.equal(ok.headers.get("access-control-allow-origin"), "*");
     assert.equal(ok.headers.get("x-lenxiq-tts-speaker"), "asteria");
     const bytes = new Uint8Array(await ok.arrayBuffer());
     assert.equal(bytes.length, 4);

@@ -31,6 +31,22 @@ const OPENAI_VOICE_MAP: Record<string, string> = {
 
 export const MAX_TTS_CHARS = 1200;
 
+export const TTS_CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept",
+  "Access-Control-Expose-Headers": "X-LenxiQ-TTS-Speaker, X-LenxiQ-TTS-Chars",
+  "Cache-Control": "no-store",
+};
+
+export function handleTtsOptions(): Response {
+  return new Response(null, { status: 204, headers: TTS_CORS_HEADERS });
+}
+
+function ttsJson(payload: unknown, status: number): Response {
+  return Response.json(payload, { status, headers: TTS_CORS_HEADERS });
+}
+
 export type WorkersAiBinding = {
   run: (
     model: string,
@@ -72,7 +88,7 @@ export async function handleTtsSpeechPost(
 ): Promise<Response> {
   const auth = authenticateMcpRequest(request);
   if (!auth.ok) {
-    return Response.json({ error: auth.error }, { status: auth.status, headers: { "Cache-Control": "no-store" } });
+    return ttsJson({ error: auth.error }, auth.status);
   }
 
   let body: Record<string, unknown>;
@@ -82,20 +98,20 @@ export async function handleTtsSpeechPost(
       ? (parsed as Record<string, unknown>)
       : {};
   } catch {
-    return Response.json({ error: "Invalid JSON request body." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    return ttsJson({ error: "Invalid JSON request body." }, 400);
   }
 
   const text = sanitizeTtsInput(body.input, MAX_TTS_CHARS);
   if (!text) {
-    return Response.json({ error: "Provide a non-empty 'input' string." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    return ttsJson({ error: "Provide a non-empty 'input' string." }, 400);
   }
 
   const speaker = resolveAuraSpeaker(body.voice);
   const ai = aiOverride !== undefined ? aiOverride : getWorkersAiBinding();
   if (!ai) {
-    return Response.json(
+    return ttsJson(
       { error: "Workers AI binding ('AI') is not configured on this Cloudflare Worker." },
-      { status: 503, headers: { "Cache-Control": "no-store" } },
+      503,
     );
   }
 
@@ -107,27 +123,21 @@ export async function handleTtsSpeechPost(
     );
 
     const headers = {
+      ...TTS_CORS_HEADERS,
       "Content-Type": "audio/mpeg",
-      "Cache-Control": "no-store",
       "X-LenxiQ-TTS-Speaker": speaker,
       "X-LenxiQ-TTS-Chars": String(text.length),
     };
 
     if (output instanceof Response) {
       if (!output.ok) {
-        return Response.json(
-          { error: `Workers AI TTS failed (HTTP ${output.status}).` },
-          { status: 502, headers: { "Cache-Control": "no-store" } },
-        );
+        return ttsJson({ error: `Workers AI TTS failed (HTTP ${output.status}).` }, 502);
       }
       return new Response(output.body, { status: 200, headers });
     }
     return new Response(output as BodyInit, { status: 200, headers });
   } catch (err) {
     const detail = err instanceof Error ? err.message : "TTS synthesis failed.";
-    return Response.json(
-      { error: detail.slice(0, 200) },
-      { status: 502, headers: { "Cache-Control": "no-store" } },
-    );
+    return ttsJson({ error: detail.slice(0, 200) }, 502);
   }
 }
