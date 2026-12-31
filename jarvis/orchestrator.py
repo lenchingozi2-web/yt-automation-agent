@@ -221,6 +221,19 @@ Return JSON with keys:
     return _call_llm_json(prompt, max_tokens=8000)
 
 
+def parse_wakeup_payload(raw: str | dict[str, Any] | None) -> dict[str, Any]:
+    """Parse repository_dispatch jarvis_wakeup client_payload safely."""
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
 def sweep_active_tickets(
     state: dict[str, Any],
     mcp: LenxiQMcpClient,
@@ -228,11 +241,23 @@ def sweep_active_tickets(
     *,
     dry_run: bool = False,
     now: datetime | None = None,
+    wakeup_payload: dict[str, Any] | None = None,
 ) -> list[str]:
     """Reconcile all in-flight tickets against Studio without any sleep loops."""
     ts = now or utc_now()
     notes: list[str] = []
     tickets = state.get("tickets") or {}
+    wake = parse_wakeup_payload(wakeup_payload)
+    wake_video_id = str(wake.get("video_id") or "").strip()
+    wake_yt_id = str(wake.get("youtube_video_id") or wake.get("youtube_id") or "").strip()
+    if wake_video_id and wake_yt_id:
+        for t in tickets.values():
+            if str(t.get("job_id") or "") == wake_video_id:
+                t["youtube_id"] = wake_yt_id
+                t["youtube_url"] = f"https://www.youtube.com/watch?v={wake_yt_id}"
+                if t.get("state") in {"QUEUED", "RENDERING", "READY"}:
+                    transition_ticket(t, "UPLOADED", note=f"jarvis_wakeup confirmed upload ({wake_yt_id})", now=ts)
+                notes.append(f"{t['ticket_id']}: wakeup linked YouTube ID {wake_yt_id}.")
     if not tickets:
         return notes
 
@@ -299,10 +324,16 @@ def sweep_active_tickets(
                     ticket["youtube_id"] = str(yt_id)
                     ticket["youtube_url"] = f"https://www.youtube.com/watch?v={yt_id}"
             # For auto_long with an uploaded YouTube video, derive & queue the paired teaser Short once.
+            day_slots = (state.get("daily_slots") or {}).get(str(ticket["day"])) or {}
+            already_spawned = bool(
+                ticket.get("teaser_job_id")
+                or ticket.get("child_short_ticket_id")
+                or day_slots.get("auto_short")
+            )
             if (
                 ticket.get("slot") == "auto_long"
                 and ticket.get("youtube_id")
-                and not ticket.get("child_short_ticket_id")
+                and not already_spawned
                 and not dry_run
                 and supabase.configured
             ):
@@ -325,10 +356,14 @@ def sweep_active_tickets(
                             ticket_id=short_ticket["ticket_id"],
                         )
                         if payload:
+                            assert_mode_allowed(payload["scenes"][0].get("_studio", {}))
+                            assert_not_promotions_action(payload)
                             supabase.insert_video(payload)
                             ticket["child_short_ticket_id"] = short_ticket["ticket_id"]
+                            ticket["teaser_job_id"] = short_ticket["job_id"]
+                            short_ticket["source_video_id"] = job_id
                             transition_ticket(ticket, "RENDERING_SHORT", note=f"Teaser short {short_ticket['ticket_id']} queued", now=ts)
-                            notes.append(f"{ticket['ticket_id']}: queued paired teaser Short {short_ticket['ticket_id']}.")
+                            notes.append(f"{ticket['ticket_id']}: queued paired teaser Short {short_ticket['ticket_id']} (teaser_job_id={short_ticket['job_id']}).")
                         else:
                             record_ticket_failure(short_ticket, "Long video did not meet teaserDraft criteria (>=300s, 65+ words).", now=ts)
             # Advance SCHEDULED_1H -> MONITORING once publish time passes.
@@ -578,6 +613,8 @@ def _queue_missing_daily_slots(
                         "ai_cinema_mode": False,
                         "jarvis_ticket_id": ticket["ticket_id"],
                     }
+                    assert_mode_allowed(scenes[0]["_studio"])
+                    assert_not_promotions_action(scenes[0]["_studio"])
                     ticket["title"] = str(draft.get("title") or topic)[:120]
                     supabase.insert_video({
                         "id": ticket["job_id"],
@@ -602,10 +639,12 @@ def run_orchestrator(
     state_path: Path = STATE_PATH,
     journal_path: Path = JOURNAL_PATH,
     now: datetime | None = None,
+    wakeup_payload: str | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     ts = now or utc_now()
     dry_run = mode == "dry-run"
     assert_not_promotions_action(mode)
+    assert_mode_allowed(mode)
 
     state = load_state(state_path)
     day = lagos_day(ts)
@@ -616,7 +655,8 @@ def run_orchestrator(
     notes: list[str] = [f"Day (Africa/Lagos): {day} | Active MB course: {course} | Mode: {mode}"]
 
     # 1. Safety sweep ALWAYS runs first (non-blocking).
-    notes.extend(sweep_active_tickets(state, mcp, supabase, dry_run=dry_run, now=ts))
+    wake = parse_wakeup_payload(wakeup_payload if wakeup_payload is not None else os.getenv("JARVIS_WAKEUP_PAYLOAD"))
+    notes.extend(sweep_active_tickets(state, mcp, supabase, dry_run=dry_run, now=ts, wakeup_payload=wake))
 
     # 2. Decide proactive run allocation based on mode & Lagos hour.
     hour_lagos = ts.astimezone(datetime.fromisoformat(f"{day}T00:00:00+01:00").tzinfo).hour

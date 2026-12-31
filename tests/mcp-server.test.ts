@@ -758,3 +758,142 @@ test("YouTube secret detection supports GOOGLE_CLIENT_* split fallbacks and malf
     },
   );
 });
+
+test("jarvis_get_boot_context returns rotation, safety guards, queue & proposals, and blocks autonomous custom/cinema/promotion", async () => {
+  const { client, store } = makeMockDb();
+  store.videos.push({
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    title: "Renal Pathology Auto Long",
+    status: "completed",
+    scenes: [{ _studio: { format: "16:9", duration_seconds: 900 } }],
+    created_at: "2026-12-31T10:00:00Z",
+  });
+  store.channel_optimization_proposals.push({
+    id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    owner_email: "creator@lenxiq.test",
+    video_id: "dQw4w9WgXcQ",
+    proposal_type: "hook_improvement",
+    title: "Sharpen 15s exam hook",
+    summary: "Open straight with the MCQ trap.",
+    hook_diagnosis: "",
+    suggested_changes: {},
+    expected_impact: "",
+    status: "pending",
+    decision_note: "",
+    decided_by: null,
+    decided_at: null,
+    applied_at: null,
+    created_at: "2026-12-31T11:00:00Z",
+    updated_at: "2026-12-31T11:00:00Z",
+  });
+
+  const boot = await executeMcpTool("jarvis_get_boot_context", {}, "creator@lenxiq.test", {
+    db: client,
+    now: () => new Date("2026-12-31T14:00:00Z"),
+  });
+  assert.equal(boot.ok, true);
+  if (boot.ok) {
+    const cycle = boot.data.course_cycle as { courses: string[]; active_course: string };
+    assert.equal(cycle.courses.length, 5);
+    assert.ok(cycle.courses.includes(cycle.active_course));
+    const guards = boot.data.safety_guards as Record<string, unknown>;
+    assert.equal(guards.allow_promotions, false);
+    assert.equal(guards.auto_custom_video, false);
+    assert.equal(guards.auto_ai_cinema, false);
+    assert.equal(guards.min_schedule_minutes, 60);
+    assert.equal(guards.drive_read_only, true);
+    const qs = boot.data.queue_summary as { recent_count: number };
+    assert.equal(qs.recent_count, 1);
+    const op = boot.data.optimization_proposals as { pending_count: number };
+    assert.equal(op.pending_count, 1);
+  }
+
+  // Autonomous custom/ai_cinema blocked unless explicit_owner_command=true
+  const blockedCustom = await executeMcpTool(
+    "list_queue",
+    { custom_creation: true },
+    "creator@lenxiq.test",
+    { db: client },
+  );
+  assert.equal(blockedCustom.ok, false);
+  if (!blockedCustom.ok) assert.equal(blockedCustom.blocked, true);
+
+  const blockedCinema = await executeMcpTool(
+    "list_queue",
+    { ai_cinema_mode: true },
+    "creator@lenxiq.test",
+    { db: client },
+  );
+  assert.equal(blockedCinema.ok, false);
+  if (!blockedCinema.ok) assert.equal(blockedCinema.blocked, true);
+
+  // /api/promotion endpoint references strictly blocked
+  const blockedPromo = await executeMcpTool(
+    "list_queue",
+    { endpoint: "/api/promotion" },
+    "creator@lenxiq.test",
+    { db: client },
+  );
+  assert.equal(blockedPromo.ok, false);
+  if (!blockedPromo.ok) assert.equal(blockedPromo.blocked, true);
+});
+
+test("create_podcast_job validates hostBVoice independently and trigger_jarvis_run dispatches cleanly", async () => {
+  const { client } = makeMockDb();
+  let insertedDraft: Record<string, unknown> = {};
+  const created = await executeMcpTool(
+    "create_podcast_job",
+    {
+      title: "Renal Pathology Voice Check",
+      description: "High-yield dual-host MB exam voice validation.",
+      host_a_voice: "invalid_voice_a",
+      host_b_voice: "bf_emma",
+      script: "HOST_A: Let's review nephrotic vs nephritic syndrome.\nHOST_B: Start with podocyte foot process effacement.",
+      lipsync_enabled: false,
+    },
+    "creator@lenxiq.test",
+    {
+      db: client,
+      insertVideo: async (_db, draft) => {
+        const d = draft as unknown as Record<string, unknown>;
+        insertedDraft = d;
+        return { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", status: "pending", title: d.title, scenes: d.scenes };
+      },
+      dispatchWorker: async () => ({ dispatched: true }),
+    },
+  );
+  assert.equal(created.ok, true);
+  assert.equal(insertedDraft.host_b_voice, "bf_emma");
+  assert.notEqual(insertedDraft.host_a_voice, "bf_emma");
+
+  // trigger_jarvis_run with missing GitHub token returns clean error
+  await withEnv(
+    { STUDIO_GITHUB_DISPATCH_TOKEN: undefined, GITHUB_TOKEN: undefined, GH_PAT: undefined, GH_TOKEN: undefined },
+    async () => {
+      const noToken = await executeMcpTool("trigger_jarvis_run", { mode: "sweep" }, "creator@lenxiq.test", { db: client });
+      assert.equal(noToken.ok, false);
+      if (!noToken.ok) assert.match(noToken.error, /STUDIO_GITHUB_DISPATCH_TOKEN/);
+    },
+  );
+
+  // trigger_jarvis_run dispatches jarvis_wakeup via event dispatcher
+  let seenEvent = "";
+  let seenPayload: Record<string, unknown> | null = null;
+  const triggered = await executeMcpTool(
+    "trigger_jarvis_run",
+    { mode: "dry-run", reason: "smoke-test" },
+    "creator@lenxiq.test",
+    {
+      db: client,
+      dispatchEvent: async (ev, payload) => {
+        seenEvent = ev;
+        seenPayload = payload;
+        return { dispatched: true };
+      },
+    },
+  );
+  assert.equal(triggered.ok, true);
+  assert.equal(seenEvent, "jarvis_wakeup");
+  assert.equal((seenPayload as { mode?: string } | null)?.mode, "dry-run");
+  assert.equal((seenPayload as { reason?: string } | null)?.reason, "smoke-test");
+});

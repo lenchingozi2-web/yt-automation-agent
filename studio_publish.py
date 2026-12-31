@@ -40,10 +40,21 @@ def has_approval(data: dict[str, Any]) -> bool:
     return bool(parse_timestamp(data.get("publish_approved_at")) and data.get("publish_approved_by"))
 
 
+def is_thumbnail_locked(data: dict[str, Any]) -> bool:
+    """Protect manual thumbnail overrides and already-applied custom thumbnails."""
+    if data.get("manual_thumbnail_override") is True or data.get("thumbnail_locked") is True:
+        return True
+    if data.get("thumbnail_kind") == "manual":
+        return True
+    return str(data.get("thumbnail_publish_status") or "").lower() in ("applied", "manual_override")
+
+
 def thumbnail_due(row: dict[str, Any], version: str, now: datetime) -> bool:
     if row.get("status") != "completed" or not version:
         return False
     data = metadata(row)
+    if is_thumbnail_locked(data):
+        return False
     if (data.get("publish_status") != "uploaded" or not has_approval(data)
             or not data.get("thumbnail_url") or not (data.get("youtube_id") or data.get("youtube_video_id"))
             or data.get("thumbnail_publish_status") not in ("pending", "retry")):

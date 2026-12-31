@@ -74,6 +74,7 @@ jobs:
           JARVIS_MODE: ${{ github.event_name == 'repository_dispatch' && 'sweep' || inputs.mode || 'auto' }}
           JARVIS_FORCE_COURSE: ${{ inputs.force_course || '' }}
           JARVIS_DRIVE_FOLDER_ID: ${{ vars.JARVIS_DRIVE_FOLDER_ID || '' }}
+          JARVIS_WAKEUP_PAYLOAD: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload) || '' }}
           GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.gcp_auth.outputs.access_token || '' }}
           LENXIQ_MCP_URL: ${{ vars.LENXIQ_MCP_URL || 'https://lenxiq-studio.lenxiq.workers.dev/api/mcp' }}
           LENXIQ_MCP_TOKEN: ${{ secrets.LENXIQ_MCP_TOKEN }}

@@ -42,6 +42,7 @@ import {
   safeInsertVideo,
   StudioRequestError,
 } from "./studio-server.ts";
+import { dispatchRepositoryEvent } from "./studio-dispatch.ts";
 import {
   applyYouTubeProposalUpdate,
   getVideoPerformance,
@@ -114,6 +115,7 @@ export type McpRuntimeDeps = {
   db?: SupabaseClient;
   fetchImpl?: typeof fetch;
   dispatchWorker?: (videoId?: string) => Promise<{ dispatched: boolean; note?: string }>;
+  dispatchEvent?: (eventType: string, payload: Record<string, unknown>) => Promise<{ dispatched: boolean; note?: string }>;
   now?: () => Date;
   insertVideo?: typeof safeInsertVideo;
 };
@@ -582,7 +584,48 @@ export const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: "jarvis_get_boot_context",
+    description:
+      "Return Jarvis's model-agnostic boot context: hard safety rules, active 5-day MBBS course rotation (Africa/Lagos), current Studio queue summary, recent optimization proposals, and Google Drive read-only configuration so any AI model can attach and resume safely.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        queue_limit: { type: "integer", minimum: 1, maximum: 25, default: 10 },
+        proposals_limit: { type: "integer", minimum: 1, maximum: 25, default: 10 },
+      },
+    },
+  },
+  {
+    name: "trigger_jarvis_run",
+    description:
+      "Dispatch a lightweight GitHub Actions repository_dispatch ('jarvis_wakeup') event to run Jarvis on lenchingozi2-web/yt-automation-agent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mode: {
+          type: "string",
+          enum: ["auto", "sweep", "generate", "analyze", "research", "dry-run"],
+          default: "sweep",
+        },
+        reason: { type: "string", description: "Short operational note for the dispatch payload." },
+        video_id: { type: "string", description: "Optional Studio video UUID." },
+        youtube_video_id: { type: "string", description: "Optional 11-char YouTube video ID." },
+      },
+    },
+  },
 ] as const;
+
+export const JARVIS_MB_COURSES = [
+  "Anatomical Pathology",
+  "Chemical Pathology",
+  "Haematology/Immuno",
+  "Microbiology",
+  "Pharmacology",
+] as const;
+
+const BLOCKED_AUTO_MODES = new Set(["custom", "custom_video", "custom_creation", "ai_cinema", "ai_cinema_mode"]);
+const PROMOTION_GUARD_RE = /(?:\/api\/promotion|promotion_package|youtube_promotion|paid_promotion|start_promotion|boost_video|google_ads)/i;
 
 function asObj(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -621,7 +664,135 @@ export async function executeMcpTool(
   const insertVideoFn = deps.insertVideo || safeInsertVideo;
   const owner = ownerEmail.trim().toLowerCase();
 
+  // Hard guard: never invoke YouTube Promotions / paid promotion endpoints.
+  if (PROMOTION_GUARD_RE.test(toolName) || PROMOTION_GUARD_RE.test(JSON.stringify(args))) {
+    return {
+      ok: false,
+      blocked: true,
+      error: "Blocked by Monetization Safety Rule: YouTube Promotions package and /api/promotion endpoints are strictly forbidden.",
+    };
+  }
+
+  // Hard guard: block autonomous Custom Video or AI Cinema unless explicitly commanded by the owner.
+  const explicitOwnerCommand = args.explicit_owner_command === true;
+  const requestedMode = typeof args.mode === "string" ? args.mode.trim().toLowerCase() : "";
+  const wantsBlockedCustom = args.custom_creation === true && toolName !== "create_podcast_job" && args.podcast_mode !== true;
+  const wantsBlockedCinema = args.ai_cinema_mode === true;
+  if (!explicitOwnerCommand && (BLOCKED_AUTO_MODES.has(requestedMode) || wantsBlockedCustom || wantsBlockedCinema)) {
+    return {
+      ok: false,
+      blocked: true,
+      error: "Blocked by Mandate Rule: Custom Video (custom_creation) and AI Cinema (ai_cinema_mode) require explicit_owner_command: true.",
+    };
+  }
+
   switch (toolName) {
+    case "jarvis_get_boot_context": {
+      const queueLimit = Math.max(1, Math.min(25, Math.round(Number(args.queue_limit) || 10)));
+      const proposalsLimit = Math.max(1, Math.min(25, Math.round(Number(args.proposals_limit) || 10)));
+      const lagosDay = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Africa/Lagos",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(now);
+      const epochDay = Math.floor(Date.parse(`${lagosDay}T00:00:00Z`) / 86_400_000);
+      const rotationIndex = ((epochDay % JARVIS_MB_COURSES.length) + JARVIS_MB_COURSES.length) % JARVIS_MB_COURSES.length;
+      const activeCourse = JARVIS_MB_COURSES[rotationIndex];
+
+      const queueRes = await db.from("videos").select("*").order("created_at", { ascending: false }).limit(queueLimit);
+      const recentJobs = (queueRes.error ? [] : (queueRes.data || [])).map((row) => {
+        const video = normalizeVideo(row);
+        return {
+          job_id: video.id,
+          title: video.title,
+          status: video.status,
+          mode: video.podcast_mode ? "podcast" : video.ai_cinema_mode ? "ai_cinema" : video.custom_creation ? "custom" : "auto",
+          publish_status: video.publish_status || null,
+          youtube_id: video.youtube_id || null,
+          created_at: video.created_at || null,
+        };
+      });
+      const statusCounts: Record<string, number> = { pending: 0, rendering: 0, completed: 0, failed: 0 };
+      for (const job of recentJobs) {
+        statusCounts[job.status] = (statusCounts[job.status] || 0) + 1;
+      }
+
+      const proposalsRes = await db
+        .from("channel_optimization_proposals")
+        .select("*")
+        .eq("owner_email", owner)
+        .order("created_at", { ascending: false })
+        .limit(proposalsLimit);
+      const proposalsMigrationNeeded = Boolean(proposalsRes.error && isMissingPhase4TableError(proposalsRes.error));
+      const recentProposals = (proposalsRes.error ? [] : (proposalsRes.data || [])) as ChannelOptimizationProposal[];
+      const pendingCount = recentProposals.filter((p) => p.status === "pending").length;
+
+      const driveFolderId = runtimeEnv("JARVIS_DRIVE_FOLDER_ID") || "1zeqZMXAzpxP4hes2khmrY4-__SCbfG-B";
+      const serviceAccount = runtimeEnv("GCP_SERVICE_ACCOUNT") || "lenxiq-drive-reader@project-8d606356-f1fd-48ec-96c.iam.gserviceaccount.com";
+
+      return {
+        ok: true,
+        summary: `Jarvis boot context loaded (day=${lagosDay}, course=${activeCourse}, jobs=${recentJobs.length}, proposals=${recentProposals.length}).`,
+        data: {
+          version: MCP_SERVER_INFO.version,
+          timezone: "Africa/Lagos",
+          current_day_lagos: lagosDay,
+          course_cycle: {
+            courses: JARVIS_MB_COURSES,
+            rotation_index: rotationIndex,
+            active_course: activeCourse,
+          },
+          daily_targets: {
+            podcasts: { count: 2, duration_minutes: 30, format: "16:9", source: "Google Drive text-only (MCQs/theory/practical)" },
+            auto_long: { count: 1, duration_minutes: "10-30", format: "16:9", thumbnail_mode: "video_frame" },
+            auto_short: { count: 1, duration_minutes: "1-3", format: "9:16", source: "derived strictly from same-day uploaded auto_long" },
+            custom_video: 0,
+            ai_cinema: 0,
+          },
+          safety_guards: {
+            allow_promotions: false,
+            block_api_promotion_endpoint: true,
+            auto_custom_video: false,
+            auto_ai_cinema: false,
+            require_explicit_owner_command_for_custom_or_cinema: true,
+            keyless_wif_oidc_only: true,
+            drive_read_only: true,
+            min_schedule_minutes: MIN_MCP_SCHEDULE_MINUTES,
+            respect_manual_thumbnail_overrides: true,
+            verified_assets_only: true,
+            modal_monthly_safe_cap_usd: MODAL_APP_HARD_CAP_USD,
+            mcp_max_daily_jobs: getMcpMaxDailyJobs(),
+          },
+          core_rules: [
+            "ZERO YouTube Promotions package — organic growth only (monetization eligibility).",
+            "NEVER auto-generate Custom Video (custom_creation) or AI Cinema (ai_cinema_mode) without explicit_owner_command=true.",
+            "Keyless WIF/OIDC authentication only — zero static Service Account JSON keys.",
+            "Google Drive is strictly read-only (drive.readonly, text extraction only).",
+            "Stage all uploads as private with publishAt >= now + 60 minutes.",
+            "Never overwrite manually overridden or locked YouTube thumbnails.",
+            "Never invent [ASSET: <uuid>] IDs or set verified=true on podcast visual assets.",
+          ],
+          drive: {
+            folder_id: driveFolderId,
+            service_account: serviceAccount,
+            scope: "https://www.googleapis.com/auth/drive.readonly",
+          },
+          queue_summary: {
+            counts_in_window: statusCounts,
+            recent_count: recentJobs.length,
+            recent_jobs: recentJobs,
+          },
+          optimization_proposals: {
+            migration_needed: proposalsMigrationNeeded,
+            pending_count: pendingCount,
+            recent_count: recentProposals.length,
+            recent: recentProposals,
+          },
+        },
+      };
+    }
+
     case "search_podcast_assets": {
       const query = typeof args.query === "string" ? args.query.trim() : "";
       const organSystem = typeof args.organ_system === "string" ? args.organ_system.trim() : "";
@@ -1248,6 +1419,55 @@ export async function executeMcpTool(
         summary: `Listed ${proposals.length} optimization proposal(s).`,
         data: { count: proposals.length, proposals },
       };
+    }
+
+    case "trigger_jarvis_run": {
+      const allowedModes = new Set(["auto", "sweep", "generate", "analyze", "research", "dry-run"]);
+      const runMode = typeof args.mode === "string" && allowedModes.has(args.mode.trim()) ? args.mode.trim() : "sweep";
+      const reason = sanitizeAssetText(args.reason, 180);
+      const videoId = typeof args.video_id === "string" ? args.video_id.trim() : "";
+      const ytId = typeof args.youtube_video_id === "string" ? args.youtube_video_id.trim() : "";
+      const payload: Record<string, unknown> = {
+        mode: runMode,
+        status: "manual_trigger",
+        triggered_at: now.toISOString(),
+        ...(reason ? { reason } : {}),
+        ...(videoId ? { video_id: videoId } : {}),
+        ...(isValidYouTubeVideoId(ytId) ? { youtube_video_id: ytId } : {}),
+      };
+      if (deps.dispatchEvent) {
+        const res = await deps.dispatchEvent("jarvis_wakeup", payload);
+        return {
+          ok: true,
+          summary: `Dispatched jarvis_wakeup (mode=${runMode}, dispatched=${res.dispatched}).`,
+          data: { event_type: "jarvis_wakeup", mode: runMode, dispatched: res.dispatched, note: res.note || null, payload },
+        };
+      }
+      const token = (
+        runtimeEnv("STUDIO_GITHUB_DISPATCH_TOKEN") ||
+        runtimeEnv("GITHUB_TOKEN") ||
+        runtimeEnv("GH_PAT") ||
+        runtimeEnv("GH_TOKEN")
+      ).trim();
+      if (!token) {
+        return {
+          ok: false,
+          error: "GitHub dispatch token is not configured on this Worker (set STUDIO_GITHUB_DISPATCH_TOKEN).",
+        };
+      }
+      try {
+        const res = await dispatchRepositoryEvent(token, "jarvis_wakeup", payload, fetchImpl);
+        return {
+          ok: true,
+          summary: `Dispatched jarvis_wakeup to lenchingozi2-web/yt-automation-agent (mode=${runMode}).`,
+          data: { event_type: "jarvis_wakeup", mode: runMode, dispatched: res.dispatched, payload },
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          error: sanitizeUpstreamError(error instanceof Error ? error.message : "Could not dispatch jarvis_wakeup.", 240),
+        };
+      }
     }
 
     default:

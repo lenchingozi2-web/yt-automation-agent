@@ -71,6 +71,8 @@ PROMOTION_KEYWORDS: tuple[str, ...] = (
     "google_ads",
     "boost_video",
     "start_promotion",
+    "/api/promotion",
+    "api/promotion",
 )
 
 
@@ -123,8 +125,28 @@ def assert_not_promotions_action(action: str | dict[str, Any]) -> None:
         )
 
 
-def assert_mode_allowed(mode: str, *, explicit_owner_command: bool = False) -> None:
-    normalized = mode.strip().lower()
+def assert_mode_allowed(mode: str | dict[str, Any], *, explicit_owner_command: bool = False) -> None:
+    if isinstance(mode, dict):
+        if explicit_owner_command or mode.get("explicit_owner_command") is True:
+            return
+        if mode.get("ai_cinema_mode") is True:
+            raise SafetyViolation(
+                "Blocked by Mandate Rule: 'ai_cinema_mode' can NEVER be auto-generated. "
+                "Pass explicit_owner_command=True only on explicit owner command."
+            )
+        if mode.get("custom_creation") is True and mode.get("podcast_mode") is not True:
+            raise SafetyViolation(
+                "Blocked by Mandate Rule: 'custom_creation' can NEVER be auto-generated. "
+                "Pass explicit_owner_command=True only on explicit owner command."
+            )
+        nested_mode = str(mode.get("mode") or "").strip().lower()
+        if nested_mode in BLOCKED_MODES:
+            raise SafetyViolation(
+                f"Blocked by Mandate Rule: '{nested_mode}' can NEVER be auto-generated. "
+                "Trigger it only on explicit owner command."
+            )
+        return
+    normalized = str(mode).strip().lower()
     if normalized in BLOCKED_MODES and not explicit_owner_command:
         raise SafetyViolation(
             f"Blocked by Mandate Rule: '{mode}' can NEVER be auto-generated. "

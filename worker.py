@@ -38,7 +38,7 @@ from studio_audio import (BACKUP_VOICE, MIN_NARRATION_WPM, PITCH, RATE, VOICE, N
                           make_audio, narration_gain, probe, retime_srt, scale_captions, timed_caption_cues, validate_audio)
 from studio_maintenance import metadata as stored_metadata, preview_filename
 from studio_master import OBJECT_LIMIT, bucket_exists, check_media_budget, download_upload_master, preflight_long_video_storage, remove_upload_master, save_upload_master
-from studio_publish import credential_version, has_approval, parse_timestamp, publication_due, thumbnail_due
+from studio_publish import credential_version, has_approval, is_thumbnail_locked, parse_timestamp, publication_due, thumbnail_due
 from studio_subscription import is_subscription_prompt, subscription_scenes, presenter_shot_plan
 from studio_revision import prepare_revision, extract_audio, footage_history, read_footage_ledger, save_footage_ledger, picture_track, stitch_revision
 from studio_pipeline import scene_pipeline, render_parallelism
@@ -1395,6 +1395,69 @@ class PublishTimePassed(ValueError):
     """An approved release time elapsed before the upload could start."""
 
 
+def enforce_min_schedule_buffer(publish_at: Any, now: datetime | None = None, *, min_minutes: int = 60) -> str | None:
+    """Guarantee publish_at stays at least +min_minutes ahead of now right before YouTube upload."""
+    if not isinstance(publish_at, str) or not publish_at.strip():
+        return None
+    ref = now or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    floor = ref + timedelta(minutes=max(1, int(min_minutes)))
+    requested = parse_timestamp(publish_at)
+    effective = max(requested, floor) if requested is not None else floor
+    return effective.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def dispatch_jarvis_wakeup(
+    video: dict[str, Any],
+    youtube_id: str,
+    *,
+    status: str = "uploaded",
+    request_fn=None,
+) -> bool:
+    """Notify GitHub Actions Jarvis loop right after a confirmed YouTube upload (best-effort)."""
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    repo = os.getenv("GITHUB_REPOSITORY", "").strip()
+    if not token or not repo:
+        return False
+    details = stored_metadata(video)
+    mode = (
+        "podcast" if details.get("podcast_mode") is True
+        else "ai_cinema" if details.get("ai_cinema_mode") is True
+        else "custom" if details.get("custom_creation") is True
+        else "auto"
+    )
+    payload = {
+        "event_type": "jarvis_wakeup",
+        "client_payload": {
+            "video_id": str(video.get("id") or ""),
+            "youtube_video_id": str(youtube_id),
+            "mode": mode,
+            "status": str(status),
+            **({"ticket_ids": [str(details["jarvis_ticket_id"])]} if details.get("jarvis_ticket_id") else {}),
+        },
+    }
+    url = f"https://api.github.com/repos/{repo}/dispatches"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
+    }
+    try:
+        if request_fn is not None:
+            resp = request_fn(url, payload, headers)
+            code = getattr(resp, "status_code", None) or getattr(resp, "status", 204)
+            return int(code) < 300
+        import urllib.request
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status < 300
+    except Exception as error:
+        print(f"[jarvis] wakeup dispatch deferred ({type(error).__name__})", flush=True)
+        return False
+
+
 def youtube_upload_status(video, now):
     release = parse_timestamp(video.get("publish_at"))
     if release is not None and release <= now:
@@ -1505,6 +1568,9 @@ def configured_podcast_avatar_provider():
 
 def apply_uploaded_thumbnail(video, client, youtube_id, thumbnail=None) -> bool:
     details = stored_metadata(video)
+    if is_thumbnail_locked(details):
+        print(f"[youtube] Thumbnail protected (manual override/already applied) for {video.get('id')}; skipping overwrite.", flush=True)
+        return False
     attempts = int(details.get("thumbnail_publish_attempts") or 0) + 1
     try:
         if thumbnail is None:
@@ -1949,6 +2015,57 @@ def r2_store_thumbnail(video_id: str, path: Path) -> None:
         print(f"[r2] Thumbnail mirror skipped ({type(error).__name__})", flush=True)
 
 
+def select_podcast_thumbnail_asset(
+    supabase,
+    details: dict[str, Any],
+    video: dict[str, Any],
+    *,
+    owner_email: str = "lenchingozi2@gmail.com",
+) -> dict[str, Any] | None:
+    """Pick the best verified podcast_visual_assets match for a podcast thumbnail (respecting negative_tags)."""
+    if supabase is None:
+        return None
+    owner = str(details.get("owner_email") or owner_email).strip().lower() or owner_email
+    assets = fetch_verified_podcast_assets(supabase, owner_email=owner)
+    if not assets:
+        return None
+    tags = details.get("tags") if isinstance(details.get("tags"), list) else []
+    query_text = " ".join(str(x) for x in [
+        video.get("title") or details.get("title") or "",
+        details.get("thumbnail_title") or "",
+        details.get("course") or "",
+        details.get("description") or "",
+        " ".join(str(t) for t in tags),
+    ]).casefold()
+    query_tokens = {tok for tok in re.findall(r"[a-z][a-z0-9]{2,}", query_text) if tok not in {"the", "and", "for", "with", "from", "exam", "review", "podcast", "lenxiq", "high", "yield"}}
+    best_row: dict[str, Any] | None = None
+    best_score = 0
+    for row in assets:
+        if row.get("verified") is not True:
+            continue
+        if str(row.get("copyright_status") or "").lower() == "restricted":
+            continue
+        r2_key = str(row.get("r2_key") or "").strip()
+        if not r2_key.startswith("podcast-assets/"):
+            continue
+        neg_tags = [str(n).strip().casefold() for n in (row.get("negative_tags") or []) if str(n).strip()]
+        if any(nt in query_text for nt in neg_tags):
+            continue
+        organ = str(row.get("organ_system") or "").casefold()
+        title_str = str(row.get("title") or "").casefold()
+        concepts = " ".join(str(c) for c in (row.get("primary_concepts") or [])).casefold()
+        synonyms = " ".join(str(s) for s in (row.get("synonyms") or [])).casefold()
+        haystack = f"{organ} {title_str} {concepts} {synonyms}"
+        hay_tokens = set(re.findall(r"[a-z][a-z0-9]{2,}", haystack))
+        overlap = len(query_tokens & hay_tokens)
+        organ_bonus = 3 if organ and organ in query_text else 0
+        score = overlap * 2 + organ_bonus
+        if score > best_score:
+            best_score = score
+            best_row = row
+    return best_row
+
+
 def prepare_selected_thumbnail(
     details: dict[str, Any],
     video: dict[str, Any],
@@ -1957,6 +2074,7 @@ def prepare_selected_thumbnail(
     *,
     video_path: Path | None = None,
     timeline: list[dict[str, Any]] | None = None,
+    supabase=None,
 ) -> str:
     """Create the requested thumbnail and return its source kind for metadata."""
     thumb_mode = "video_frame" if details.get("thumbnail_mode") == "video_frame" else "brand"
@@ -1967,13 +2085,22 @@ def prepare_selected_thumbnail(
         except Exception as error:
             print(f"[thumbnail] video_frame extraction fell back to brand thumbnail ({type(error).__name__})", flush=True)
     selected = details.get("thumbnail_asset_key")
+    if (not isinstance(selected, str) or not selected) and details.get("podcast_mode") is True and supabase is not None:
+        matched_asset = select_podcast_thumbnail_asset(supabase, details, video)
+        if matched_asset and isinstance(matched_asset.get("r2_key"), str):
+            selected = str(matched_asset["r2_key"])
     if isinstance(selected, str) and selected:
         try:
             source = r2_download_asset(selected, thumbnail_path.parent)
             from PIL import Image, ImageOps
             from studio_media import save_thumbnail, thumbnail_size
+            target_size = thumbnail_size(ratio)
             with Image.open(source) as image:
-                fitted = ImageOps.fit(image.convert("RGB"), thumbnail_size(ratio), method=Image.Resampling.LANCZOS)
+                rgb = ImageOps.exif_transpose(image).convert("RGB")
+                if selected.startswith("podcast-assets/"):
+                    fitted = ImageOps.pad(rgb, target_size, method=Image.Resampling.LANCZOS, color=(14, 18, 26))
+                else:
+                    fitted = ImageOps.fit(rgb, target_size, method=Image.Resampling.LANCZOS)
                 save_thumbnail(fitted, thumbnail_path, ratio)
             return "podcast_asset" if selected.startswith("podcast-assets/") else "custom"
         except Exception as error:
@@ -2005,7 +2132,7 @@ def finish_checkpoint(client, video, final, checkpoint, thumbnail_path):
     seconds = checkpoint["seconds"]
     ratio = checkpoint["ratio"]
     details = stored_metadata(video)
-    thumbnail_kind = prepare_selected_thumbnail(details, video, thumbnail_path, ratio, video_path=final, timeline=timeline)
+    thumbnail_kind = prepare_selected_thumbnail(details, video, thumbnail_path, ratio, video_path=final, timeline=timeline, supabase=client)
     verify_thumbnail(thumbnail_path, ratio)
     thumbnail_url = upload_thumbnail(client, thumbnail_path, video_id)
     r2_store_thumbnail(video_id, thumbnail_path)
@@ -3081,6 +3208,12 @@ def publish_saved(video: dict[str, Any], supabase, master: Path | None = None, t
                 # A lost progress update must never interrupt a YouTube upload.
                 print("[youtube] Could not save upload progress.", flush=True)
 
+        # Enforce +60m schedule floor right before upload so long renders never shrink the buffer.
+        if details.get("publish_at"):
+            clamped_publish_at = enforce_min_schedule_buffer(details.get("publish_at"), min_minutes=60)
+            if clamped_publish_at and clamped_publish_at != details.get("publish_at"):
+                details = {**details, "publish_at": clamped_publish_at}
+                save_fields(supabase, video, publish_at=clamped_publish_at)
         youtube_id, actual_visibility = upload_youtube(details, master, on_progress=record_progress)
     except Exception as error:
         state, message = safe_publish_error(error)
@@ -3104,6 +3237,7 @@ def publish_saved(video: dict[str, Any], supabase, master: Path | None = None, t
                 progress_note="MP4 ready. Scheduled on YouTube." if details.get("publish_at") else "MP4 ready. Uploaded to YouTube.")
     print("[youtube] Upload confirmed:", video["id"], "visibility:", actual_visibility or "unreported", flush=True)
     apply_uploaded_thumbnail(video, supabase, youtube_id, thumbnail)
+    dispatch_jarvis_wakeup(video, youtube_id, status="uploaded")
 
 
 def publish_due(client, limit: int = 3) -> None:

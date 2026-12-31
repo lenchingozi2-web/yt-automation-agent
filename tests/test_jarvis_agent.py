@@ -266,6 +266,102 @@ class TestTeaserShortAndAnalytics(unittest.TestCase):
             self.assertEqual(summary["course"], "Anatomical Pathology")
             self.assertTrue(any("dry-run" in n for n in summary["notes"]))
 
+    def test_wakeup_spawns_teaser_short_once_and_records_teaser_job_id(self):
+        from jarvis.orchestrator import sweep_active_tickets
+        state = default_state()
+        now = datetime(2026, 12, 31, 14, 0, tzinfo=timezone.utc)
+        ticket, _ = create_ticket(
+            state,
+            day="2026-12-31",
+            slot="auto_long",
+            mode="auto_long",
+            title="AI Clinical Diagnostics",
+            thumbnail_mode="video_frame",
+            now=now,
+        )
+        ticket["state"] = "READY"
+        inserted = []
+
+        class FakeSupabase:
+            configured = True
+
+            def get_video(self, video_id: str):
+                return {
+                    "id": video_id,
+                    "title": "AI Clinical Diagnostics",
+                    "scenes": [
+                        {
+                            "scene_number": 1,
+                            "narration": " ".join(["clinical"] * 90),
+                            "search_queries": ["medical clinic"],
+                            "_studio": {
+                                "actual_duration_seconds": 900,
+                                "youtube_id": "dQw4w9WgXcQ",
+                                "youtube_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                            },
+                        }
+                    ],
+                }
+
+            def insert_video(self, row: dict):
+                inserted.append(row)
+                return row
+
+        class FakeMcp:
+            configured = False
+
+        wakeup = {
+            "video_id": ticket["job_id"],
+            "youtube_video_id": "dQw4w9WgXcQ",
+            "mode": "auto",
+            "status": "uploaded",
+        }
+        notes = sweep_active_tickets(state, FakeMcp(), FakeSupabase(), now=now, wakeup_payload=wakeup)
+        self.assertEqual(len(inserted), 1)
+        self.assertEqual(ticket.get("teaser_job_id"), inserted[0]["id"])
+        self.assertEqual(ticket["state"], "RENDERING_SHORT")
+        self.assertTrue(any("teaser_job_id=" in n for n in notes))
+        short_dur = inserted[0]["scenes"][0]["_studio"]["duration_seconds"]
+        self.assertTrue(60 <= short_dur <= 180)
+
+        # Idempotent: second sweep with same wakeup must NOT spawn a duplicate teaser Short.
+        sweep_active_tickets(state, FakeMcp(), FakeSupabase(), now=now, wakeup_payload=wakeup)
+        self.assertEqual(len(inserted), 1)
+
+    def test_payload_hard_gates_custom_cinema_and_api_promotion(self):
+        with self.assertRaises(SafetyViolation):
+            assert_mode_allowed({"custom_creation": True, "podcast_mode": False})
+        with self.assertRaises(SafetyViolation):
+            assert_mode_allowed({"ai_cinema_mode": True})
+        # Podcast uses custom_creation=True internally and must stay allowed.
+        assert_mode_allowed({"custom_creation": True, "podcast_mode": True})
+        # Explicit owner command unlocks custom/ai_cinema.
+        assert_mode_allowed({"ai_cinema_mode": True}, explicit_owner_command=True)
+        with self.assertRaises(SafetyViolation):
+            assert_not_promotions_action({"endpoint": "/api/promotion", "action": "start"})
+
+    def test_studio_publish_thumbnail_lock_guard(self):
+        from studio_publish import is_thumbnail_locked, thumbnail_due
+        now = datetime(2026, 12, 31, 14, 0, tzinfo=timezone.utc)
+        base_meta = {
+            "publish_status": "uploaded",
+            "publish_approved_at": "2026-12-31T12:00:00Z",
+            "publish_approved_by": "lenchingozi2@gmail.com",
+            "thumbnail_url": "https://cdn.example/t.jpg",
+            "youtube_id": "dQw4w9WgXcQ",
+            "thumbnail_publish_status": "retry",
+        }
+        self.assertTrue(thumbnail_due({"status": "completed", "scenes": [{"_studio": base_meta}]}, "v1", now))
+        for lock_patch in (
+            {"manual_thumbnail_override": True},
+            {"thumbnail_locked": True},
+            {"thumbnail_publish_status": "applied"},
+            {"thumbnail_kind": "manual"},
+        ):
+            locked_meta = {**base_meta, **lock_patch}
+            self.assertTrue(is_thumbnail_locked(locked_meta))
+            self.assertFalse(thumbnail_due({"status": "completed", "scenes": [{"_studio": locked_meta}]}, "v1", now))
+
 
 if __name__ == "__main__":
     unittest.main()

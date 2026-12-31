@@ -509,6 +509,14 @@ def _score_video_frame(image: Image.Image) -> float:
     subject_region = gray.crop((4, 4, w - 4, int(h * 0.74)))
     subject_edges = ImageStat.Stat(subject_region.filter(ImageFilter.FIND_EDGES))
     sharpness = subject_edges.mean[0] + 0.55 * subject_edges.stddev[0]
+    try:
+        import cv2  # type: ignore
+        import numpy as np
+        lap_var = float(cv2.Laplacian(np.asarray(subject_region, dtype=np.uint8), cv2.CV_64F).var())
+        sharpness = (sharpness * 0.5) + (min(lap_var, 2500.0) / 25.0)
+    except Exception:
+        # Pure FFmpeg + Pillow fallback when OpenCV is not installed.
+        pass
 
     # Penalize caption-heavy lower third if lower band has disproportionately spiky white/black text edges.
     lower_region = gray.crop((4, int(h * 0.74), w - 4, h - 4))
