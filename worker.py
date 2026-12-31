@@ -1005,10 +1005,32 @@ def _callout_card_filters(
     ], "[callout]"
 
 
+def mix_scene_sfx(pcm: Path, sfx: Path | None, duration: float, *, volume: float = 0.22) -> Path:
+    """Optionally overlay a short sound effect onto prepared scene PCM audio (no-op when omitted)."""
+    if sfx is None or not sfx.is_file():
+        return pcm
+    mixed_pcm = pcm.with_name(f"{pcm.stem}_sfx.wav")
+    sfx_len = min(2.5, max(0.3, duration * 0.4))
+    fade_start = max(0.05, sfx_len - 0.25)
+    safe_vol = max(0.01, min(1.0, float(volume)))
+    run([
+        "ffmpeg", "-y", "-v", "error", "-xerror",
+        "-i", str(pcm), "-i", str(sfx),
+        "-filter_complex",
+        f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:{sfx_len:.2f},"
+        f"volume={safe_vol:.2f},afade=t=out:st={fade_start:.2f}:d=0.25[fx];"
+        "[0:a][fx]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]",
+        "-map", "[aout]", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mixed_pcm),
+    ])
+    mixed_pcm.replace(pcm)
+    return pcm
+
+
 def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt: Path, directory: Path,
                  *, duration: float | None = None, normalized_audio=False, size=None, bitrate=None, tempo=1, shot_frames=None,
                  music: Path | None = None, avatar: Path | None = None, custom_creation=False, ai_cinema=False,
-                 clip_audio_mode: str = "replace_tts", layout: dict[str, Any] | None = None) -> Path:
+                 clip_audio_mode: str = "replace_tts", layout: dict[str, Any] | None = None,
+                 sfx: Path | None = None) -> Path:
     output = directory / f"rendered_{int(scene['scene_number']):02d}.mp4"
     escaped = str(srt.resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     width, height = size or video_size(scene)
@@ -1020,6 +1042,8 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     duration = frames / 30
     pcm = output.with_suffix(".wav")
     prepare_scene_audio(audio, pcm, duration, normalize=not normalized_audio, tempo=tempo)
+    if sfx is not None and sfx.is_file():
+        mix_scene_sfx(pcm, sfx, duration)
     sources = raw if isinstance(raw, list) else [raw]
     command = ["ffmpeg", "-y", "-v", "error"]
     filters = []
