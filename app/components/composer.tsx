@@ -90,6 +90,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     lipsync_enabled: podcastLipsyncEnabled,
   };
 
+  const podcastCutawayShort = podcastCutawayMode === "verified_and_pixabay" ? "Verified Assets + Pixabay" : podcastCutawayMode === "verified_only" ? "Verified Assets Only" : "Studio Only";
+  const podcastDisplayShort = podcastDisplayMode === "showcase_panel" ? "Showcase" : podcastDisplayMode === "popup_callout" ? "Pop-Up" : "Detail PiP";
   const podcastSourceText = mode === "paste" ? script : prompt;
   const podcastSpeakingSeconds = estimatePodcastSpeakingSeconds(podcastSourceText, 3);
   const podcastVisibleRatio = podcastCutawayMode === "hosts_only" ? 0.9 : podcastDisplayMode === "detail_pip" ? 0.85 : 0.82;
@@ -217,6 +219,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
             </select>
           </label>
         </div>
+        <details className="podcast-visual-settings">
+          <summary><span>Studio &amp; Visual Settings</span><span className="podcast-visual-summary">{format} · {podcastCutawayShort} · {podcastDisplayShort} · MuseTalk {podcastLipsyncEnabled ? "On" : "Off"}</span></summary>
         <fieldset className="audio-mode-picker">
           <legend>Cutaway mode</legend>
           <div className="selector-grid" role="group" aria-label="Podcast cutaway mode">
@@ -264,6 +268,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
             </small>
           </span>
         </label>
+        </details>
       </section>
     )}
     <form onSubmit={submit}>

@@ -2392,6 +2392,7 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
                 bed_audio = None
 
         save_fields(supabase, video, progress_note=f"Synthesizing Dual-Host Kokoro voices ({len(turns)} turns)")
+        _kokoro_t0 = time.monotonic()
         synth = synthesize_dual_host_turns(
             turns,
             directory / "podcast_audio",
@@ -2402,6 +2403,7 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
             bed_audio=bed_audio,
             audio_mastering=details.get("audio_mastering") is not False,
         )
+        print(f"[podcast:timing] kokoro_tts_overlap_mix={time.monotonic() - _kokoro_t0:.1f}s turns={len(turns)}", flush=True)
         audio = Path(synth["master_audio"])
         turns_timeline = synth["timeline"]
         voice_summary = f"{host_a_voice} + {host_b_voice}"
@@ -2417,6 +2419,7 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
             )
 
         if cutaway_mode != "hosts_only":
+            _cutaway_t0 = time.monotonic()
             save_fields(supabase, video, progress_note="Matching verified Podcast Assets (strict negative-tag filter)")
             owner_email = os.getenv("STUDIO_OWNER_EMAIL") or (os.getenv("STUDIO_ALLOWED_EMAILS") or "").split(",")[0].strip() or None
             verified_assets = fetch_verified_podcast_assets(supabase, owner_email=owner_email)
@@ -2433,6 +2436,7 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
                 ),
             )
             used_asset_ids = list(resolution.get("used_asset_ids") or [])
+            print(f"[podcast:timing] cutaway_match={time.monotonic() - _cutaway_t0:.1f}s", flush=True)
             for decision in resolution.get("decisions") or []:
                 print(
                     f"[podcast:visual] turn={decision.get('turn_index')} mode={decision.get('fallback_mode') or decision.get('tier')} "

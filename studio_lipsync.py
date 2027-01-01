@@ -12,7 +12,9 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -630,6 +632,7 @@ def lipsync_turn_windows(
 
     safe_vid = _safe_id(video_id)
     staged_keys: list[str] = []
+    staged_lock = threading.Lock()
 
     def _stage_and_build_job(entry: dict[str, Any]) -> tuple[dict[str, Any], str]:
         wid = _safe_id(str(entry["window_id"]))
@@ -640,14 +643,17 @@ def lipsync_turn_windows(
         out_key = f"renders/lipsync-tmp/{safe_vid}/{wid}_out.mp4"
         s3.upload_file(str(src_path), bucket, src_key)
         s3.upload_file(str(aud_path), bucket, aud_key)
-        staged_keys.extend([src_key, aud_key, out_key])
+        with staged_lock:
+            staged_keys.extend([src_key, aud_key, out_key])
 
-        src_url = s3.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": src_key}, ExpiresIn=900)
-        aud_url = s3.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": aud_key}, ExpiresIn=900)
+        # 3600s expiry: a batch may queue behind the Modal container cap before
+        # executing; the old 900s URLs expired before the worker could upload.
+        src_url = s3.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": src_key}, ExpiresIn=3600)
+        aud_url = s3.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": aud_key}, ExpiresIn=3600)
         put_url = s3.generate_presigned_url(
             "put_object",
             Params={"Bucket": bucket, "Key": out_key, "ContentType": "video/mp4"},
-            ExpiresIn=900,
+            ExpiresIn=3600,
         )
         return (
             {
@@ -666,7 +672,7 @@ def lipsync_turn_windows(
 
     def _dispatch_batch(job_payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # Poll budget scales with batch size: cold start + per-clip render/download time.
-        # A flat 300s cap timed out a 21-clip batch on a cold container and lost every turn.
+        # Must stay ahead of the Modal function's own execution timeout (1200s).
         budget = float(max_poll_seconds) if max_poll_seconds and max_poll_seconds > 0 else min(1800.0, 300.0 + 150.0 * len(job_payloads))
         call_id = client.submit(job_payloads)
         deadline = time.monotonic() + budget
@@ -678,85 +684,85 @@ def lipsync_turn_windows(
                     raise LipsyncError(f"MuseTalk Modal batch timed out after {budget:.0f}s ({len(job_payloads)} clip(s)).")
                 time.sleep(poll_seconds)
 
-    try:
-        for batch_start in range(0, len(pending), MAX_BATCH_SIZE):
-            batch = pending[batch_start : batch_start + MAX_BATCH_SIZE]
-            if db is not None and _monthly_total(db, datetime.now(timezone.utc).strftime("%Y-%m")) >= APP_CAP_USD:
+    # Reserve budget sequentially on the main thread (ledger RPCs stay single-threaded),
+    # then run batches concurrently: Modal caps containers at 2, so 2 workers saturate
+    # the GPU pool without queueing stale presigned URLs behind a sequential pipeline.
+    reserved: list[tuple[dict[str, Any], str | None]] = []
+    if db is not None and _monthly_total(db, datetime.now(timezone.utc).strftime("%Y-%m")) >= APP_CAP_USD:
+        budget_cap_reached = True
+        fallback_count += len(pending)
+        warnings.append("Modal $26.50 budget cap reached; fell back to Phase 2 studio clips for all pending turn(s).")
+    else:
+        for entry in pending:
+            try:
+                res_id = _reserve_lipsync(db, video_id, str(entry["window_id"]), float(entry.get("duration_sec") or 4.0))
+            except LipsyncBudgetCapReached:
                 budget_cap_reached = True
-                remaining = len(pending) - batch_start
+                remaining = len(pending) - len(reserved)
                 fallback_count += remaining
-                warnings.append(f"Modal $26.50 budget cap reached; fell back to Phase 2 studio clips for {remaining} turn(s).")
+                warnings.append(f"Modal $26.50 budget cap reached at {entry['window_id']}; remaining turns use fallback visuals.")
                 break
+            reserved.append((entry, res_id))
 
-            runnable: list[tuple[dict[str, Any], dict[str, Any], str, str | None]] = []
-            for entry in batch:
-                wid = str(entry["window_id"])
-                try:
-                    res_id = _reserve_lipsync(db, video_id, wid, float(entry.get("duration_sec") or 4.0))
-                except LipsyncBudgetCapReached:
-                    budget_cap_reached = True
-                    fallback_count += 1
-                    warnings.append(f"Modal $26.50 budget cap reached at {wid}; remaining turns use fallback visuals.")
-                    break
+    batches: list[list[tuple[dict[str, Any], str | None]]] = [
+        reserved[start:start + MAX_BATCH_SIZE] for start in range(0, len(reserved), MAX_BATCH_SIZE)
+    ]
+
+    def _run_batch(batch: list[tuple[dict[str, Any], str | None]], batch_no: int) -> dict[str, Any]:
+        """Stage, dispatch, poll and download one batch; returns per-window outcomes for main-thread reconcile."""
+        started = time.monotonic()
+        outcomes: list[dict[str, Any]] = []
+        batch_warnings: list[str] = []
+        runnable: list[tuple[dict[str, Any], dict[str, Any], str, str | None]] = []
+        for entry, res_id in batch:
+            try:
                 job_payload, out_key = _stage_and_build_job(entry)
                 runnable.append((entry, job_payload, out_key, res_id))
-
-            if not runnable:
-                if budget_cap_reached:
-                    break
-                continue
-
+            except Exception as stage_err:
+                outcomes.append({"entry": entry, "res_id": res_id, "kind": "failed", "gpu_sec": 0.0, "cost_usd": 0.0, "clip_path": None,
+                                 "warning": f"MuseTalk staging failed for {entry['window_id']} ({_sanitize_error_detail(str(stage_err))}); fell back cleanly."})
+        results: list[dict[str, Any]] | None = None
+        if runnable:
+            payloads = [job for _, job, _, _ in runnable]
+            dispatch_started = time.monotonic()
             try:
-                results = _dispatch_batch([job for _, job, _, _ in runnable])
+                results = _dispatch_batch(payloads)
             except Exception as error:
-                # One warm retry: cold-start timeouts commonly succeed once the container is warm.
-                warnings.append(f"MuseTalk batch first attempt failed ({_sanitize_error_detail(str(error))}); retrying once on a warm container.")
-                try:
-                    results = _dispatch_batch([job for _, job, _, _ in runnable])
-                except Exception as retry_error:
-                    for _, _, _, res_id in runnable:
-                        _reconcile_lipsync(db, res_id, 0.0, 0.0, status="failed")
-                    fallback_count += len(runnable)
-                    warnings.append(f"MuseTalk batch failed ({_sanitize_error_detail(str(retry_error))}); fell back to Phase 2 visuals.")
-                    continue
-
+                # Retry once ONLY on fast, non-timeout failures (cold-container spawn issues).
+                # A timeout already burned the full poll budget; the old warm-retry re-ran the
+                # same batch for another full budget and is what made renders take 70+ minutes.
+                fast_fail = "timed out" not in str(error) and (time.monotonic() - dispatch_started) < 120.0
+                if fast_fail:
+                    batch_warnings.append(f"MuseTalk batch {batch_no} first attempt failed fast ({_sanitize_error_detail(str(error))}); retrying once.")
+                    try:
+                        results = _dispatch_batch(payloads)
+                    except Exception as retry_error:
+                        batch_warnings.append(f"MuseTalk batch {batch_no} failed ({_sanitize_error_detail(str(retry_error))}); fell back to Phase 2 visuals.")
+                        results = None
+                else:
+                    batch_warnings.append(f"MuseTalk batch {batch_no} failed ({_sanitize_error_detail(str(error))}); fell back to Phase 2 visuals.")
+                if results is None:
+                    for entry, _, _, res_id in runnable:
+                        outcomes.append({"entry": entry, "res_id": res_id, "kind": "failed", "gpu_sec": 0.0, "cost_usd": 0.0, "clip_path": None, "warning": None})
+        if results is not None:
             by_id = {str(r.get("turn_id")): r for r in results if isinstance(r, dict)}
             for entry, job_payload, out_key, res_id in runnable:
                 wid = str(entry["window_id"])
-                turn_id = job_payload["turn_id"]
-                res = by_id.get(turn_id, {})
-
-                # Bounded per-turn retry only for transient/failed (NEVER retry explicit no_face).
-                for _attempt in range(MAX_TURN_RETRIES):
-                    if res.get("status") in {"uploaded", "no_face"}:
-                        break
-                    try:
-                        retry_results = _dispatch_batch([job_payload])
-                        res = next((r for r in retry_results if isinstance(r, dict) and r.get("turn_id") == turn_id), {})
-                    except Exception:
-                        break
-
+                res = by_id.get(job_payload["turn_id"], {})
                 gpu_sec = float(res.get("gpu_seconds") or 0.0)
                 gpu_type = str(res.get("gpu_type") or MUSETALK_GPU_TYPE).upper()
                 rate = MUSETALK_GPU_RATES_USD_PER_SEC.get(gpu_type, MUSETALK_GPU_RATE_USD_PER_SEC)
                 cost_usd = float(res.get("estimated_cost_usd")) if res.get("estimated_cost_usd") is not None else round(gpu_sec * rate, 6)
-                total_gpu_seconds += gpu_sec
-                total_cost_usd += cost_usd
 
                 if res.get("status") == "no_face" or res.get("face_detected") is False and res.get("status") != "uploaded":
-                    no_face += 1
-                    fallback_count += 1
-                    _reconcile_lipsync(db, res_id, gpu_sec, cost_usd, status="no_face")
-                    warnings.append(f"No clear frontal face detected for {wid}; kept original clip.")
+                    outcomes.append({"entry": entry, "res_id": res_id, "kind": "no_face", "gpu_sec": gpu_sec, "cost_usd": cost_usd, "clip_path": None,
+                                     "warning": f"No clear frontal face detected for {wid}; kept original clip."})
                     continue
-
                 if res.get("status") != "uploaded":
-                    fallback_count += 1
-                    _reconcile_lipsync(db, res_id, gpu_sec, cost_usd, status="failed")
                     detail = _sanitize_error_detail(str(res.get("error") or res.get("status") or "unknown error"))
-                    warnings.append(f"MuseTalk turn {wid} failed ({detail}); fell back cleanly.")
+                    outcomes.append({"entry": entry, "res_id": res_id, "kind": "failed", "gpu_sec": gpu_sec, "cost_usd": cost_usd, "clip_path": None,
+                                     "warning": f"MuseTalk turn {wid} failed ({detail}); fell back cleanly."})
                     continue
-
                 # Download lip-synced clip into local content-hash cache and validate.
                 tmp_download = work_dir / f"{_safe_id(wid)}_dl.mp4"
                 try:
@@ -765,26 +771,45 @@ def lipsync_turn_windows(
                         raise LipsyncError("Downloaded lip-sync MP4 failed ffprobe validation.")
                     cache_target = Path(entry["_cache_path"])
                     shutil.move(str(tmp_download), str(cache_target))
-                    clips[wid] = cache_target
-                    rendered += 1
-                    _reconcile_lipsync(db, res_id, gpu_sec, cost_usd, status="completed")
+                    outcomes.append({"entry": entry, "res_id": res_id, "kind": "rendered", "gpu_sec": gpu_sec, "cost_usd": cost_usd, "clip_path": cache_target, "warning": None})
                 except Exception as dl_err:
                     tmp_download.unlink(missing_ok=True)
-                    fallback_count += 1
-                    _reconcile_lipsync(db, res_id, gpu_sec, cost_usd, status="failed")
-                    warnings.append(f"MuseTalk clip validation failed for {wid} ({_sanitize_error_detail(str(dl_err))}); fell back cleanly.")
+                    outcomes.append({"entry": entry, "res_id": res_id, "kind": "failed", "gpu_sec": gpu_sec, "cost_usd": cost_usd, "clip_path": None,
+                                     "warning": f"MuseTalk clip validation failed for {wid} ({_sanitize_error_detail(str(dl_err))}); fell back cleanly."})
+        return {"outcomes": outcomes, "warnings": batch_warnings, "elapsed": time.monotonic() - started}
 
-            if budget_cap_reached:
-                # Account for any unattempted trailing entries in remaining batches.
-                processed_end = min(len(pending), batch_start + len(runnable))
-                if processed_end < len(pending):
-                    fallback_count += len(pending) - processed_end
-                break
+    try:
+        if batches:
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="lipsync-batch") as pool:
+                batch_results = list(pool.map(lambda pair: _run_batch(pair[1], pair[0]), enumerate(batches, start=1)))
+            for batch_no, batch_result in enumerate(batch_results, start=1):
+                warnings.extend(batch_result["warnings"])
+                rendered_here = 0
+                for outcome in batch_result["outcomes"]:
+                    entry = outcome["entry"]
+                    wid = str(entry["window_id"])
+                    total_gpu_seconds += float(outcome["gpu_sec"])
+                    total_cost_usd += float(outcome["cost_usd"])
+                    if outcome["warning"]:
+                        warnings.append(str(outcome["warning"]))
+                    if outcome["kind"] == "rendered":
+                        clips[wid] = Path(outcome["clip_path"])
+                        rendered += 1
+                        rendered_here += 1
+                        _reconcile_lipsync(db, outcome["res_id"], outcome["gpu_sec"], outcome["cost_usd"], status="completed")
+                    elif outcome["kind"] == "no_face":
+                        no_face += 1
+                        fallback_count += 1
+                        _reconcile_lipsync(db, outcome["res_id"], outcome["gpu_sec"], outcome["cost_usd"], status="no_face")
+                    else:
+                        fallback_count += 1
+                        _reconcile_lipsync(db, outcome["res_id"], outcome["gpu_sec"], outcome["cost_usd"], status="failed")
+                print(f"[podcast:lipsync] batch {batch_no}/{len(batches)} finished in {batch_result['elapsed']:.1f}s rendered={rendered_here}", flush=True)
     finally:
         # Clean up ephemeral staging objects in R2 best-effort.
         if staged_keys and s3 is not None and bucket:
             for start in range(0, len(staged_keys), 100):
-                chunk = [{"Key": k} for k in staged_keys[start : start + 100]]
+                chunk = [{"Key": k} for k in staged_keys[start:start + 100]]
                 try:
                     s3.delete_objects(Bucket=bucket, Delete={"Objects": chunk})
                 except Exception:

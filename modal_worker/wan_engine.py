@@ -462,7 +462,10 @@ class Wan22Engine:
     memory=16384,
     scaledown_window=20,
     max_containers=2,
-    timeout=300,
+    # A batch of 8 turns (16 objects, VAE+UNet per frame) routinely needs
+    # >300s; the old timeout killed the function mid-batch and discarded
+    # every result. 1200s matches the client poll budget (max 1500s).
+    timeout=1200,
     startup_timeout=600,
     retries=0,
     enable_memory_snapshot=True,

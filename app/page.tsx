@@ -557,10 +557,18 @@ export default function Home() {
     function onInstalled() { setInstall(null); }
     window.addEventListener("beforeinstallprompt", onInstall);
     window.addEventListener("appinstalled", onInstalled);
-    if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    const hadController = "serviceWorker" in navigator && Boolean(navigator.serviceWorker.controller);
+    const onControllerChange = () => { if (hadController) window.location.reload(); };
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+      void navigator.serviceWorker.register("/sw.js")
+        .then((registration) => registration.update())
+        .catch(() => undefined);
+    }
     return () => {
       window.removeEventListener("beforeinstallprompt", onInstall);
       window.removeEventListener("appinstalled", onInstalled);
+      if ("serviceWorker" in navigator) navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
     };
   }, []);
 

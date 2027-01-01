@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
@@ -822,7 +823,7 @@ def _build_loop_plate_videos(
         out_path = loop_dir / f"{camera}.mp4"
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(steps),
-             "-map", "[vout]", "-t", "5.0", "-c:v", "libx264", "-preset", "fast", "-crf", "19",
+             "-map", "[vout]", "-t", "5.0", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
              "-pix_fmt", "yuv420p", "-an", str(out_path)],
             check=True, timeout=300,
         )
@@ -1310,7 +1311,7 @@ def _write_concat_video(
             f"scale='trunc(iw*1.05/2)*2':'trunc(ih*1.05/2)*2',"
             f"crop='trunc(iw/1.05/2)*2':'trunc(ih/1.05/2)*2':"
             f"x='(in_w-out_w)/2+3*sin(n*0.057)':y='(in_h-out_h)/2+2*sin(n*0.041)',"
-            f"scale={width}:{height}:flags=lanczos"
+            f"scale={width}:{height}:flags=bicubic"
         )
         if loop_mode:
             seg_steps: list[str] = []
@@ -1337,7 +1338,7 @@ def _write_concat_video(
                 "-filter_complex", filter_complex,
                 "-map", final_label,
                 "-t", f"{duration:.6f}", "-r", str(FPS),
-                "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-pix_fmt", "yuv420p",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0", "-pix_fmt", "yuv420p",
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
                 str(output),
             ],
@@ -1363,6 +1364,7 @@ def _prepare_podcast_lipsync_clips(
     cache_dir: Path | None = None,
     lipsync_runner: Callable[..., dict[str, Any]] | None = None,
     host_loops: dict[str, dict[str, Path]] | None = None,
+    loop_plates: dict[str, Path] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], dict[str, Any]]:
     """Select active on-camera speaking windows, crop single-host regions, run MuseTalk, and map back."""
     from studio_lipsync import (
@@ -1395,6 +1397,101 @@ def _prepare_podcast_lipsync_clips(
     runner_windows: list[dict[str, Any]] = []
     window_lookup: dict[str, dict[str, Any]] = {}
 
+    # --- Moving-video MuseTalk sources -------------------------------------------------
+    # A still PNG crop freezes the speaker's head/body: Modal repeats the single
+    # frame and animates only the lower face. Prefer a cropped clip from the
+    # composited loop plate (exact rect geometry), then the raw speaking loop,
+    # and only as a last resort the static PNG crop.
+    def _loop_plate_for(camera: str, speaker: str) -> Path | None:
+        if not loop_plates:
+            return None
+        if camera == "wide" and f"wide_{speaker}" in loop_plates:
+            return loop_plates[f"wide_{speaker}"]
+        found = loop_plates.get(camera)
+        return found if found and Path(found).is_file() else None
+
+    def _even_px(value: float) -> int:
+        return max(2, int(round(value)) // 2 * 2)
+
+    def _probe_dims(path: Path) -> tuple[int, int]:
+        import json as _json
+        out = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(path)],
+            text=True, timeout=60,
+        )
+        stream = _json.loads(out)["streams"][0]
+        return int(stream["width"]), int(stream["height"])
+
+    def _encode_crop(source: Path, vf: str, out: Path) -> Path:
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(source), "-vf", vf,
+             "-t", "5.0", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
+             "-pix_fmt", "yuv420p", "-an", str(out)],
+            check=True, timeout=300,
+        )
+        return out
+
+    video_crop_cache: dict[tuple[str, str], Path | None] = {}
+    pip_video_cache: dict[str, Path | None] = {}
+
+    def _plate_video_crop(camera: str, speaker: str, rect: dict[str, int]) -> Path | None:
+        key = (camera, speaker)
+        if key in video_crop_cache:
+            return video_crop_cache[key]
+        result: Path | None = None
+        plate_video = _loop_plate_for(camera, speaker)
+        if plate_video is not None:
+            try:
+                out = ls_dir / f"vcrop_{plate_video.stem}_{rect['x']}_{rect['y']}_{rect['w']}x{rect['h']}.mp4"
+                result = _encode_crop(
+                    plate_video,
+                    f"crop={rect['w']}:{rect['h']}:{rect['x']}:{rect['y']},fps={FPS},setsar=1,format=yuv420p",
+                    out,
+                )
+            except Exception as crop_err:
+                print(f"[podcast:lipsync] loop-plate video crop unavailable for {camera}/{speaker} ({crop_err}); trying speaking loop.", flush=True)
+                result = None
+        if result is None:
+            loop_speaking = (host_loops or {}).get(speaker, {}).get("speaking")
+            if loop_speaking is not None and Path(loop_speaking).is_file():
+                try:
+                    fw, fh = _probe_dims(Path(loop_speaking))
+                    fx0 = _even_px(rect["x"] / max(1, width) * fw)
+                    fy0 = _even_px(rect["y"] / max(1, height) * fh)
+                    cw = _even_px(min(fw - fx0, rect["w"] / max(1, width) * fw))
+                    ch = _even_px(min(fh - fy0, rect["h"] / max(1, height) * fh))
+                    out = ls_dir / f"vloop_{Path(loop_speaking).stem}_{fx0}_{fy0}_{cw}x{ch}.mp4"
+                    result = _encode_crop(
+                        Path(loop_speaking),
+                        f"crop={cw}:{ch}:{fx0}:{fy0},fps={FPS},setsar=1,format=yuv420p",
+                        out,
+                    )
+                except Exception as loop_err:
+                    print(f"[podcast:lipsync] speaking-loop video crop unavailable for {speaker} ({loop_err}); using static crop.", flush=True)
+                    result = None
+        video_crop_cache[key] = result
+        return result
+
+    def _pip_video_crop(speaker: str, pip_rect: dict[str, int]) -> Path | None:
+        if speaker in pip_video_cache:
+            return pip_video_cache[speaker]
+        result: Path | None = None
+        med_plate = _loop_plate_for(f"{speaker}_med", speaker)
+        if med_plate is not None:
+            try:
+                pw, ph = _even_px(pip_rect["w"]), _even_px(pip_rect["h"])
+                out = ls_dir / f"pipvid_{speaker}_{pw}x{ph}.mp4"
+                result = _encode_crop(
+                    med_plate,
+                    f"scale={pw}:{ph}:force_original_aspect_ratio=increase:flags=lanczos,crop={pw}:{ph},fps={FPS},setsar=1,format=yuv420p",
+                    out,
+                )
+            except Exception as pip_err:
+                print(f"[podcast:lipsync] PiP video crop unavailable for {speaker} ({pip_err}); using static PiP.", flush=True)
+                result = None
+        pip_video_cache[speaker] = result
+        return result
+
     for win in selected:
         wid = str(win["window_id"])
         speaker = "host_b" if win["speaker"] == "host_b" else "host_a"
@@ -1416,38 +1513,58 @@ def _prepare_podcast_lipsync_clips(
             pip_rect = geom.get("pip")
             if not pip_rect:
                 continue
-            if speaker not in pip_crop_cache:
-                pip_png = ls_dir / f"pip_src_{speaker}.png"
-                _render_host_pip_png(
-                    host_img,
-                    (pip_rect["w"], pip_rect["h"]),
-                    pip_png,
-                    speaker_name=host_a_name if speaker == "host_a" else host_b_name,
-                    theme=studio_theme,
-                )
-                pip_crop_cache[speaker] = pip_png
-            runner_windows.append({
-                "window_id": wid,
-                "source_path": pip_crop_cache[speaker],
-                "source_kind": "image",
-                "audio_path": audio_slice,
-                "duration_sec": float(win["duration_sec"]),
-            })
+            pip_video = _pip_video_crop(speaker, pip_rect)
+            if pip_video is not None:
+                runner_windows.append({
+                    "window_id": wid,
+                    "source_path": pip_video,
+                    "source_kind": "video",
+                    "audio_path": audio_slice,
+                    "duration_sec": float(win["duration_sec"]),
+                })
+            else:
+                if speaker not in pip_crop_cache:
+                    pip_png = ls_dir / f"pip_src_{speaker}.png"
+                    _render_host_pip_png(
+                        host_img,
+                        (pip_rect["w"], pip_rect["h"]),
+                        pip_png,
+                        speaker_name=host_a_name if speaker == "host_a" else host_b_name,
+                        theme=studio_theme,
+                    )
+                    pip_crop_cache[speaker] = pip_png
+                runner_windows.append({
+                    "window_id": wid,
+                    "source_path": pip_crop_cache[speaker],
+                    "source_kind": "image",
+                    "audio_path": audio_slice,
+                    "duration_sec": float(win["duration_sec"]),
+                })
             window_lookup[wid] = {**win, "rect": pip_rect}
         else:
             camera = str(win.get("camera") or f"{speaker}_med")
             plate_path = plates.get(camera) or plates.get("wide")
-            if not plate_path or not plate_path.is_file():
-                continue
             rect = host_slot_rect(size, host_img.size, camera, speaker)
-            if not rect:
+            if rect is None:
+                continue
+            video_crop = _plate_video_crop(camera, speaker, rect)
+            if video_crop is not None:
+                runner_windows.append({
+                    "window_id": wid,
+                    "source_path": video_crop,
+                    "source_kind": "video",
+                    "audio_path": audio_slice,
+                    "duration_sec": float(win["duration_sec"]),
+                })
+                window_lookup[wid] = {**win, "rect": rect}
+                continue
+            if not plate_path or not plate_path.is_file():
                 continue
             cache_pair = (camera, speaker)
             if cache_pair not in crop_cache:
                 crop_png = ls_dir / f"crop_{camera}_{speaker}.png"
-                # Prefer a frame from the permanent speaking-base loop (lit, grounded,
-                # face-stable by design) so MuseTalk locks onto the same host the
-                # moving loop plate shows; fall back to the static plate crop.
+                # Static fallback only: prefer a frame from the permanent speaking-base
+                # loop (lit, grounded, face-stable); fall back to the static plate crop.
                 loop_speaking = (host_loops or {}).get(speaker, {}).get("speaking")
                 loop_cropped = False
                 if loop_speaking is not None and Path(loop_speaking).is_file():
@@ -1580,7 +1697,7 @@ def render_podcast_studio(
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", str(raw_ext), "-i", str(watermark),
              "-filter_complex", fc, "-map", "[vfinal]", "-map", "0:a?",
-             "-c:v", "libx264", "-preset", "fast", "-crf", "19", "-c:a", "copy", "-movflags", "+faststart", str(output)],
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0", "-c:a", "copy", "-movflags", "+faststart", str(output)],
             check=True, timeout=max(180, round(_probe_seconds(audio) * 8)),
         )
         raw_ext.unlink(missing_ok=True)
@@ -1619,6 +1736,14 @@ def render_podcast_studio(
         "host_b_lower",
     )
 
+    _stage_t0 = time.monotonic()
+    _stage_marks: dict[str, float] = {}
+
+    def _stage(mark: str) -> None:
+        now = time.monotonic()
+        _stage_marks[mark] = now - _stage_t0
+        print(f"[podcast:timing] stage={mark} elapsed={now - _stage_t0:.1f}s", flush=True)
+
     with tempfile.TemporaryDirectory(prefix="podcast-studio-") as tmp:
         root = Path(tmp)
         hosts = (_cutout(male_source), _cutout(female_source))
@@ -1637,6 +1762,7 @@ def render_podcast_studio(
                 show_title_card=show_title_card,
             ).save(path, quality=93)
             plates[camera] = path
+        _stage("plates")
 
         # Permanent R2 host loops (when present) replace static plates as the moving base;
         # any failure falls back cleanly to the static plate path.
@@ -1658,6 +1784,7 @@ def render_podcast_studio(
             except Exception as loop_err:
                 print(f"[podcast:loops] unavailable ({loop_err}); falling back to static plates.", flush=True)
                 loop_plates = None
+        _stage("loop_plates")
 
         lipsync_plate_clips: list[dict[str, Any]] = []
         lipsync_pip_clips: dict[int, dict[str, Any]] = {}
@@ -1679,6 +1806,7 @@ def render_podcast_studio(
                     cache_dir=lipsync_cache_dir,
                     lipsync_runner=lipsync_runner,
                     host_loops=host_loops,
+                    loop_plates=loop_plates,
                 )
                 print(
                     f"[podcast:lipsync] selected={ls_meta['selected_windows']} skipped={ls_meta['skipped_windows']} "
@@ -1710,6 +1838,7 @@ def render_podcast_studio(
                     except Exception:
                         pass
 
+        _stage("lipsync")
         picture = root / "picture.mp4"
         _write_concat_video(
             plates,
@@ -1727,6 +1856,7 @@ def render_podcast_studio(
             lipsync_pip_clips=lipsync_pip_clips,
             loop_plates=loop_plates,
         )
+        _stage("picture_encode")
 
         # Dual-Host Kokoro master is already mastered; uploaded audio still gets full mastering.
         if turns_timeline and turns_timeline.get("engine") == "dual_kokoro":
@@ -1746,5 +1876,12 @@ def render_podcast_studio(
              "-shortest", "-movflags", "+faststart", str(output)],
             check=True,
             timeout=max(180, round(duration * 8)),
+        )
+        _stage("mux")
+        print(
+            "[podcast:timing] total_render="
+            + f"{time.monotonic() - _stage_t0:.1f}s stages="
+            + ",".join(f"{k}={v:.1f}s" for k, v in _stage_marks.items()),
+            flush=True,
         )
     return output

@@ -1330,3 +1330,34 @@ html[data-theme="light"] .selector-grid button[aria-pressed=true] { color: var(-
 
 
 
+
+/* Production lockdown: zero horizontal shift on 360-412px Android, calm Create/Review/Overview hierarchy. */
+html, body, .studio, .workspace, .workspace-view, .studio-header, .mobile-bottom-nav, .studio-sidebar { max-width: 100%; overflow-x: clip; }
+.studio-dialog, .editor-body, .preview-body, .jarvis-alert-drawer, .scene, .editor-details, .scene-asset-preview, .composer, .panel, .queue-card { max-width: 100%; overflow-x: clip; }
+textarea, input, select, pre, code { max-width: 100%; }
+textarea, pre { overflow-wrap: anywhere; }
+.filters, .queue-controls, .queue-search, .duration-chips, .folder-chips, .scene-pills, .mode-switch, .format-switch, .pv-filter-inputs { min-width: 0; max-width: 100%; }
+.queue-search input { min-width: 0; }
+.preview-sources li, .preview-sources a, .summary-card a, .jarvis-note a { overflow-wrap: anywhere; word-break: break-word; }
+.studio-picker, .studio-picker-trigger { min-width: 0; max-width: 100%; }
+.studio-picker-trigger span, .studio-picker-menu button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-picker-menu button { min-width: 0; }
+.scene-top h3 { min-width: 0; overflow-wrap: anywhere; }
+.scene-top .icon-button, .dialog-header > button { flex: none; }
+.sticky-action-bar { max-width: 100%; }
+.overview-compact { gap: 16px; }
+.summary-card { gap: 4px; padding: 14px 16px; }
+.resource-row { padding: 14px 16px; }
+.podcast-visual-settings, .studio-visual-settings { display: grid; gap: 12px; min-width: 0; max-width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+.podcast-visual-settings summary, .studio-visual-settings summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; font-size: .88rem; font-weight: 650; cursor: pointer; }
+.podcast-visual-summary, .studio-visual-summary-line { color: var(--muted); font-size: .78rem; font-weight: 500; overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .filters { flex-wrap: wrap; overflow: visible; }
+  .composer form { padding-bottom: 8.5rem; }
+}
+@media (max-width: 480px) {
+  .editor-details { grid-template-columns: minmax(0, 1fr); }
+  .editor-body { padding: 12px; }
+  .dialog-header, .dialog-footer { padding-inline: 12px; }
+  .control-grid { grid-template-columns: minmax(0, 1fr); }
+}
