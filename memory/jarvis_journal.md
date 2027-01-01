@@ -47,3 +47,20 @@
 - Activated GitHub Actions cron `0 0,4,8,12,16,20 * * *` UTC = `01:00, 05:00, 09:00, 13:00, 17:00, 21:00` Africa/Lagos; first upcoming slot at `2027-01-01T05:00:00+01:00`. Scheduled completion status records slot, last/next time, status, run id, and appends a journal entry.
 - Dry-run workflow `53082659783` succeeded on `main`: keyless WIF auth succeeded; read-only Drive probe found six course folders, 2 text-eligible files per course, 0 unmapped; planned Anatomical Pathology podcast 1/2 and auto-long tickets in memory only. No job was queued or uploaded.
 - Boundary: hosted GitHub Actions can access LenxiQ Studio and keyless read-only Drive but cannot access AntiGem phone-local `jarvis_mcp` (`127.0.0.1`), so scheduled runs are the Python/Gemini orchestrator, not Codex task chats. Do not claim app-control MCP access.
+
+## Run 2027-01-01 11:58 UTC — Anatomical Pathology (auto)
+- Day (Africa/Lagos): 2027-01-01 | Active MB course: Anatomical Pathology | Mode: auto
+- Drive scan found 2 text-eligible file(s) for 'Anatomical Pathology'.
+- Failed to queue jrv-2027-01-01-podcast_1: Could not save approved video: null value in column "user_id" of relation "videos" violates not-null constraint
+- Failed to queue jrv-2027-01-01-podcast_2: Could not save approved video: null value in column "user_id" of relation "videos" violates not-null constraint
+- Failed to queue jrv-2027-01-01-auto_long: HTTP Error 400: Bad Request
+- Analyzed pR09seEZ8DU: Metrics checked (views=None, status=ok).
+- Analyzed mEu4WMrEZSY: Metrics checked (views=None, status=ok).
+- Analyzed hY_g8SPPom0: Metrics checked (views=None, status=ok).
+- Analyzed OtDM2yzhxxg: Metrics checked (views=None, status=ok).
+- Analyzed cFDOhKjL8QE: Metrics checked (views=None, status=ok).
+
+## Scheduled run 2027-01-01T09:00+0100 — success
+- GitHub Actions scheduled slot finished with status `success`.
+- Last run: 2027-01-01T12:59:48.849547+01:00 | Next run: 2027-01-01T13:00:00+01:00.
+- Run id: 53135184528.
