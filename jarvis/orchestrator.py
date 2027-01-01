@@ -20,6 +20,10 @@ from .drive_reader import (
     prioritize_high_yield_exam_text,
 )
 from .state_machine import (
+    COURSES,
+    DAILY_SLOTS,
+    LAGOS_TZ,
+    WAT_PRODUCTION_SLOTS,
     MIN_SCHEDULE_MINUTES,
     append_journal,
     assert_mode_allowed,
@@ -39,10 +43,17 @@ from .state_machine import (
     utc_now,
 )
 from .studio_client import LenxiQMcpClient, SupabaseRestClient
+from .production import SLOT_ACTIONS, assert_resource_capacity, auto_quality, extract_concept_candidates, load_resource_budget, merge_concept_ledger, next_wat_slot, save_resource_budget, slot_from_cron
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STATE_PATH = REPO_ROOT / "memory" / "jarvis_state.json"
 JOURNAL_PATH = REPO_ROOT / "memory" / "jarvis_journal.md"
+CONCEPT_LEDGER_PATH = REPO_ROOT / "memory" / "concept_ledger.json"
+FEEDBACK_PATH = REPO_ROOT / "memory" / "content_feedback.json"
+AUDIENCE_SIGNALS_PATH = REPO_ROOT / "memory" / "audience_signals.json"
+GROWTH_OPPORTUNITIES_PATH = REPO_ROOT / "memory" / "growth_opportunities.json"
+PREFERENCES_PATH = REPO_ROOT / "memory" / "preferences.json"
+RESOURCE_BUDGET_PATH = REPO_ROOT / "memory" / "resource_budget.json"
 
 EXISTING_PROMPT_RE = re.compile(
     r"\b(?:like (?:this|the) video|hit (?:the )?like|(?:like and |and )subscribe|"
@@ -235,46 +246,46 @@ def _select_verified_podcast_assets(mcp: LenxiQMcpClient, course: str) -> tuple[
 
 
 def _synthesize_mb_podcast(course: str, episode_num: int, exam_text: str, assets: list[dict[str, Any]]) -> dict[str, Any]:
-    asset_summary = [
-        {
-            "id": a.get("id"),
-            "label": a.get("caption_label") or a.get("title"),
-            "structures": a.get("visible_structures"),
-            "negative_tags": a.get("negative_tags"),
-        }
-        for a in assets[:8]
-        if a.get("id")
-    ]
-    focus = (
-        "MCQs & rapid high-yield exam traps"
-        if episode_num == 1
-        else "Theory questions, practical/OSPE spots & differential diagnosis"
-    )
-    prompt = f"""You are Jarvis writing Episode {episode_num} of a 30-minute dual-host MB medical exam review podcast for LenxiQ.
-Course: {course}
-Episode Focus: {focus}
+    """Generate four continuity-aware acts; quality-gate before any Studio dispatch."""
+    from .production import podcast_quality
 
-Style rules:
-- Teach like an experienced medical mentor preparing students for MB exams.
-- High-yield, exam-focused, zero fluff, conversational back-and-forth.
-- Open in the first 15 seconds with a sharp exam stem or trap (NO generic greeting).
-- Format every speaking turn as HOST_A: or HOST_B: in the script string.
-- Never invent [ASSET: <uuid>] IDs; only embed UUIDs listed in Verified Assets below when relevant, respecting negative_tags.
-- Never mention or use YouTube Promotions.
-
-Verified Assets (may be empty):
-{json.dumps(asset_summary, ensure_ascii=False)}
-
-Extracted Lecture Text (text-only; MCQs, theory, practical prioritized):
-{prioritize_high_yield_exam_text(exam_text, max_chars=16000)}
-
-Return JSON with keys:
-- title (<= 95 chars, high-yield organic exam title mentioning {course})
-- description (clean YouTube description with study focus + organic exam keywords, no URLs)
-- tags (array of 8-15 concise medical exam tags)
-- script (rich dual-host HOST_A: / HOST_B: dialogue script targeting ~30 minutes of teaching; dense exam reasoning, comparisons, and memory hooks)
-"""
-    return _call_llm_json(prompt, max_tokens=8000)
+    asset_summary = [{"id": a.get("id"), "label": a.get("caption_label") or a.get("title"),
+        "structures": a.get("visible_structures"), "negative_tags": a.get("negative_tags")}
+        for a in assets[:8] if a.get("id")]
+    focus = "MCQ battle and exam traps" if episode_num == 1 else "theory essays, practical stations and viva traps"
+    source_text = prioritize_high_yield_exam_text(exam_text, max_chars=16000)
+    acts = [(1, "0–4 min", 740, "clinical hook, exam trap and roadmap"),
+        (2, "4–14 min", 1600, "mechanism-first lecture with plain analogies bridged to rigor"),
+        (3, "14–23 min", 1450, "Drive theory essay frameworks and practical/spotter/histology/pot clues"),
+        (4, "23–30 min", 1200, "MCQ battle, examiner/viva traps, spaced recall and next-episode CTA")]
+    scripts: list[str] = []
+    prior = ""
+    metadata: dict[str, Any] = {}
+    for number, window, target, purpose in acts:
+        prompt = f"""Write ACT {number} ({window}) of a 30-minute two-host MBBS exam podcast for {course}; episode focus: {focus}. Act purpose: {purpose}. Target about {target} spoken words (strict range {int(target*.90)}–{int(target*1.08)}). Host A is a sharp senior clinician; Host B is a curious MBBS student asking real confusion points. Natural conversation, roughly balanced hosts, no robotic transitions, no reading slide bullets. Every turn starts HOST_A: or HOST_B:. Label the section ACT {number} — {window}. Continue from prior act without repeating: {prior[-2200:] if prior else '(opening)'}\nUse this cross-file, text-only Drive material (lecture slides, MCQs, theory and practical):\n{source_text}\nVerified asset records (never invent IDs; respect negative_tags): {json.dumps(asset_summary, ensure_ascii=False)}\nDo not invent medical facts or cite unseen material. Never mention YouTube Promotions. Return JSON with script as a string."""
+        if number == 1:
+            prompt += " Also return title (<=95 chars), description (structured chapters/study bullets; no fabricated citations or URLs), and 8–15 tags."
+        result = _call_llm_json(prompt, max_tokens=3600)
+        section = str(result.get("script") or "").strip()
+        count = len(re.findall(r"\b[\w'-]+\b", section))
+        if count < int(target*.90) or count > int(target*1.08):
+            revision = _call_llm_json(prompt + f"\nRewrite only this act; previous word count {count}, required {target} words.", max_tokens=3600)
+            section = str(revision.get("script") or "").strip()
+            result = {**result, **revision}
+        if not section or not re.search(r"(?im)^\s*HOST_A\s*:", section) or not re.search(r"(?im)^\s*HOST_B\s*:", section):
+            raise RuntimeError(f"Podcast act {number} failed its two-host structure gate.")
+        scripts.append(section)
+        prior = section[-6000:]
+        if number == 1:
+            metadata = result
+    script = "\n\n".join(scripts)
+    quality = podcast_quality(script)
+    if not quality["passed"]:
+        raise RuntimeError(f"Podcast quality gate failed before dispatch: words={quality['word_count']}, host turns={quality['host_a_turns']}/{quality['host_b_turns']}, acts={quality['acts']}, exam_content={quality['exam_content']}.")
+    return {"title": str(metadata.get("title") or f"{course} MB Exam Review — Episode {episode_num}")[:95],
+        "description": str(metadata.get("description") or f"Four-act {course} MBBS exam review: mechanisms, theory essays, practical stations, MCQs and viva traps.")[:4800],
+        "tags": list(metadata.get("tags") or [course.lower(), "mbbs", "medical exams", "mcq", "viva"])[:15],
+        "script": script, "quality": quality}
 
 
 def parse_wakeup_payload(raw: str | dict[str, Any] | None) -> dict[str, Any]:
@@ -517,7 +528,27 @@ def run_drive_scan(
             "modifiedTime": meta.get("modifiedTime"),
             "read_at": utc_now().isoformat(),
         }
-    return "\n\n".join(collected), notes
+    joined_text = "\n\n".join(collected)
+    if joined_text and not dry_run:
+        concepts = extract_concept_candidates(course, ordered, joined_text)
+        ledger = merge_concept_ledger(CONCEPT_LEDGER_PATH, concepts)
+        notes.append(f"Concept ledger refreshed: {len(concepts)} concepts discovered; {len(ledger['concepts'])} retained across source files.")
+    return joined_text, notes
+
+
+def _generate_researched_video_draft(brief: str, seconds: int, ratio: str) -> dict[str, Any]:
+    """Use Studio's web-grounded Gemini/Groq fallback chain; never read Drive for Auto videos."""
+    writer = REPO_ROOT / "src" / "lib" / "studio-daily.ts"
+    proc = subprocess.run(["node", "--experimental-strip-types", "--no-warnings", str(writer)],
+        input=json.dumps({"brief": brief, "seconds": seconds, "ratio": ratio, "recent": []}),
+        capture_output=True, text=True, timeout=600 if seconds >= 600 else 300)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or "Grounded non-Drive research failed")[-500:])
+    draft = json.loads(proc.stdout)
+    quality = auto_quality(draft, "auto_short" if ratio == "9:16" else "auto_long")
+    if not quality["passed"]:
+        raise RuntimeError(f"Auto-video quality gate failed ({quality['duration_seconds']}s, {quality['word_count']} words).")
+    return draft
 
 
 def _queue_missing_daily_slots(
@@ -529,14 +560,16 @@ def _queue_missing_daily_slots(
     *,
     dry_run: bool = False,
     now: datetime | None = None,
+    selected_slots: set[str] | None = None,
 ) -> list[str]:
-    """Queue up to 2x 30m course Podcasts + 1x Auto long video (never Custom/AI Cinema)."""
+    """Queue the requested idempotent output slots; Drive is limited to MB podcasts."""
     ts = now or utc_now()
     notes: list[str] = []
     slots = ensure_day_slots(state, day)
+    selected = set(DAILY_SLOTS) if selected_slots is None else selected_slots
 
-    # 1. Podcasts (podcast_1, podcast_2) for today's MB course.
-    missing_podcasts = [s for s in ("podcast_1", "podcast_2") if not slots.get(s)]
+    # MB podcasts consume Drive text only; each episode is dispatched in its own WAT slot.
+    missing_podcasts = [s for s in ("podcast_1", "podcast_2") if s in selected and not slots.get(s)]
     if missing_podcasts:
         exam_text, drive_notes = run_drive_scan(state, course, dry_run=dry_run)
         notes.extend(drive_notes)
@@ -569,15 +602,16 @@ def _queue_missing_daily_slots(
             if not script:
                 notes.append(f"Skipped {slot}: LLM returned empty podcast script.")
                 continue
-            # Check Modal safe budget before enabling lip-sync.
-            lipsync = True
+            # $0 budget: use offline Kokoro only and fail closed if its zero-cost preflight is unavailable.
+            lipsync = False
             try:
-                est = mcp.estimate_podcast_cost(script, lipsync_enabled=True, aspect_ratio="16:9")
-                if est.get("blocked") or (est.get("ok") is False):
-                    lipsync = False
-                    notes.append(f"{slot}: falling back to lipsync_enabled=false to stay inside $26.50 Modal cap.")
-            except Exception:
-                lipsync = False
+                est = mcp.estimate_podcast_cost(script, lipsync_enabled=False, aspect_ratio="16:9")
+                if est.get("blocked") or est.get("ok") is False or float(est.get("estimated_usd") or 0) > 0:
+                    notes.append(f"Skipped {slot}: zero-cost estimate did not pass; no job queued.")
+                    continue
+            except Exception as exc:
+                notes.append(f"Skipped {slot}: zero-cost estimate unavailable ({type(exc).__name__}); no job queued.")
+                continue
             ticket, created = create_ticket(
                 state,
                 day=day,
@@ -612,8 +646,39 @@ def _queue_missing_daily_slots(
                 record_ticket_failure(ticket, str(res.get("error") or "create_podcast_job failed"), now=ts)
                 notes.append(f"Failed to queue {ticket['ticket_id']}: {res.get('error')}")
 
-    # 2. Auto Long Video (10–30 min, thumbnail_mode="video_frame"). Paired Short spawns after upload in sweep.
-    if not slots.get("auto_long"):
+    # Standalone Auto-Short is independent of Drive and does not wait for Auto-Long upload.
+    if "auto_short" in selected and not slots.get("auto_short"):
+        topic_index = (int((state.get("course_cycle") or {}).get("rotation_index") or 0) + 2) % len(AUTO_LONG_TOPICS)
+        short_topic = "A high-retention 120-second discovery hook: " + AUTO_LONG_TOPICS[topic_index]
+        if dry_run:
+            ticket, created = create_ticket(state, day=day, slot="auto_short", mode="auto_short",
+                title=f"[DRY-RUN] Auto Short: {short_topic[:80]}", thumbnail_mode="video_frame", now=ts)
+            if created: notes.append(f"[dry-run] Prepared standalone 120s Auto Short (9:16, non-Drive).")
+        elif supabase.configured and (os.getenv("GEMINI_API_KEY") or os.getenv("GROQ_API_KEY")):
+            try:
+                draft = _generate_researched_video_draft(short_topic, 120, "9:16")
+                scenes = list(draft.get("scenes") or [])
+                if not scenes: raise RuntimeError("Auto-Short research returned no scenes.")
+                ticket, created = create_ticket(state, day=day, slot="auto_short", mode="auto_short",
+                    title=str(draft.get("title") or short_topic)[:120], thumbnail_mode="video_frame", now=ts)
+                if created:
+                    meta = {"aspect_ratio":"9:16","format":"9:16","duration_seconds":int(draft.get("duration_seconds") or 120),
+                        "description":str(draft.get("description") or "High-retention medical learning hook; full lessons are in the LenxiQ channel."),
+                        "tags":list(draft.get("tags") or ["lenxiq","medical education","mbbs","shorts"])[:20],
+                        "thumbnail_mode":"video_frame","sources":draft.get("sources") or [],"custom_creation":False,
+                        "podcast_mode":False,"ai_cinema_mode":False,"jarvis_ticket_id":ticket["ticket_id"],
+                        "funnel_target":"today_course_podcasts_and_auto_long"}
+                    scenes[0]["_studio"] = {**(scenes[0].get("_studio") or {}), **meta}
+                    assert_mode_allowed(meta); assert_not_promotions_action(meta)
+                    supabase.insert_video({"id":ticket["job_id"],"title":ticket["title"],"status":"pending","scenes":scenes})
+                    notes.append(f"Queued {ticket['ticket_id']} -> job {ticket['job_id']} (120s standalone Auto Short, 9:16).")
+            except Exception as exc:
+                notes.append(f"Auto-Short research/quality gate failed without using Drive: {type(exc).__name__}: {exc}")
+        else:
+            notes.append("Skipped auto_short: Supabase or configured free-tier research model missing.")
+
+    # Auto-Long is non-Drive and uses Studio's grounded research fallback chain.
+    if "auto_long" in selected and not slots.get("auto_long"):
         topic_idx = int((state.get("course_cycle") or {}).get("rotation_index") or 0) % len(AUTO_LONG_TOPICS)
         topic = AUTO_LONG_TOPICS[topic_idx]
         assert_mode_allowed("auto_long")
@@ -623,13 +688,13 @@ def _queue_missing_daily_slots(
                 day=day,
                 slot="auto_long",
                 mode="auto_long",
-                title=f"[DRY-RUN] Auto Long (15m): {topic[:80]}",
+                title=f"[DRY-RUN] Auto Long (20m): {topic[:80]}",
                 thumbnail_mode="video_frame",
                 now=ts,
             )
             if created:
-                notes.append(f"[dry-run] Prepared ticket {ticket['ticket_id']} (15m Auto long, video_frame thumb).")
-        elif supabase.configured and os.getenv("GEMINI_API_KEY"):
+                notes.append(f"[dry-run] Prepared ticket {ticket['ticket_id']} (20m Auto long, 16:9, video_frame thumb, non-Drive).")
+        elif supabase.configured and (os.getenv("GEMINI_API_KEY") or os.getenv("GROQ_API_KEY")):
             ticket, created = create_ticket(
                 state,
                 day=day,
@@ -641,24 +706,14 @@ def _queue_missing_daily_slots(
             )
             if created:
                 try:
-                    writer = REPO_ROOT / "src" / "lib" / "studio-daily.ts"
-                    proc = subprocess.run(
-                        ["node", "--experimental-strip-types", "--no-warnings", str(writer)],
-                        input=json.dumps({"brief": topic, "seconds": 900, "ratio": "16:9", "recent": []}),
-                        capture_output=True,
-                        text=True,
-                        timeout=300,
-                    )
-                    if proc.returncode != 0:
-                        raise RuntimeError((proc.stderr or "studio-daily failed")[-300:])
-                    draft = json.loads(proc.stdout)
+                    draft = _generate_researched_video_draft(topic, 1200, "16:9")
                     scenes = list(draft.get("scenes") or [])
                     if not scenes:
                         raise RuntimeError("Empty auto_long script.")
                     scenes[0]["_studio"] = {
                         "aspect_ratio": "16:9",
                         "format": "16:9",
-                        "duration_seconds": int(draft.get("duration_seconds") or 900),
+                        "duration_seconds": int(draft.get("duration_seconds") or 1200),
                         "description": str(draft.get("description") or topic)[:4800],
                         "tags": list(draft.get("tags") or ["lenxiq", "medicine"])[:20],
                         "thumbnail_title": str(draft.get("thumbnail_title") or draft.get("title") or topic)[:76],
@@ -678,7 +733,7 @@ def _queue_missing_daily_slots(
                         "status": "pending",
                         "scenes": scenes,
                     })
-                    notes.append(f"Queued {ticket['ticket_id']} -> job {ticket['job_id']} (Auto long 15m, video_frame thumb).")
+                    notes.append(f"Queued {ticket['ticket_id']} -> job {ticket['job_id']} (Auto long 20m, 16:9, web-grounded).")
                 except Exception as exc:
                     record_ticket_failure(ticket, str(exc), now=ts)
                     notes.append(f"Failed to queue {ticket['ticket_id']}: {exc}")
@@ -688,8 +743,23 @@ def _queue_missing_daily_slots(
     return notes
 
 
+def run_slot_maintenance(mcp: LenxiQMcpClient) -> list[str]:
+    """Phase 0 is already complete; this slot performs only safe read-only queue hygiene."""
+    if not mcp.configured:
+        return ["Maintenance read-only queue pass skipped: Studio MCP is not configured."]
+    jobs = mcp.list_queue(limit=50)
+    counts: dict[str, int] = {}
+    for job in jobs:
+        status = str(job.get("status") or "unknown")
+        counts[status] = counts.get(status, 0) + 1
+    proposals = mcp.list_optimization_proposals(limit=20, status="pending")
+    return [f"Maintenance pass: Studio queue status counts={counts}; pending human proposals={len(proposals)}.",
+            "Playlist/comment actions that lack a supported Studio MCP operation remain in Phase 2; no channel mutation performed here."]
+
+
 def run_orchestrator(
     *,
+
     mode: str = "auto",
     force_course: str | None = None,
     state_path: Path = STATE_PATH,
@@ -704,6 +774,9 @@ def run_orchestrator(
 
     state = load_state(state_path)
     day = lagos_day(ts)
+    scheduled_slot: str | None = None
+    if mode == "scheduled":
+        day, scheduled_slot = slot_from_cron(os.getenv("JARVIS_SLOT_CRON"), ts, os.getenv("JARVIS_SLOT_DAY") or None)
     course = resolve_course_for_day(state, day, force_course=force_course)
     mcp = LenxiQMcpClient()
     supabase = SupabaseRestClient()
@@ -714,35 +787,64 @@ def run_orchestrator(
     wake = parse_wakeup_payload(wakeup_payload if wakeup_payload is not None else os.getenv("JARVIS_WAKEUP_PAYLOAD"))
     notes.extend(sweep_active_tickets(state, mcp, supabase, dry_run=dry_run, now=ts, wakeup_payload=wake))
 
-    # 2. Decide proactive run allocation based on mode & Lagos hour.
+    # 2. Allocate exactly one production action per scheduled slot.
     hour_lagos = ts.astimezone(datetime.fromisoformat(f"{day}T00:00:00+01:00").tzinfo).hour
-    do_generate = mode in {"auto", "generate", "dry-run"}
-    do_analyze = mode in {"auto", "analyze", "dry-run"} and (mode == "analyze" or hour_lagos in {12, 18})
-    do_research = mode in {"auto", "research", "dry-run"} and (mode == "research" or hour_lagos in {0, 18})
+    selected_slots = SLOT_ACTIONS.get(scheduled_slot or "") if mode == "scheduled" else None
+    if mode == "scheduled" and scheduled_slot is None:
+        raise RuntimeError("scheduled mode requires JARVIS_SLOT_CRON; refusing to run an unkeyed production pass.")
+    if scheduled_slot:
+        notes.append(f"WAT slot {scheduled_slot}: {', '.join(sorted(selected_slots or set())) or 'maintenance/review only'}")
+    do_generate = mode in {"auto", "generate", "dry-run"} or mode == "scheduled" and bool(selected_slots)
+    do_analyze = mode in {"analyze", "dry-run"} or mode == "scheduled" and scheduled_slot == "21:00" or mode == "auto" and hour_lagos in {12, 18}
+    do_research = mode in {"research", "dry-run"} or mode == "scheduled" and scheduled_slot == "21:00" or mode == "auto" and hour_lagos in {0, 18}
 
     if do_generate:
-        notes.extend(_queue_missing_daily_slots(state, day, course, mcp, supabase, dry_run=dry_run, now=ts))
+        budget = load_resource_budget(RESOURCE_BUDGET_PATH, day)
+        day_slots = ensure_day_slots(state, day)
+        requested = selected_slots if selected_slots is not None else set(DAILY_SLOTS)
+        planned = sum(1 for name in requested if not day_slots.get(name))
+        budget["studio_jobs"]["used"] = max(int(budget["studio_jobs"].get("used", 0)), sum(bool(x) for x in day_slots.values()))
+        assert_resource_capacity(budget, studio_jobs=planned, youtube_units=planned * 200, inserts=planned)
+        notes.extend(_queue_missing_daily_slots(state, day, course, mcp, supabase, dry_run=dry_run, now=ts, selected_slots=selected_slots))
+        if not dry_run:
+            day_slots = ensure_day_slots(state, day)
+            count = sum(bool(x) for x in day_slots.values())
+            budget["studio_jobs"]["used"] = max(int(budget["studio_jobs"].get("used", 0)), count)
+            budget["youtube_data_api"]["reserved_units"] = max(int(budget["youtube_data_api"].get("reserved_units", 0)), count * 200)
+            budget["youtube_video_inserts"]["reserved"] = max(int(budget["youtube_video_inserts"].get("reserved", 0)), count)
+            save_resource_budget(RESOURCE_BUDGET_PATH, budget)
+    if mode == "scheduled" and scheduled_slot == "17:00":
+        notes.extend(run_slot_maintenance(mcp))
     if do_analyze:
         if dry_run:
-            notes.append("[dry-run] Would run 24-48h+ post-publish organic performance analysis.")
+            notes.append("[dry-run] Would run post-publish analytics and daily review.")
         else:
             notes.extend(run_analytics_pass(state, mcp, now=ts))
     if do_research:
         playbook = next_growth_playbook(state)
         notes.append(f"Organic growth focus ({playbook['topic']}): {playbook['action']}")
+    if mode == "scheduled" and scheduled_slot == "21:00":
+        next_index = (int(state["course_cycle"].get("rotation_index", 0)) + 1) % len(COURSES)
+        next_course = COURSES[next_index]
+        _, prep_notes = run_drive_scan(state, next_course, dry_run=dry_run)
+        notes.extend([f"Tomorrow pre-stage ({next_course}): {item}" for item in prep_notes])
 
     # 3. Record run summary and persist memory atomically (skip writing dry-run tickets to prod state).
     summary = {
-        "at": ts.isoformat(),
-        "day": day,
-        "course": course,
-        "mode": mode,
-        "notes": notes[:20],
+        "at": ts.isoformat(), "day": day, "course": course, "mode": mode,
+        **({"slot_wat": scheduled_slot} if scheduled_slot else {}), "notes": notes[:20],
     }
     if not dry_run:
         state.setdefault("run_history", []).append(summary)
+        if scheduled_slot:
+            scheduler = state.setdefault("scheduler", {})
+            slot_key = f"{day}T{scheduled_slot}"
+            scheduler.update({"enabled": True, "mechanism": "GitHub Actions slot dispatch", "timezone": "Africa/Lagos",
+                "slots_wat": list(WAT_PRODUCTION_SLOTS), "last_run_at": ts.astimezone(LAGOS_TZ).isoformat(),
+                "next_run_at": next_wat_slot(ts), "last_slot": slot_key, "last_status": "completed"})
+            scheduler.setdefault("slots", {})[slot_key] = {"status":"completed", "finished_at":ts.astimezone(LAGOS_TZ).isoformat()}
         save_state(state_path, state, now=ts)
-        append_journal(journal_path, f"Run {ts.strftime('%Y-%m-%d %H:%M UTC')} — {course} ({mode})", notes)
+        append_journal(journal_path, f"Run {ts.strftime('%Y-%m-%d %H:%M UTC')} — {course} ({mode}{' '+scheduled_slot if scheduled_slot else ''})", notes)
     return summary
 
 
@@ -750,7 +852,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Jarvis Autonomous Agent for LenxiQ Studio")
     parser.add_argument(
         "--mode",
-        choices=("auto", "sweep", "generate", "analyze", "research", "dry-run"),
+        choices=("auto", "scheduled", "sweep", "generate", "analyze", "research", "dry-run"),
         default=os.getenv("JARVIS_MODE", "auto"),
     )
     parser.add_argument("--force-course", default=os.getenv("JARVIS_FORCE_COURSE") or None)

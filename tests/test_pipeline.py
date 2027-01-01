@@ -106,16 +106,16 @@ class UploadRegression(unittest.TestCase):
         self.assertLessEqual(len(snippet["description"].encode()), 5000)
         self.assertEqual(youtube_filename("À study about AI & health"), "a-study-about-ai-health.mp4")
 
-    def test_youtube_upload_schedule_is_explicit_and_late_upload_stops(self):
-        from datetime import datetime, timezone
-        from worker import PublishTimePassed, youtube_upload_status
+    def test_every_upload_starts_private_and_public_time_is_upload_completion_plus_60(self):
+        from datetime import datetime, timedelta, timezone
+        from worker import activate_private_schedule, youtube_upload_status
         now = datetime(2026, 11, 13, tzinfo=timezone.utc)
-        self.assertEqual(youtube_upload_status({}, now)["privacyStatus"], "public")
-        future = youtube_upload_status({"publish_at": "2026-11-13T08:00:00+01:00"}, now)
-        self.assertEqual(future["privacyStatus"], "private")
-        self.assertEqual(future["publishAt"], "2026-11-13T07:00:00Z")
-        with self.assertRaises(PublishTimePassed):
-            youtube_upload_status({"publish_at": "2026-11-12T08:00:00Z"}, now)
+        self.assertEqual(youtube_upload_status({}, now), {"privacyStatus": "private", "selfDeclaredMadeForKids": False})
+        self.assertEqual(youtube_upload_status({"publish_at": "2000-01-01T00:00:00Z"}, now)["privacyStatus"], "private")
+        fake = type("YouTube", (), {})()
+        fake.videos = lambda: type("Videos", (), {"update": lambda self, **kwargs: type("Req", (), {"execute": lambda self: kwargs["body"]})()})()
+        result = activate_private_schedule(fake, "dQw4w9WgXcQ", now)
+        self.assertEqual(result, (now + timedelta(minutes=60)).isoformat().replace("+00:00", "Z"))
 
     @patch("worker.time.sleep")
     @patch("worker.MediaFileUpload")
@@ -242,7 +242,7 @@ class PictureQualityRegression(unittest.TestCase):
             patch("worker.picture_track", return_value={"width": 1920, "height": 1080}),
             patch("worker.validate_audio"),
             patch("worker.download_upload_master", side_effect=lambda _, __, ___, path: path.write_bytes(b"master")) as download,
-            patch("worker.upload_youtube", return_value=("example1234", "private")) as upload,
+            patch("worker.upload_youtube", return_value=("example12345", "private", "2026-11-14T14:00:00Z")) as upload,
             patch("worker.apply_uploaded_thumbnail"),
         ):
             publish_saved(row, client)

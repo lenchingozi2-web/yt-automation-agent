@@ -48,19 +48,12 @@
 - Dry-run workflow `53082659783` succeeded on `main`: keyless WIF auth succeeded; read-only Drive probe found six course folders, 2 text-eligible files per course, 0 unmapped; planned Anatomical Pathology podcast 1/2 and auto-long tickets in memory only. No job was queued or uploaded.
 - Boundary: hosted GitHub Actions can access LenxiQ Studio and keyless read-only Drive but cannot access AntiGem phone-local `jarvis_mcp` (`127.0.0.1`), so scheduled runs are the Python/Gemini orchestrator, not Codex task chats. Do not claim app-control MCP access.
 
-## Run 2027-01-01 11:58 UTC — Anatomical Pathology (auto)
-- Day (Africa/Lagos): 2027-01-01 | Active MB course: Anatomical Pathology | Mode: auto
-- Drive scan found 2 text-eligible file(s) for 'Anatomical Pathology'.
-- Failed to queue jrv-2027-01-01-podcast_1: Could not save approved video: null value in column "user_id" of relation "videos" violates not-null constraint
-- Failed to queue jrv-2027-01-01-podcast_2: Could not save approved video: null value in column "user_id" of relation "videos" violates not-null constraint
-- Failed to queue jrv-2027-01-01-auto_long: HTTP Error 400: Bad Request
-- Analyzed pR09seEZ8DU: Metrics checked (views=None, status=ok).
-- Analyzed mEu4WMrEZSY: Metrics checked (views=None, status=ok).
-- Analyzed hY_g8SPPom0: Metrics checked (views=None, status=ok).
-- Analyzed OtDM2yzhxxg: Metrics checked (views=None, status=ok).
-- Analyzed cFDOhKjL8QE: Metrics checked (views=None, status=ok).
+## Phase 1 Production and Voice Release Prepared — 2027-01-01
+- Resumed the in-progress Phase 1 changes: fixed course order in persistent state, initialized the concept ledger, and made missing upload release times default to a private upload scheduled for upload completion +60 minutes.
+- Python compilation, JSON parsing, generic dry-run, and the 13:00 WAT scheduled-slot dry-run succeeded. The 13:00 slot selects Auto-Long only; this local dry-run skipped queueing because Studio/Supabase/model credentials were not configured in this shell. `pytest` is unavailable here; standard-library unittest remains available for targeted checks.
+- No Drive writes or Studio jobs were made. Phase 2 API/table work remains excluded.
 
-## Scheduled run 2027-01-01T09:00+0100 — success
-- GitHub Actions scheduled slot finished with status `success`.
-- Last run: 2027-01-01T12:59:48.849547+01:00 | Next run: 2027-01-01T13:00:00+01:00.
-- Run id: 53135184528.
+## Run 2027-01-01 13:53 UTC — Anatomical Pathology (scheduled 13:00)
+- Day (Africa/Lagos): 2027-01-01 | Active MB course: Anatomical Pathology | Mode: scheduled
+- WAT slot 13:00: auto_long
+- Skipped auto_long (Supabase/GEMINI_API_KEY not configured).

@@ -1,11 +1,16 @@
 name: Jarvis Autonomous Agent
 on:
   schedule:
-    # Six daily runs at 01:00, 05:00, 09:00, 13:00, 17:00, 21:00 WAT (UTC+1).
-    - cron: '0 0,4,8,12,16,20 * * *'
+    # Separate UTC expressions preserve each exact production slot in github.event.schedule.
+    - cron: '0 0 * * *'
+    - cron: '0 4 * * *'
+    - cron: '0 8 * * *'
+    - cron: '0 12 * * *'
+    - cron: '0 16 * * *'
+    - cron: '0 20 * * *'
   repository_dispatch:
-    # Fired by Cloudflare Studio's */10 cron when a Jarvis-tagged render completes or fails.
-    types: [jarvis_wakeup]
+    # Immediate render/quota/manual events plus the 10-minute missed-event recovery sweep.
+    types: [jarvis_slot, jarvis_wakeup, render_completed, render_failed, quota_warning, manual_urgent]
   workflow_dispatch:
     inputs:
       mode:
@@ -19,10 +24,10 @@ on:
         options:
           - ''
           - Anatomical Pathology
-          - Chemical Pathology
-          - Haematology/Immuno
-          - Microbiology
           - Pharmacology
+          - Medical Microbiology
+          - Chemical Pathology
+          - Haematology & Immunology
         default: ''
 
 permissions:
@@ -72,7 +77,10 @@ jobs:
       - name: Run Jarvis orchestrator (non-blocking)
         id: orchestrator
         env:
-          JARVIS_MODE: ${{ github.event_name == 'repository_dispatch' && 'sweep' || inputs.mode || 'auto' }}
+          JARVIS_MODE: ${{ github.event_name == 'schedule' && 'scheduled' || github.event_name == 'repository_dispatch' && github.event.action == 'jarvis_slot' && 'scheduled' || github.event_name == 'repository_dispatch' && 'sweep' || inputs.mode || 'auto' }}
+          JARVIS_SLOT_CRON: ${{ github.event_name == 'schedule' && github.event.schedule || github.event.client_payload.slot_cron || '' }}
+          JARVIS_SLOT_DAY: ${{ github.event.client_payload.day_lagos || '' }}
+          JARVIS_DISPATCH_EVENT: ${{ github.event.action || '' }}
           JARVIS_FORCE_COURSE: ${{ inputs.force_course || '' }}
           JARVIS_DRIVE_FOLDER_ID: ${{ vars.JARVIS_DRIVE_FOLDER_ID || '' }}
           JARVIS_WAKEUP_PAYLOAD: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload) || '' }}

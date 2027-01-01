@@ -1396,14 +1396,12 @@ class PublishTimePassed(ValueError):
 
 
 def enforce_min_schedule_buffer(publish_at: Any, now: datetime | None = None, *, min_minutes: int = 60) -> str | None:
-    """Guarantee publish_at stays at least +min_minutes ahead of now right before YouTube upload."""
-    if not isinstance(publish_at, str) or not publish_at.strip():
-        return None
+    """Guarantee a private upload has a Public schedule at least +min_minutes away."""
     ref = now or datetime.now(timezone.utc)
     if ref.tzinfo is None:
         ref = ref.replace(tzinfo=timezone.utc)
     floor = ref + timedelta(minutes=max(1, int(min_minutes)))
-    requested = parse_timestamp(publish_at)
+    requested = parse_timestamp(publish_at) if isinstance(publish_at, str) and publish_at.strip() else None
     effective = max(requested, floor) if requested is not None else floor
     return effective.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -1458,21 +1456,45 @@ def dispatch_jarvis_wakeup(
         return False
 
 
-def youtube_upload_status(video, now):
-    release = parse_timestamp(video.get("publish_at"))
-    if release is not None and release <= now:
-        raise PublishTimePassed
-    status = {"privacyStatus": "private" if release else "public", "selfDeclaredMadeForKids": False}
-    if release:
-        status["publishAt"] = release.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    return status
+def youtube_upload_status(video=None, now=None):
+    """Never upload public. The exact +60m publishAt is applied after upload completion."""
+    return {"privacyStatus": "private", "selfDeclaredMadeForKids": False}
 
 
 class UploadOutcomeUncertain(RuntimeError):
     """A resumable request may have reached YouTube without a final response."""
 
 
-def upload_youtube(video: dict[str, Any], file_path: Path, on_progress=None) -> tuple[str, str | None]:
+class PublishScheduleError(RuntimeError):
+    """Upload succeeded privately, but YouTube did not accept its scheduled release time."""
+    def __init__(self, video_id: str, publish_at: str):
+        super().__init__("YouTube upload is private; its +60-minute schedule update must be retried.")
+        self.video_id = video_id
+        self.publish_at = publish_at
+
+
+def youtube_publish_at_after_upload(upload_finished_at: datetime) -> str:
+    """The public release is exactly one hour after the upload request completes."""
+    if upload_finished_at.tzinfo is None:
+        upload_finished_at = upload_finished_at.replace(tzinfo=timezone.utc)
+    return (upload_finished_at.astimezone(timezone.utc) + timedelta(minutes=60)).isoformat().replace("+00:00", "Z")
+
+
+def activate_private_schedule(youtube, video_id: str, upload_finished_at: datetime | None = None) -> str:
+    finished = upload_finished_at or datetime.now(timezone.utc)
+    publish_at = youtube_publish_at_after_upload(finished)
+    try:
+        result = youtube.videos().update(part="status", body={"id": video_id, "status": {
+            "privacyStatus": "private", "publishAt": publish_at, "selfDeclaredMadeForKids": False,
+        }}).execute()
+    except Exception as error:
+        raise PublishScheduleError(video_id, publish_at) from error
+    actual = (result.get("status") or {}).get("publishAt")
+    return str(actual or publish_at)
+
+
+def upload_youtube(video: dict[str, Any], file_path: Path, on_progress=None) -> tuple[str, str | None, str]:
+    # Insert is private without publishAt; after transfer completion, set exact +60m.
     status = youtube_upload_status(video, datetime.now(timezone.utc))
     youtube = build("youtube", "v3", credentials=youtube_credentials())
     request = youtube.videos().insert(part="snippet,status", body={"snippet": youtube_snippet(video), "status": status},
@@ -1483,13 +1505,13 @@ def upload_youtube(video: dict[str, Any], file_path: Path, on_progress=None) -> 
         try:
             progress, response = request.next_chunk()
         except Exception as error:
-            status = getattr(getattr(error, "resp", None), "status", None)
-            if status is not None and status not in (408, 429, 500, 502, 503, 504):
-                if status == 404 and request.resumable_uri:
+            status_code = getattr(getattr(error, "resp", None), "status", None)
+            if status_code is not None and status_code not in (408, 429, 500, 502, 503, 504):
+                if status_code == 404 and request.resumable_uri:
                     raise UploadOutcomeUncertain from error
                 raise
             if failures >= 3:
-                if request.resumable_uri and status != 429:
+                if request.resumable_uri and status_code != 429:
                     raise UploadOutcomeUncertain from error
                 raise
             time.sleep(2 ** failures)
@@ -1501,7 +1523,9 @@ def upload_youtube(video: dict[str, Any], file_path: Path, on_progress=None) -> 
     video_id = response.get("id")
     if not isinstance(video_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         raise UploadOutcomeUncertain
-    return video_id, response.get("status", {}).get("privacyStatus")
+    finished = datetime.now(timezone.utc)
+    publish_at = activate_private_schedule(youtube, video_id, finished)
+    return video_id, "private", publish_at
 
 
 def set_youtube_thumbnail(video_id: str, image_path: Path) -> None:
@@ -3208,13 +3232,15 @@ def publish_saved(video: dict[str, Any], supabase, master: Path | None = None, t
                 # A lost progress update must never interrupt a YouTube upload.
                 print("[youtube] Could not save upload progress.", flush=True)
 
-        # Enforce +60m schedule floor right before upload so long renders never shrink the buffer.
-        if details.get("publish_at"):
-            clamped_publish_at = enforce_min_schedule_buffer(details.get("publish_at"), min_minutes=60)
-            if clamped_publish_at and clamped_publish_at != details.get("publish_at"):
-                details = {**details, "publish_at": clamped_publish_at}
-                save_fields(supabase, video, publish_at=clamped_publish_at)
-        youtube_id, actual_visibility = upload_youtube(details, master, on_progress=record_progress)
+        youtube_id, actual_visibility, publish_at = upload_youtube(details, master, on_progress=record_progress)
+    except PublishScheduleError as error:
+        retry_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+        save_fields(supabase, video, youtube_id=error.video_id, youtube_url="https://www.youtube.com/watch?v=" + error.video_id,
+            publish_status="schedule_retry", publish_at=error.publish_at, published_at=datetime.now(timezone.utc).isoformat(),
+            schedule_attempts=0, schedule_retry_at=retry_at.isoformat(), publish_error="Upload is private; schedule activation needs retry.",
+            progress_note="Uploaded privately. Retrying the +60-minute public schedule.")
+        print("[youtube] private upload saved; schedule activation will retry", flush=True)
+        return
     except Exception as error:
         state, message = safe_publish_error(error)
         if state == "retry" and attempts >= 5:
@@ -3230,14 +3256,38 @@ def publish_saved(video: dict[str, Any], supabase, master: Path | None = None, t
     # A failed database write after YouTube accepts a video must never trigger a duplicate upload.
     save_fields(supabase, video, youtube_id=youtube_id,
                 youtube_url="https://www.youtube.com/watch?v=" + youtube_id,
-                publish_status="uploaded", published_at=datetime.now(timezone.utc).isoformat(),
+                publish_status="uploaded", publish_at=publish_at, published_at=datetime.now(timezone.utc).isoformat(),
                 promotion_status="awaiting_decision",
                 thumbnail_publish_status="pending", thumbnail_publish_attempts=0, thumbnail_retry_at=None,
                 publish_error=None, youtube_visibility_at_upload=actual_visibility,
-                progress_note="MP4 ready. Scheduled on YouTube." if details.get("publish_at") else "MP4 ready. Uploaded to YouTube.")
+                progress_note=f"MP4 ready. Private; scheduled Public for {publish_at} (upload completion + 60 minutes).")
     print("[youtube] Upload confirmed:", video["id"], "visibility:", actual_visibility or "unreported", flush=True)
     apply_uploaded_thumbnail(video, supabase, youtube_id, thumbnail)
     dispatch_jarvis_wakeup(video, youtube_id, status="uploaded")
+
+
+def repair_private_schedule(video: dict[str, Any], supabase) -> None:
+    """Retry schedule activation without re-uploading a video that is already private on YouTube."""
+    details = stored_metadata(video)
+    video_id = str(details.get("youtube_id") or video.get("youtube_id") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        save_fields(supabase, video, publish_status="schedule_failed", publish_error="Missing confirmed YouTube ID for private schedule repair.")
+        return
+    attempts = int(details.get("schedule_attempts") or 0) + 1
+    try:
+        youtube = build("youtube", "v3", credentials=youtube_credentials())
+        publish_at = activate_private_schedule(youtube, video_id, datetime.now(timezone.utc))
+        save_fields(supabase, video, publish_status="uploaded", publish_at=publish_at, schedule_attempts=attempts,
+            schedule_retry_at=None, publish_error=None, progress_note=f"Private upload scheduled Public for {publish_at}.")
+        apply_uploaded_thumbnail(video, supabase, video_id)
+        dispatch_jarvis_wakeup(video, video_id, status="render_completed")
+    except PublishScheduleError as error:
+        terminal = attempts >= 2
+        retry_at = None if terminal else (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+        save_fields(supabase, video, publish_status="schedule_failed" if terminal else "schedule_retry",
+            schedule_attempts=attempts, schedule_retry_at=retry_at,
+            publish_error="Private upload remains unlisted from Public; schedule activation needs owner attention." if terminal else "Schedule update failed; retry is queued.")
+        print("[youtube] private schedule activation failed; retry state saved", flush=True)
 
 
 def publish_due(client, limit: int = 3) -> None:
@@ -3249,9 +3299,18 @@ def publish_due(client, limit: int = 3) -> None:
     now = datetime.now(timezone.utc)
     done = 0
     for row in rows:
+        details = stored_metadata(row)
+        state = details.get("publish_status")
+        if state == "schedule_retry":
+            due = parse_timestamp(details.get("schedule_retry_at"))
+            if due is None or due <= now:
+                repair_private_schedule(row, client)
+            continue
+        if state == "schedule_failed":
+            continue
         if not publication_due(row, version, now):
             continue
-        if stored_metadata(row).get("publish_status") == "uploading":
+        if state == "uploading":
             message = "The upload was interrupted. Check YouTube Studio for an existing copy before retrying."
             save_fields(client, row, publish_status="upload_uncertain", publish_error=message, progress_note=message)
             continue

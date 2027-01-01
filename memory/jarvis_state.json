@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T11:59:48.849547+00:00",
+  "updated_at": "2027-01-01T13:53:22.750151+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -13,10 +13,10 @@
   "course_cycle": {
     "courses": [
       "Anatomical Pathology",
+      "Pharmacology",
+      "Medical Microbiology",
       "Chemical Pathology",
-      "Haematology/Immuno",
-      "Microbiology",
-      "Pharmacology"
+      "Haematology & Immunology"
     ],
     "rotation_index": 0,
     "current_day_lagos": "2027-01-01",
@@ -28,204 +28,23 @@
     "folder_name": "LenxiQ_MB_Courses",
     "service_account": "lenxiq-drive-reader@project-8d606356-f1fd-48ec-96c.iam.gserviceaccount.com",
     "gcp_project": "project-8d606356-f1fd-48ec-96c",
-    "processed_files": {
-      "1prJKPYjkUVTX923F_Dw3dXcuH6m7MhZG": {
-        "name": "Anatomical_Pathology_MBBS_Illustrated_Compendium_v3.pdf",
-        "course": "Anatomical Pathology",
-        "modifiedTime": "2026-12-29T17:47:41.515Z",
-        "read_at": "2027-01-01T11:58:37.770977+00:00"
-      }
-    },
+    "processed_files": {},
     "unmapped_files": [],
-    "last_scan_at": "2027-01-01T11:58:35.402156+00:00"
+    "last_scan_at": null
   },
   "daily_slots": {
     "2027-01-01": {
-      "podcast_1": "jrv-2027-01-01-podcast_1",
-      "podcast_2": "jrv-2027-01-01-podcast_2",
-      "auto_long": "jrv-2027-01-01-auto_long",
+      "podcast_1": null,
+      "podcast_2": null,
+      "auto_long": null,
       "auto_short": null
     }
   },
-  "tickets": {
-    "jrv-2027-01-01-podcast_1": {
-      "ticket_id": "jrv-2027-01-01-podcast_1",
-      "slot_key": "2027-01-01:podcast_1",
-      "day": "2027-01-01",
-      "slot": "podcast_1",
-      "mode": "podcast",
-      "course": "Anatomical Pathology",
-      "title": "Anatomical Pathology High-Yield: Uterine & Ovarian Exam Traps | MB Review Episode 1",
-      "state": "FAILED",
-      "job_id": "f86ea323-d01d-5c25-ba79-25f792f74612",
-      "source_ticket_id": null,
-      "child_short_ticket_id": null,
-      "youtube_id": null,
-      "youtube_url": null,
-      "publish_at": null,
-      "thumbnail_mode": "brand",
-      "thumbnail_asset_key": null,
-      "thumbnail_locked": false,
-      "manual_thumbnail_override": false,
-      "retry_count": 0,
-      "max_retries": 3,
-      "last_error": "Could not save approved video: null value in column \"user_id\" of relation \"videos\" violates not-null constraint",
-      "next_retry_at": "2027-01-01T12:13:28.947192+00:00",
-      "created_at": "2027-01-01T11:58:28.947192+00:00",
-      "updated_at": "2027-01-01T11:58:28.947192+00:00",
-      "timeout_at": "2027-01-01T15:58:28.947192+00:00",
-      "history": [
-        {
-          "state": "QUEUED",
-          "at": "2027-01-01T11:58:28.947192+00:00",
-          "note": "Ticket created"
-        },
-        {
-          "state": "FAILED",
-          "at": "2027-01-01T11:58:28.947192+00:00",
-          "note": "Failure recorded"
-        }
-      ]
-    },
-    "jrv-2027-01-01-podcast_2": {
-      "ticket_id": "jrv-2027-01-01-podcast_2",
-      "slot_key": "2027-01-01:podcast_2",
-      "day": "2027-01-01",
-      "slot": "podcast_2",
-      "mode": "podcast",
-      "course": "Anatomical Pathology",
-      "title": "Anatomical Pathology Masterclass: Female Genital Tract & Respiratory Exam High-Yields",
-      "state": "FAILED",
-      "job_id": "36901f6e-99cf-5dd6-8ee4-7faa92470ce4",
-      "source_ticket_id": null,
-      "child_short_ticket_id": null,
-      "youtube_id": null,
-      "youtube_url": null,
-      "publish_at": null,
-      "thumbnail_mode": "brand",
-      "thumbnail_asset_key": null,
-      "thumbnail_locked": false,
-      "manual_thumbnail_override": false,
-      "retry_count": 0,
-      "max_retries": 3,
-      "last_error": "Could not save approved video: null value in column \"user_id\" of relation \"videos\" violates not-null constraint",
-      "next_retry_at": "2027-01-01T12:13:28.947192+00:00",
-      "created_at": "2027-01-01T11:58:28.947192+00:00",
-      "updated_at": "2027-01-01T11:58:28.947192+00:00",
-      "timeout_at": "2027-01-01T15:58:28.947192+00:00",
-      "history": [
-        {
-          "state": "QUEUED",
-          "at": "2027-01-01T11:58:28.947192+00:00",
-          "note": "Ticket created"
-        },
-        {
-          "state": "FAILED",
-          "at": "2027-01-01T11:58:28.947192+00:00",
-          "note": "Failure recorded"
-        }
-      ]
-    },
-    "jrv-2027-01-01-auto_long": {
-      "ticket_id": "jrv-2027-01-01-auto_long",
-      "slot_key": "2027-01-01:auto_long",
-      "day": "2027-01-01",
-      "slot": "auto_long",
-      "mode": "auto_long",
-      "course": null,
-      "title": "Beyond Automation Bias: How AI Can Safely Augment Clinical Reasoning",
-      "state": "FAILED",
-      "job_id": "63ed6cb5-5a4e-5c8f-8f5d-493acbb02e24",
-      "source_ticket_id": null,
-      "child_short_ticket_id": null,
-      "youtube_id": null,
-      "youtube_url": null,
-      "publish_at": null,
-      "thumbnail_mode": "video_frame",
-      "thumbnail_asset_key": null,
-      "thumbnail_locked": false,
-      "manual_thumbnail_override": false,
-      "retry_count": 0,
-      "max_retries": 3,
-      "last_error": "HTTP Error 400: Bad Request",
-      "next_retry_at": "2027-01-01T12:13:28.947192+00:00",
-      "created_at": "2027-01-01T11:58:28.947192+00:00",
-      "updated_at": "2027-01-01T11:58:28.947192+00:00",
-      "timeout_at": "2027-01-01T15:58:28.947192+00:00",
-      "history": [
-        {
-          "state": "QUEUED",
-          "at": "2027-01-01T11:58:28.947192+00:00",
-          "note": "Ticket created"
-        },
-        {
-          "state": "FAILED",
-          "at": "2027-01-01T11:58:28.947192+00:00",
-          "note": "Failure recorded"
-        }
-      ]
-    }
-  },
-  "metrics_snapshots": {
-    "pR09seEZ8DU": {
-      "checked_at": "2027-01-01T11:58:28.947192+00:00",
-      "analytics_status": "ok",
-      "views": null,
-      "hook_30s_retention_pct": null,
-      "midpoint_retention_pct": null,
-      "average_view_percentage": null,
-      "findings": [
-        "Metrics checked (views=None, status=ok)."
-      ]
-    },
-    "mEu4WMrEZSY": {
-      "checked_at": "2027-01-01T11:58:28.947192+00:00",
-      "analytics_status": "ok",
-      "views": null,
-      "hook_30s_retention_pct": null,
-      "midpoint_retention_pct": null,
-      "average_view_percentage": null,
-      "findings": [
-        "Metrics checked (views=None, status=ok)."
-      ]
-    },
-    "hY_g8SPPom0": {
-      "checked_at": "2027-01-01T11:58:28.947192+00:00",
-      "analytics_status": "ok",
-      "views": null,
-      "hook_30s_retention_pct": null,
-      "midpoint_retention_pct": null,
-      "average_view_percentage": null,
-      "findings": [
-        "Metrics checked (views=None, status=ok)."
-      ]
-    },
-    "OtDM2yzhxxg": {
-      "checked_at": "2027-01-01T11:58:28.947192+00:00",
-      "analytics_status": "ok",
-      "views": null,
-      "hook_30s_retention_pct": null,
-      "midpoint_retention_pct": null,
-      "average_view_percentage": null,
-      "findings": [
-        "Metrics checked (views=None, status=ok)."
-      ]
-    },
-    "cFDOhKjL8QE": {
-      "checked_at": "2027-01-01T11:58:28.947192+00:00",
-      "analytics_status": "ok",
-      "views": null,
-      "hook_30s_retention_pct": null,
-      "midpoint_retention_pct": null,
-      "average_view_percentage": null,
-      "findings": [
-        "Metrics checked (views=None, status=ok)."
-      ]
-    }
-  },
+  "tickets": {},
+  "metrics_snapshots": {},
   "scheduler": {
     "enabled": true,
-    "mechanism": "GitHub Actions",
+    "mechanism": "GitHub Actions slot dispatch",
     "cron_utc": "0 0,4,8,12,16,20 * * *",
     "timezone": "Africa/Lagos",
     "slots_wat": [
@@ -236,16 +55,15 @@
       "17:00",
       "21:00"
     ],
-    "last_run_at": "2027-01-01T12:59:48.849547+01:00",
-    "next_run_at": "2027-01-01T13:00:00+01:00",
-    "last_slot": "2027-01-01T09:00+0100",
-    "last_status": "success",
-    "last_run_id": "53135184528",
+    "last_run_at": "2027-01-01T14:53:22.750151+01:00",
+    "next_run_at": "2027-01-01T17:00:00+01:00",
+    "last_slot": "2027-01-01T13:00",
+    "last_status": "completed",
+    "last_run_id": null,
     "slots": {
-      "2027-01-01T09:00+0100": {
+      "2027-01-01T13:00": {
         "status": "completed",
-        "finished_at": "2027-01-01T12:59:48.849547+01:00",
-        "run_id": "53135184528"
+        "finished_at": "2027-01-01T14:53:22.750151+01:00"
       }
     },
     "worker": "jarvis.orchestrator (Python/Gemini)",
@@ -287,21 +105,15 @@
       "summary": "Activated GitHub Actions schedule on main: 0 0,4,8,12,16,20 UTC (01/05/09/13/17/21 WAT). Dry-run workflow 53082659783 succeeded, including keyless read-only Drive probe and Anatomical Pathology slot planning (2 podcast tickets + 1 auto-long, no writes). Hosted runner has Studio MCP + WIF Drive, but cannot access the phone-local jarvis_mcp; this limitation is recorded."
     },
     {
-      "at": "2027-01-01T11:58:28.947192+00:00",
+      "at": "2027-01-01T13:53:22.750151+00:00",
       "day": "2027-01-01",
       "course": "Anatomical Pathology",
-      "mode": "auto",
+      "mode": "scheduled",
+      "slot_wat": "13:00",
       "notes": [
-        "Day (Africa/Lagos): 2027-01-01 | Active MB course: Anatomical Pathology | Mode: auto",
-        "Drive scan found 2 text-eligible file(s) for 'Anatomical Pathology'.",
-        "Failed to queue jrv-2027-01-01-podcast_1: Could not save approved video: null value in column \"user_id\" of relation \"videos\" violates not-null constraint",
-        "Failed to queue jrv-2027-01-01-podcast_2: Could not save approved video: null value in column \"user_id\" of relation \"videos\" violates not-null constraint",
-        "Failed to queue jrv-2027-01-01-auto_long: HTTP Error 400: Bad Request",
-        "Analyzed pR09seEZ8DU: Metrics checked (views=None, status=ok).",
-        "Analyzed mEu4WMrEZSY: Metrics checked (views=None, status=ok).",
-        "Analyzed hY_g8SPPom0: Metrics checked (views=None, status=ok).",
-        "Analyzed OtDM2yzhxxg: Metrics checked (views=None, status=ok).",
-        "Analyzed cFDOhKjL8QE: Metrics checked (views=None, status=ok)."
+        "Day (Africa/Lagos): 2027-01-01 | Active MB course: Anatomical Pathology | Mode: scheduled",
+        "WAT slot 13:00: auto_long",
+        "Skipped auto_long (Supabase/GEMINI_API_KEY not configured)."
       ]
     }
   ]

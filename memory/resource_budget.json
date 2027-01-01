@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "day_lagos": "2027-01-01",
+  "youtube_data_api": {
+    "daily_limit": 10000,
+    "estimated_units": 0,
+    "reserved_units": 0,
+    "unknown_external_usage": true
+  },
+  "youtube_video_inserts": {
+    "daily_limit": 100,
+    "used": 0,
+    "reserved": 0
+  },
+  "studio_jobs": {
+    "daily_limit": 4,
+    "used": 0,
+    "reserved": 0
+  },
+  "github_actions_minutes": {
+    "estimated_jarvis": 0,
+    "hard_stop_minutes": 0
+  },
+  "r2": {
+    "bucket": "lenxiq-custom-assets",
+    "observed_payload_bytes": null,
+    "cleaned_render_prefix_days": 7
+  },
+  "updated_at": "2027-01-01T14:53:22.751527+01:00"
+}

@@ -18,10 +18,10 @@ except Exception:
 
 COURSES: tuple[str, ...] = (
     "Anatomical Pathology",
-    "Chemical Pathology",
-    "Haematology/Immuno",
-    "Microbiology",
     "Pharmacology",
+    "Medical Microbiology",
+    "Chemical Pathology",
+    "Haematology & Immunology",
 )
 
 DRIVE_FOLDER_ID = os.getenv("JARVIS_DRIVE_FOLDER_ID", "").strip() or "1zeqZMXAzpxP4hes2khmrY4-__SCbfG-B"
@@ -30,9 +30,13 @@ SERVICE_ACCOUNT_EMAIL = "lenxiq-drive-reader@project-8d606356-f1fd-48ec-96c.iam.
 GCP_PROJECT_ID = "project-8d606356-f1fd-48ec-96c"
 
 DAILY_SLOTS: tuple[str, ...] = ("podcast_1", "podcast_2", "auto_long", "auto_short")
+WAT_PRODUCTION_SLOTS: tuple[str, ...] = ("01:00", "05:00", "09:00", "13:00", "17:00", "21:00")
+SLOT_CRON_TO_WAT = {"0 0 * * *":"01:00","0 4 * * *":"05:00","0 8 * * *":"09:00","0 12 * * *":"13:00","0 16 * * *":"17:00","0 20 * * *":"21:00"}
 MIN_SCHEDULE_MINUTES = 60
-MAX_RETRIES = 3
-RENDER_TIMEOUT_HOURS = 4
+MAX_RETRIES = 2
+PODCAST_RENDER_TIMEOUT_MINUTES = 120
+SHORT_RENDER_TIMEOUT_MINUTES = 60
+LONG_RENDER_TIMEOUT_MINUTES = 120
 
 STATES: frozenset[str] = frozenset({
     "QUEUED",
@@ -104,6 +108,14 @@ def deterministic_ticket_id(day: str, slot: str) -> str:
 
 def deterministic_job_uuid(ticket_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"lenxiq-jarvis-job:{ticket_id}"))
+
+
+def render_timeout_for_slot(slot: str) -> timedelta:
+    if slot in {"podcast_1", "podcast_2"}:
+        return timedelta(minutes=PODCAST_RENDER_TIMEOUT_MINUTES)
+    if slot == "auto_short":
+        return timedelta(minutes=SHORT_RENDER_TIMEOUT_MINUTES)
+    return timedelta(minutes=LONG_RENDER_TIMEOUT_MINUTES)
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +265,18 @@ def load_state(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     base = default_state()
     base.update(data)
+    # Migrate the persisted course order without advancing the current Lagos day.
+    cycle = {**default_state()["course_cycle"], **(base.get("course_cycle") or {})}
+    old_courses = list(cycle.get("courses") or COURSES)
+    old_index = int(cycle.get("rotation_index") or 0) % max(1, len(old_courses))
+    current = old_courses[old_index] if cycle.get("current_day_lagos") and old_courses else None
+    aliases = {"Microbiology":"Medical Microbiology", "Haematology/Immuno":"Haematology & Immunology"}
+    current = aliases.get(str(current), current)
+    cycle["courses"] = list(COURSES)
+    cycle["rotation_index"] = COURSES.index(current) if current in COURSES else old_index % len(COURSES)
+    cycle["course_history"] = [{**x,"course":aliases.get(str(x.get("course")),x.get("course"))} for x in cycle.get("course_history",[]) if isinstance(x,dict)][-30:]
+    if cycle.get("last_course_completed"): cycle["last_course_completed"] = aliases.get(str(cycle["last_course_completed"]), cycle["last_course_completed"])
+    base["course_cycle"] = cycle
     # Enforce hard safety flags even if state file was edited carelessly.
     base["safety"] = {
         **base.get("safety", {}),
@@ -392,7 +416,8 @@ def create_ticket(
         "next_retry_at": None,
         "created_at": ts.isoformat(),
         "updated_at": ts.isoformat(),
-        "timeout_at": (ts + timedelta(hours=RENDER_TIMEOUT_HOURS)).isoformat(),
+        "target_duration_min": 30 if slot in {"podcast_1", "podcast_2"} else 2 if slot == "auto_short" else 20,
+        "timeout_at": (ts + render_timeout_for_slot(slot)).isoformat(),
         "history": [{"state": "QUEUED", "at": ts.isoformat(), "note": "Ticket created"}],
     }
     tickets[ticket_id] = ticket
@@ -419,7 +444,7 @@ def transition_ticket(
     if error is not None:
         ticket["last_error"] = error[:500]
     if new_state == "QUEUED":
-        ticket["timeout_at"] = (ts + timedelta(hours=RENDER_TIMEOUT_HOURS)).isoformat()
+        ticket["timeout_at"] = (ts + render_timeout_for_slot(str(ticket.get("slot") or "auto_long"))).isoformat()
     history = ticket.setdefault("history", [])
     history.append({"state": new_state, "at": ts.isoformat(), "note": note[:300]})
     if len(history) > 40:
