@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T21:56:58.030111+00:00",
+  "updated_at": "2027-01-01T23:46:00+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -96,12 +96,12 @@
     {
       "at": "2027-01-01T03:30:00+00:00",
       "type": "voice_routing",
-      "summary": "Added strict 2-tier voice routing to JARVIS_BRAIN.md §8 + setup system prompt: fast voice handles greetings/quick/status directly via jarvis_speak; all real work delegated immediately via jarvis_task_start to heavy worker task chat; completion sync via memory/jarvis_state.json + journal. Tool names verified live (67 tools). No secrets logged; pasted API key not stored — rotation advised."
+      "summary": "Added strict 2-tier voice routing to JARVIS_BRAIN.md \u00a78 + setup system prompt: fast voice handles greetings/quick/status directly via jarvis_speak; all real work delegated immediately via jarvis_task_start to heavy worker task chat; completion sync via memory/jarvis_state.json + journal. Tool names verified live (67 tools). No secrets logged; pasted API key not stored \u2014 rotation advised."
     },
     {
       "at": "2027-01-01T03:09:19+00:00",
       "type": "voice_routing_verification",
-      "summary": "Verified all 67 jarvis_mcp tools and exact task dispatch/status/result tools; confirmed two-tier routing in JARVIS_BRAIN.md §8 and setup prompt, and added the rule to repo AGENTS.md so OpenCode loads it. Secret input ignored and not stored."
+      "summary": "Verified all 67 jarvis_mcp tools and exact task dispatch/status/result tools; confirmed two-tier routing in JARVIS_BRAIN.md \u00a78 and setup prompt, and added the rule to repo AGENTS.md so OpenCode loads it. Secret input ignored and not stored."
     },
     {
       "at": "2027-01-01T03:10:05+00:00",
@@ -159,8 +159,13 @@
       "notes": [
         "Day (Africa/Lagos): 2027-01-01 | Active MB course: Anatomical Pathology | Mode: scheduled",
         "WAT slot 17:00: maintenance/review only",
-        "Production paused — 17:00 channel-hygiene writes skipped."
+        "Production paused \u2014 17:00 channel-hygiene writes skipped."
       ]
+    },
+    {
+      "at": "2027-01-01T23:46:00+00:00",
+      "type": "render_speed_pwa_mobile_blockers",
+      "summary": "Aspirin job 974c316f profiled end-to-end (134s 9:16 render): setup ~127s, Kokoro 66s, cutaways 5s, plates 2s, loop plates 26s, lipsync prep 3s, MuseTalk batches NEVER returned (1500s poll timeouts x2 runs, $0.00, 1557s of 1698s render), picture encode 135s, mux+save ~12s; job completed with moving loop-plate fallback. Fixes pushed to main (e8bd071, 80901a6, e247221, 8207dba): Modal timeout 300->1200s, concurrent batches (2 workers), batch 8->4 clips, no timeout-retry doubling, no per-turn retries, 3600s presigned URLs, moving-VIDEO MuseTalk crops from loop plates (was frozen PNG still), veryfast/crf20/-threads 0 encodes, bicubic motion chain, stage timing prints, overall lip-sync wall-clock cap clamp(180+20s/window,300,900)s so renders always finish in minutes. PWA sw.js v7 network-first navigations+chunks, full cache purge+claim on activate, controllerchange reload, no-cache _headers (live verified). Mobile: overflow-x clip lockdown, min-width:0 flex fixes (Queue filters), Review URL wrap + single-col fields <=480px, Studio & Visual Settings accordions in Create+Review, Overview gap-4/p-4. Modal redeployed twice (success). production_paused stays true; nightly_research.yml untouched/unstaged. Known follow-ups: Modal MuseTalk calls still exceed 25min (queue/startup/exec) \u2014 needs Modal-side investigation (weights preload/log access); MCP create_podcast_job fails user_id null (pre-existing); bt709 test assertion fails on phone ffmpeg only (pre-existing)."
     }
   ],
   "production_paused": true,
