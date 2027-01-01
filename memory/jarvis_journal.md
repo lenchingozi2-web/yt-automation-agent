@@ -55,7 +55,8 @@
 
 ## Phase 2A Cloud Engine Prepared — 2027-01-01
 - Added quota-reserved channel hygiene helpers, playlist caching/attachment, safe snippet-preserving SEO fill, Short funnel comment reminders, comment signal dedupe, analytics snapshot and growth radar persistence, plus priority alert writes.
-- Python compile, JSON parse, helper tests (3/3), whitespace check, and local dry-run passed. No video jobs were queued. The real hosted workflow dispatch is pending the Phase 2A commit push.
+- Python compile, JSON parse, helper tests (3/3), whitespace check, and local dry-run passed. Hosted dry-run `53151277003` completed successfully on commit `b98a72f63b03c13e486439512a8330e70cd59afa`; no video jobs were queued.
+- Direct YouTube calls at 17:00 require `YOUTUBE_TOKEN_JSON` in the Jarvis workflow environment, which is not currently passed by that workflow. Until wired, those API operations fail closed and the maintenance pass writes an action-needed alert when Supabase/MCP access is available.
 - Phase 2B PWA/API edits and the unrelated nightly research workflow remain out of the Phase 2A staging set.
 
 ## Run 2027-01-01 13:53 UTC — Anatomical Pathology (scheduled 13:00)
