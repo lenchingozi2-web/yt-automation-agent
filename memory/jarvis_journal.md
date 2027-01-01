@@ -42,3 +42,8 @@
 
 ## Heavy Worker Explicitly Selected — 2027-01-01
 - Updated `JARVIS_BRAIN.md` §8, active `AGENTS.md`, and the setup prompt to pass `agent=codex`, `model=gpt-6-luna`, `effort=high` to `jarvis_task_start`; this avoids the app's OpenCode new-chat default routing work back to the fast voice model. Codex is enabled and GPT-6 Luna selected. Claude requires sign-in, so it was not chosen.
+
+## Six-Times-Daily Scheduler Activated — 2027-01-01
+- Activated GitHub Actions cron `0 0,4,8,12,16,20 * * *` UTC = `01:00, 05:00, 09:00, 13:00, 17:00, 21:00` Africa/Lagos; first upcoming slot at `2027-01-01T05:00:00+01:00`. Scheduled completion status records slot, last/next time, status, run id, and appends a journal entry.
+- Dry-run workflow `53082659783` succeeded on `main`: keyless WIF auth succeeded; read-only Drive probe found six course folders, 2 text-eligible files per course, 0 unmapped; planned Anatomical Pathology podcast 1/2 and auto-long tickets in memory only. No job was queued or uploaded.
+- Boundary: hosted GitHub Actions can access LenxiQ Studio and keyless read-only Drive but cannot access AntiGem phone-local `jarvis_mcp` (`127.0.0.1`), so scheduled runs are the Python/Gemini orchestrator, not Codex task chats. Do not claim app-control MCP access.

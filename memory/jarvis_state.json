@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T04:31:33.377263+01:00",
+  "updated_at": "2027-01-01T04:33:59+01:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -59,6 +59,11 @@
       "at": "2027-01-01T03:10:05+00:00",
       "type": "heavy_worker_route_selected",
       "summary": "Verified AntiGem new-chat default was the voice/OpenCode agent, then made all voice Work Path rules explicitly route jarvis_task_start to Codex gpt-6-luna at high effort, preventing work from falling back to the fast voice model. Codex is enabled; Claude currently requires sign-in. No credentials stored."
+    },
+    {
+      "at": "2027-01-01T04:33:59+01:00",
+      "type": "scheduler_activated_dry_run_verified",
+      "summary": "Activated GitHub Actions schedule on main: 0 0,4,8,12,16,20 UTC (01/05/09/13/17/21 WAT). Dry-run workflow 53082659783 succeeded, including keyless read-only Drive probe and Anatomical Pathology slot planning (2 podcast tickets + 1 auto-long, no writes). Hosted runner has Studio MCP + WIF Drive, but cannot access the phone-local jarvis_mcp; this limitation is recorded."
     }
   ],
   "scheduler": {
@@ -79,6 +84,13 @@
     "last_slot": null,
     "last_status": "configured",
     "last_run_id": null,
-    "slots": {}
+    "slots": {},
+    "worker": "jarvis.orchestrator (Python/Gemini)",
+    "studio_access": "LenxiQ MCP",
+    "drive_access": "keyless WIF read-only",
+    "jarvis_mcp_access": false,
+    "last_verification_at": "2027-01-01T04:32:24+01:00",
+    "last_verification_status": "success",
+    "last_verification_run_id": "53082659783"
   }
 }

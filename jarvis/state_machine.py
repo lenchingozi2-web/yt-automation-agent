@@ -225,6 +225,10 @@ def default_state() -> dict[str, Any]:
         "scheduler": {
             "enabled": False,
             "mechanism": None,
+            "worker": None,
+            "studio_access": None,
+            "drive_access": None,
+            "jarvis_mcp_access": False,
             "cron_utc": None,
             "timezone": "Africa/Lagos",
             "slots_wat": [],

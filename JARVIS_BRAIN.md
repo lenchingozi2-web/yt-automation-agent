@@ -89,6 +89,7 @@ QUEUED → RENDERING → READY → [RENDERING_SHORT for auto_long] → UPLOADED 
 - **Completion Wake-Up:** Cloudflare's `*/10 * * * *` cron (`src/lib/studio-schedule.ts` → `scheduledJarvisWakeup`) detects Jarvis-tagged jobs that finished or failed and fires `repository_dispatch` (`event_type: "jarvis_wakeup"`).
 - **Safety Sweep:** GitHub Actions runs six times daily at `01:00, 05:00, 09:00, 13:00, 17:00, 21:00` Africa/Lagos (`0 0,4,8,12,16,20 * * *` UTC). Every run reconciles all active tickets against Studio (`list_queue` / Supabase) before doing new work.
 - **Completion Logging:** Scheduled runs record the WAT slot, start/finish result, last-run time, next-run time, and task status in `memory/jarvis_state.json`; a journal entry is appended on success or failure.
+- **Execution Boundary:** The hosted scheduled worker is `jarvis.orchestrator` (Python with Gemini synthesis), using Studio MCP credentials and keyless, read-only Drive WIF. A GitHub-hosted runner cannot reach AntiGem's phone-local `jarvis_mcp` at `127.0.0.1`; do not claim scheduled task-chat access to that app-control MCP.
 - **Idempotency:** Every content slot uses a deterministic slot key (`YYYY-MM-DD:<slot>`) and UUIDv5 job ID. Concurrent or manual runs serialize via GitHub Actions concurrency group `jarvis-autonomous-loop`.
 
 ---

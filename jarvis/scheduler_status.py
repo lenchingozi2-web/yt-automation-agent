@@ -58,6 +58,10 @@ def record_completion(
     scheduler.update({
         "enabled": True,
         "mechanism": "GitHub Actions",
+        "worker": "jarvis.orchestrator (Python/Gemini)",
+        "studio_access": "LenxiQ MCP",
+        "drive_access": "keyless WIF read-only",
+        "jarvis_mcp_access": False,
         "cron_utc": CRON_UTC,
         "timezone": "Africa/Lagos",
         "slots_wat": [f"{hour:02d}:00" for hour in SLOT_HOURS_WAT],

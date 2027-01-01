@@ -32,6 +32,8 @@ def test_completion_record_is_persisted_with_next_slot(tmp_path):
         journal_path=journal_path,
     )
     assert scheduler["last_status"] == "success"
+    assert scheduler["worker"] == "jarvis.orchestrator (Python/Gemini)"
+    assert scheduler["jarvis_mcp_access"] is False
     assert scheduler["last_slot"] == "2027-01-01T05:00+0100"
     assert scheduler["next_run_at"] == "2027-01-01T09:00:00+01:00"
     assert scheduler["slots"][scheduler["last_slot"]]["status"] == "completed"
