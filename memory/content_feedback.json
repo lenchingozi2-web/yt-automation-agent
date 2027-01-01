@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "day_lagos": null,
+  "quantitative": {},
+  "feeling": {
+    "hook_tension": [],
+    "host_banter_chemistry": [],
+    "exam_clarity": [],
+    "pacing": [],
+    "viewer_emotion": []
+  }
+}

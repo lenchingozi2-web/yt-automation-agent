@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "owner": "Boss Lenchi",
+  "style": ["natural", "concise", "exam-focused", "two-host conversational"],
+  "pacing": "mechanism-first with rapid recall checkpoints",
+  "topic_priorities": [],
+  "autonomy": {"routine_maintenance": "quiet", "interrupt_only_for": ["unclear decisions", "high-stakes risks", "approval-required actions"]},
+  "updated_at": null
+}

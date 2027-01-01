@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "targets": {"subscribers": 1000, "watch_hours": 4000, "watch_hours_daily_pace": 134},
+  "current": {"subscribers": null, "watch_hours_rolling_365_days": null},
+  "top_watch_hour_earners": [],
+  "shorts_to_long_lift": null,
+  "ethical_zero_capital_pitches": [],
+  "updated_at": null
+}
