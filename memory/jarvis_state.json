@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T20:10:00+00:00",
+  "updated_at": "2027-01-01T20:25:00+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -135,6 +135,11 @@
       "at": "2027-01-01T20:10:00+00:00",
       "type": "production_paused_host_loops",
       "summary": "production_paused=true (Boss Lenchi): orchestrator gates generation/teaser/retry/hygiene writes; Phase 0 sweep continues. Queue check: no pending/rendering jobs. One-time Wan2.2 host-loop generation scripted (R2 podcast-assets/host-loops/, manifest-idempotent, $0.60 ceiling)."
+    },
+    {
+      "at": "2027-01-01T20:25:00+00:00",
+      "type": "host_loops_generated_pause_live",
+      "summary": "production_paused=true live on main. One-time Wan2.2 host loops generated (run 53194245700, $0.0479 successful pass) and stored permanently in R2 podcast-assets/host-loops/ with manifest.json (HeadObject verified). studio_podcast.py composites loops with static-geometry alignment + desk grounding; MuseTalk crops from speaking-loop frames; static fallback intact."
     }
   ],
   "production_paused": true,
