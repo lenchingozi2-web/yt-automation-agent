@@ -1417,7 +1417,7 @@ def _prepare_podcast_lipsync_clips(
         import json as _json
         out = subprocess.check_output(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(path)],
-            text=True, timeout=60,
+            text=True, timeout=60, stdin=subprocess.DEVNULL,
         )
         stream = _json.loads(out)["streams"][0]
         return int(stream["width"]), int(stream["height"])
@@ -1427,7 +1427,7 @@ def _prepare_podcast_lipsync_clips(
             ["ffmpeg", "-y", "-v", "error", "-i", str(source), "-vf", vf,
              "-t", "5.0", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
              "-pix_fmt", "yuv420p", "-an", str(out)],
-            check=True, timeout=300,
+            check=True, timeout=300, stdin=subprocess.DEVNULL,
         )
         return out
 
@@ -1492,6 +1492,7 @@ def _prepare_podcast_lipsync_clips(
         pip_video_cache[speaker] = result
         return result
 
+    print(f"[podcast:lipsync] prep: {len(selected)} window(s) selected, {len(skipped)} skipped", flush=True)
     for win in selected:
         wid = str(win["window_id"])
         speaker = "host_b" if win["speaker"] == "host_b" else "host_a"
@@ -1507,6 +1508,7 @@ def _prepare_podcast_lipsync_clips(
         except Exception as err:
             meta["warnings"].append(f"Audio slice failed for {wid}: {err}")
             continue
+        print(f"[podcast:lipsync] prep window {wid} camera={win.get('camera')} placement={win.get('placement')} slice_ok", flush=True)
 
         if win.get("placement") == "detail_pip":
             geom = broadcast_layout_geometry(width, height, "detail_pip", speaker)
@@ -1606,6 +1608,7 @@ def _prepare_podcast_lipsync_clips(
             })
             window_lookup[wid] = {**win, "rect": rect}
 
+    print(f"[podcast:lipsync] prep done: {len(runner_windows)} runner window(s), calling MuseTalk runner", flush=True)
     if not runner_windows:
         return [], {}, meta
 

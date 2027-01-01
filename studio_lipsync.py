@@ -328,6 +328,7 @@ def slice_audio_window(source_audio: Path, output_wav: Path, *, offset_sec: floa
         ],
         check=True,
         timeout=60,
+        stdin=subprocess.DEVNULL,
     )
     return output_wav
 
@@ -684,6 +685,7 @@ def lipsync_turn_windows(
                     raise LipsyncError(f"MuseTalk Modal batch timed out after {budget:.0f}s ({len(job_payloads)} clip(s)).")
                 time.sleep(poll_seconds)
 
+    print(f"[podcast:lipsync] runner: {len(pending)} pending window(s), reserving budget", flush=True)
     # Reserve budget sequentially on the main thread (ledger RPCs stay single-threaded),
     # then run batches concurrently: Modal caps containers at 2, so 2 workers saturate
     # the GPU pool without queueing stale presigned URLs behind a sequential pipeline.
@@ -704,6 +706,7 @@ def lipsync_turn_windows(
                 break
             reserved.append((entry, res_id))
 
+    print(f"[podcast:lipsync] runner: {len(reserved)} reserved, budget_cap={budget_cap_reached}", flush=True)
     batches: list[list[tuple[dict[str, Any], str | None]]] = [
         reserved[start:start + MAX_BATCH_SIZE] for start in range(0, len(reserved), MAX_BATCH_SIZE)
     ]
@@ -725,6 +728,7 @@ def lipsync_turn_windows(
         if runnable:
             payloads = [job for _, job, _, _ in runnable]
             dispatch_started = time.monotonic()
+            print(f"[podcast:lipsync] batch {batch_no}: dispatching {len(payloads)} clip(s)", flush=True)
             try:
                 results = _dispatch_batch(payloads)
             except Exception as error:
