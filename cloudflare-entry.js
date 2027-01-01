@@ -14,10 +14,14 @@ const studio = {
     return app.fetch(request, env, ctx);
   },
   async scheduled(controller, env) {
+    // Keep token types separate: workflow_dispatch needs an Actions-capable token;
+    // GH_DISPATCH_TOKEN (Contents-only) must never be used for it or renders stay Queued.
+    const workflowToken = env.STUDIO_GITHUB_DISPATCH_TOKEN || env.GITHUB_TOKEN || env.GH_PAT || env.GH_TOKEN || "";
     const config = {
       url: env.NEXT_PUBLIC_SUPABASE_URL,
       key: env.SUPABASE_SERVICE_ROLE_KEY,
-      token: env.GH_DISPATCH_TOKEN || env.STUDIO_GITHUB_DISPATCH_TOKEN,
+      token: workflowToken,
+      dispatchToken: env.GH_DISPATCH_TOKEN || workflowToken,
     };
     if (controller.cron === "*/10 * * * *") {
       try {
@@ -25,7 +29,12 @@ const studio = {
       } catch (err) {
         console.warn("[jarvis wakeup] deferred:", err instanceof Error ? err.message : String(err));
       }
-      return scheduledQueue(config);
+      try {
+        return await scheduledQueue(config);
+      } catch (err) {
+        console.warn("[studio queue] dispatch deferred:", err instanceof Error ? err.message : String(err));
+        return { dispatched: false, active: false };
+      }
     }
     return scheduledResearch(config, new Date(controller.scheduledTime));
   },

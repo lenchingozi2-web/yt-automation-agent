@@ -325,6 +325,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [promotionId, setPromotionId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [nowMs] = useState(() => Date.now());
   const query = useDeferredValue(search.trim().toLowerCase());
   const records = useMemo(() => groupProductions(videos).map((production) => ({ ...production, state: videoState(production.latest) })), [videos]);
   const filtered = records.filter(({ latest, state }) => (filter === "All" || state.filter === filter) && (!query || latest.title.toLowerCase().includes(query)));
@@ -373,6 +374,8 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
         const problem = latest.status === "failed" ? latest.error_message : latest.publish_approved_at ? latest.publish_error : "";
         const progress = (latest.status === "rendering" || latest.status === "pending") || latest.thumbnail_publish_status === "failed" ? latest.progress_note : "";
         const waiting = latest.status === "pending" ? clock(latest.created_at) : "";
+        const pendingSince = latest.status === "pending" && latest.created_at ? Date.parse(latest.created_at) : NaN;
+        const stalePending = Number.isFinite(pendingSince) && nowMs - pendingSince > 10 * 60_000;
         const uploaded = versions.find(promotionAvailable);
         const renderedIn = latest.revision && latest.status === "completed" ? renderTime(latest) : "";
         const downloadTarget = playable || (latest.status === "completed" && latest.has_full_quality_master ? latest : undefined);
@@ -384,7 +387,8 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
             <h3>{latest.title}</h3>
             {latest.revision && <p>Scene {latest.revision.scene_number} revision{renderedIn && " · Rendered in " + renderedIn}</p>}
             <div className="queue-progress" aria-label="Audio, Visuals, Stitch, Ready progress">{["Audio", "Visuals", "Stitch", "Ready"].map((step, index) => <span className={index < progressStep(latest) ? "done" : ""} key={step}>{step}</span>)}</div>
-            {problem ? <p className="video-problem">{problem}</p> : progress ? <p role="status">{progress}</p>
+            {problem ? <p className="video-problem">{problem}</p> : stalePending ? <p className="queue-warning" role="alert">Still waiting for the render worker since {waiting}. The worker dispatch may be failing — check STUDIO_GITHUB_DISPATCH_TOKEN (Actions read/write) in Jarvis settings.</p>
+              : progress ? <p role="status">{progress}</p>
               : latest.status === "pending" ? <p role="status">Waiting for the render worker{waiting && " since " + waiting}.</p>
               : latest.description ? <p className="video-description">{latest.description}</p> : null}
             {latest.preview_expired_at && !playable && <p>{promotionPending(latest) ? "Large Studio files released. Choose whether to promote this video." : "Studio copy released. The YouTube video is unchanged."}</p>}

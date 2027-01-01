@@ -239,16 +239,26 @@ export async function quotaOf(client: SupabaseClient) {
 }
 
 export function studioDispatchAvailable() {
-  return Boolean(dispatchToken());
+  return Boolean(workflowDispatchToken());
 }
 
-function dispatchToken() {
+/**
+ * Token for workflow_dispatch (needs Actions: Read and write). GH_DISPATCH_TOKEN is deliberately
+ * excluded: a fine-grained Contents-only token can fire repository_dispatch but gets 403 here,
+ * which previously left jobs stuck in Queued with only a server-side log line.
+ */
+function workflowDispatchToken() {
+  return (runtimeEnv("STUDIO_GITHUB_DISPATCH_TOKEN") || runtimeEnv("GITHUB_TOKEN") || runtimeEnv("GH_PAT") || runtimeEnv("GH_TOKEN")).trim();
+}
+
+/** Token for repository_dispatch wakeups (render_completed / render_failed / quota_warning / jarvis_wakeup). */
+function repositoryDispatchToken() {
   return (runtimeEnv("GH_DISPATCH_TOKEN") || runtimeEnv("STUDIO_GITHUB_DISPATCH_TOKEN") || runtimeEnv("GITHUB_TOKEN") || runtimeEnv("GH_PAT") || runtimeEnv("GH_TOKEN")).trim();
 }
 
 /** Phase 2B: fire-and-forget `quota_warning` repository_dispatch when the daily Studio allowance is full. Never throws. */
 export async function notifyQuotaWarning(used: number, limit: number): Promise<void> {
-  const token = dispatchToken();
+  const token = repositoryDispatchToken();
   if (!token) {
     console.log(JSON.stringify({ event: "quota-warning-skipped", reason: "GH_DISPATCH_TOKEN not configured" }));
     return;
@@ -262,7 +272,7 @@ export async function dispatchStudioAction(
   workflow: "studio_worker.yml" | "nightly_research.yml" | "studio_maintenance.yml",
   inputs?: Record<string, string>,
 ) {
-  const token = dispatchToken();
+  const token = workflowDispatchToken();
   if (!token) return false;
   try {
     await dispatchWorkflow(token, workflow, inputs);
@@ -275,5 +285,9 @@ export async function dispatchStudioAction(
 
 export async function dispatchStudioWorker(thumbnailVideoId?: string) {
   const dispatched = await dispatchStudioAction("studio_worker.yml", thumbnailVideoId ? { thumbnail_video_id: thumbnailVideoId } : undefined);
-  return { dispatched, note: dispatched ? "Worker dispatched." : "Automatic rendering is queued. Scheduled processing will take over if immediate dispatch is unavailable." };
+  if (dispatched) return { dispatched, note: "Worker dispatched." };
+  if (!workflowDispatchToken()) {
+    return { dispatched, note: "Render worker dispatch is not configured: set STUDIO_GITHUB_DISPATCH_TOKEN (Actions read/write) on the Worker. This job stays queued until then." };
+  }
+  return { dispatched, note: "Automatic rendering is queued. Scheduled processing will take over if immediate dispatch is unavailable." };
 }

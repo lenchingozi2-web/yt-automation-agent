@@ -177,13 +177,26 @@ export function JarvisPanel({ request }: Props) {
           </span>
         </div>
 
-        <div className="jarvis-endpoint-row">
-          <code className="jarvis-endpoint-code" title={endpointUrl}>{endpointUrl}</code>
-          <button type="button" className="button button-secondary jarvis-copy-btn" onClick={() => void copyEndpoint()}>
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copied ? "Copied" : "Copy URL"}</span>
-          </button>
-        </div>
+        {data?.mcp.configured ? (
+          <details className="jarvis-endpoint-collapse">
+            <summary>MCP Endpoint</summary>
+            <div className="jarvis-endpoint-row">
+              <code className="jarvis-endpoint-code" title={endpointUrl}>{endpointUrl}</code>
+              <button type="button" className="button button-secondary jarvis-copy-btn" onClick={() => void copyEndpoint()}>
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+                <span>{copied ? "Copied" : "Copy URL"}</span>
+              </button>
+            </div>
+          </details>
+        ) : (
+          <div className="jarvis-endpoint-row">
+            <code className="jarvis-endpoint-code" title={endpointUrl}>{endpointUrl}</code>
+            <button type="button" className="button button-secondary jarvis-copy-btn" onClick={() => void copyEndpoint()}>
+              {copied ? <Check size={14} /> : <Copy size={14} />}
+              <span>{copied ? "Copied" : "Copy URL"}</span>
+            </button>
+          </div>
+        )}
 
         {showConfigIssueAlert && (
           <p className="jarvis-alert" role="status">
@@ -219,7 +232,10 @@ export function JarvisPanel({ request }: Props) {
       <div className="jarvis-approvals-bar">
         <div className="jarvis-approvals-heading">
           <Sparkles size={15} aria-hidden="true" />
-          <strong>Pending Approvals ({data?.pending_count ?? 0})</strong>
+          <span className="jarvis-approvals-heading-text">
+            <strong>Pending Approvals ({data?.pending_count ?? 0})</strong>
+            <small className="jarvis-section-label">Strategy &amp; Optimization Approvals — channel suggestions, not video renders (see Queue tab)</small>
+          </span>
         </div>
         <div className="jarvis-filter-group" role="group" aria-label="Filter optimization proposals">
           <button

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T14:56:27+00:00",
+  "updated_at": "2027-01-01T18:45:00+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -120,6 +120,11 @@
       "at": "2027-01-01T14:56:27+00:00",
       "type": "phase_2b_final_stretch",
       "summary": "Wired YOUTUBE_TOKEN_JSON into jarvis_agent.yml (unblocks 17:00 hygiene + 21:00 analytics); shipped edge-safe VAPID/RFC8291 Web Push sender, push-send + vapid-public routes, Enable Jarvis Alerts PWA flow and tap-to-alert voice drawer; orchestrator relays priority alerts to Studio push; cron fires render_completed/render_failed and quota paths fire quota_warning via GH_DISPATCH_TOKEN (graceful when unset). Verified python/YAML, full eslint+tsc, wakeup/dispatch node tests, push crypto round-trip. Worker deploy pending: npm run deploy:vinext (no CF auth/workerd on Android). Boss must set VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT, GH_DISPATCH_TOKEN Worker secrets."
+    },
+    {
+      "at": "2027-01-01T18:45:00+00:00",
+      "type": "stuck_queue_fix_and_mobile_polish",
+      "summary": "Fixed Queued-stuck podcast: separated workflow_dispatch token (STUDIO_GITHUB_DISPATCH_TOKEN, Actions RW) from repository_dispatch token (GH_DISPATCH_TOKEN); cron failures logged; Queue shows >10min stale-pending warning. Manually dispatched run 53181889546 to unstick job 6575478a. Mobile: selector grids, sticky-bar clearance, collapsible MCP endpoint, approvals labeling."
     }
   ]
 }

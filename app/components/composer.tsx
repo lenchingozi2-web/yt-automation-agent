@@ -219,7 +219,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         </div>
         <fieldset className="audio-mode-picker">
           <legend>Cutaway mode</legend>
-          <div className="duration-chips" role="group" aria-label="Podcast cutaway mode">
+          <div className="selector-grid" role="group" aria-label="Podcast cutaway mode">
             {([
               ["verified_and_pixabay", "Strict Verified Assets + Pixabay"],
               ["verified_only", "Verified Assets Only"],
@@ -238,7 +238,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         </fieldset>
         <fieldset className="audio-mode-picker">
           <legend>Default display style</legend>
-          <div className="duration-chips" role="group" aria-label="Default cutaway display style">
+          <div className="selector-grid" role="group" aria-label="Default cutaway display style">
             {([
               ["showcase_panel", "Over-the-Shoulder Showcase"],
               ["popup_callout", "Pop-Up Callout"],

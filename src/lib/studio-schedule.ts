@@ -1,6 +1,7 @@
 import { dispatchRepositoryEvent, dispatchWorkflow, safeDispatchRepositoryEvent } from "./studio-dispatch.ts";
 import { readUpstreamErrorDetail } from "./studio-env.ts";
-type ResearchSchedule = { url: string; key: string; token: string };
+/** token = workflow_dispatch token (Actions RW); dispatchToken = repository_dispatch token (falls back to token). */
+type ResearchSchedule = { url: string; key: string; token: string; dispatchToken?: string };
 type BriefingRow = { briefing_date: string; topic_area: string; references: string[]; research_ready: boolean };
 export const lagosDay = (now: Date) => new Date(now.getTime() + 3600_000).toISOString().slice(0, 10);
 export function freshBriefing(rows: BriefingRow[], today: string) {
@@ -82,16 +83,17 @@ export async function scheduledJarvisWakeup(config: ResearchSchedule, request: t
     });
   }
   if (!ticketIds.length) return { woken: false, count: 0 };
-  await dispatchRepositoryEvent(config.token, "jarvis_wakeup", { ticket_ids: ticketIds, triggered_at: now.toISOString() }, request);
+  const repoToken = config.dispatchToken || config.token;
+  await dispatchRepositoryEvent(repoToken, "jarvis_wakeup", { ticket_ids: ticketIds, triggered_at: now.toISOString() }, request);
   console.log(JSON.stringify({ event: "jarvis-wakeup-dispatched", count: ticketIds.length, ticketIds }));
   // Phase 2B: dedicated render outcome events for the Jarvis orchestrator (non-throwing).
   if (completed.length) {
-    await safeDispatchRepositoryEvent(config.token, "render_completed", {
+    await safeDispatchRepositoryEvent(repoToken, "render_completed", {
       ticket_ids: completed.map((item) => item.ticketId), video_ids: completed.map((item) => item.videoId), triggered_at: now.toISOString(),
     }, request);
   }
   if (failed.length) {
-    await safeDispatchRepositoryEvent(config.token, "render_failed", {
+    await safeDispatchRepositoryEvent(repoToken, "render_failed", {
       ticket_ids: failed.map((item) => item.ticketId), video_ids: failed.map((item) => item.videoId), triggered_at: now.toISOString(),
     }, request);
   }
