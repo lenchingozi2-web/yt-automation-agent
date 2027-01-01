@@ -544,6 +544,15 @@ def direct_cameras_from_turns(
     if not merged:
         return [{"start": 0.0, "end": total, "camera": "wide"}]
     merged[-1]["end"] = total
+    # Tag every segment with its active speaker (by midpoint) so loop-plate bases can
+    # play the speaking host's loop while the co-host listens.
+    for seg in merged:
+        mid = (float(seg["start"]) + float(seg["end"])) / 2.0
+        seg["speaker"] = "host_a"
+        for turn in turns:
+            if float(turn.get("start_sec", 0.0)) <= mid < float(turn.get("end_sec", 0.0)):
+                seg["speaker"] = "host_b" if turn.get("speaker") == "host_b" and speaker_count == 2 else "host_a"
+                break
     return merged
 
 
@@ -624,6 +633,24 @@ def host_slot_rect(
     return {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
 
 
+def _desk_strip_image(size: tuple[int, int], theme: str = "warm_studio") -> Image.Image:
+    """Transparent full-frame desk foreground (shadow lip + dark front + accent edge)."""
+    width, height = size
+    _, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
+    portrait = height > width
+    desk_top = int(height * (0.72 if portrait else 0.76))
+    desk = Image.new("RGBA", size, (0, 0, 0, 0))
+    dd = ImageDraw.Draw(desk)
+    shadow_h = max(10, int(height * 0.018))
+    dd.rectangle((0, desk_top - shadow_h, width, desk_top + 2), fill=(0, 0, 0, 90))
+    dd.rectangle((0, desk_top, width, height), fill=(16, 18, 22, 246))
+    dd.rectangle((0, desk_top, width, desk_top + max(3, height // 220)), fill=(*accent, 200))
+    seam_step = max(140, width // 6)
+    for seam_x in range(seam_step, width, seam_step):
+        dd.line((seam_x, desk_top + max(6, height // 90), seam_x, height - max(8, height // 60)), fill=(255, 255, 255, 26), width=max(2, width // 900))
+    return desk
+
+
 def _plate(
     size: tuple[int, int],
     hosts: tuple[Image.Image, Image.Image],
@@ -635,6 +662,7 @@ def _plate(
     host_a_name: str = "Host A",
     host_b_name: str = "Host B",
     show_title_card: bool = True,
+    backdrop_only: bool = False,
 ) -> Image.Image:
     width, height = size
     base, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
@@ -681,28 +709,20 @@ def _plate(
     else:
         targets = [(hosts[1], .50, .54, True, .68, .64 if not portrait else .48)]
 
-    for host, cx, cy, is_active, max_w_frac, max_h_frac in targets:
-        scale = min(width * max_w_frac / host.width, height * max_h_frac / host.height)
-        if "tight" in camera:
-            scale *= 1.08
-        fitted = host.resize((max(2, round(host.width * scale)), max(2, round(host.height * scale))), Image.Resampling.LANCZOS)
-        if is_active:
-            fitted = ImageEnhance.Contrast(fitted).enhance(1.04)
-        image.paste(fitted, (round(width * cx - fitted.width / 2), round(height * cy - fitted.height / 2)), fitted)
+    if not backdrop_only:
+        for host, cx, cy, is_active, max_w_frac, max_h_frac in targets:
+            scale = min(width * max_w_frac / host.width, height * max_h_frac / host.height)
+            if "tight" in camera:
+                scale *= 1.08
+            fitted = host.resize((max(2, round(host.width * scale)), max(2, round(host.height * scale))), Image.Resampling.LANCZOS)
+            if is_active:
+                fitted = ImageEnhance.Contrast(fitted).enhance(1.04)
+            image.paste(fitted, (round(width * cx - fitted.width / 2), round(height * cy - fitted.height / 2)), fitted)
 
     # Grounded broadcast desk: hosts sit BEHIND the desk edge (their lower frame is
     # occluded by the desk front) instead of floating as mid-air torso cutouts.
-    desk_top = int(height * (0.72 if portrait else 0.76))
-    desk = Image.new("RGBA", size, (0, 0, 0, 0))
-    dd = ImageDraw.Draw(desk)
-    shadow_h = max(10, int(height * 0.018))
-    dd.rectangle((0, desk_top - shadow_h, width, desk_top + 2), fill=(0, 0, 0, 90))
-    dd.rectangle((0, desk_top, width, height), fill=(16, 18, 22, 246))
-    dd.rectangle((0, desk_top, width, desk_top + max(3, height // 220)), fill=(*accent, 200))
-    seam_step = max(140, width // 6)
-    for seam_x in range(seam_step, width, seam_step):
-        dd.line((seam_x, desk_top + max(6, height // 90), seam_x, height - max(8, height // 60)), fill=(255, 255, 255, 26), width=max(2, width // 900))
-    image.alpha_composite(desk)
+    if not backdrop_only:
+        image.alpha_composite(_desk_strip_image(size, theme))
 
     if show_title_card:
         bar_top = int(height * (.86 if portrait else .82))
@@ -724,6 +744,90 @@ def _plate(
     vd = ImageDraw.Draw(vignette)
     vd.rectangle((0, 0, width, height), outline=(0, 0, 0, 105), width=max(8, width // 35))
     return Image.alpha_composite(image.convert("RGBA"), vignette).convert("RGB")
+
+
+def _build_loop_plate_videos(
+    size: tuple[int, int],
+    hosts: tuple[Image.Image, Image.Image],
+    host_loops: dict[str, dict[str, Path]],
+    cameras_needed: Sequence[str],
+    work_dir: Path,
+    *,
+    title: str = "Podcast Studio",
+    studio_theme: str = "warm_studio",
+) -> dict[str, Path]:
+    """Composite permanent R2 seated-host loops onto the dark backdrop per camera.
+
+    Loop crops land in the exact host_slot_rect geometry used by static plates, so
+    MuseTalk overlays, cutaway panels and captions keep their proven alignment while
+    both hosts genuinely move (listening nods/breathing, speaking gestures).
+    """
+    width, height = size
+    loop_dir = Path(work_dir) / "host-loops"
+    loop_dir.mkdir(parents=True, exist_ok=True)
+    backdrop = _plate(size, hosts, "wide", title, studio_theme, False, show_title_card=False, backdrop_only=True)
+    backdrop_path = loop_dir / "backdrop.jpg"
+    backdrop.save(backdrop_path, quality=93)
+    desk_path = loop_dir / "desk.png"
+    _desk_strip_image(size, studio_theme).save(desk_path, format="PNG")
+
+    specs: dict[str, list[tuple[str, str]]] = {
+        "wide": [("host_a", "listening"), ("host_b", "listening")],
+        "wide_host_a": [("host_a", "speaking"), ("host_b", "listening")],
+        "wide_host_b": [("host_a", "listening"), ("host_b", "speaking")],
+        "cutaway": [("host_a", "listening"), ("host_b", "listening")],
+        "host_a_med": [("host_a", "speaking")],
+        "host_a_tight": [("host_a", "speaking")],
+        "host_b_med": [("host_b", "speaking")],
+        "host_b_tight": [("host_b", "speaking")],
+        "host_a_ots_left": [("host_a", "speaking")],
+        "host_b_ots_right": [("host_b", "speaking")],
+        "host_a_lower": [("host_a", "speaking")],
+        "host_b_lower": [("host_b", "speaking")],
+    }
+    built: dict[str, Path] = {}
+    for camera in dict.fromkeys(cameras_needed):
+        spec = specs.get(camera)
+        if not spec:
+            continue
+        rect_camera = "wide" if camera.startswith("wide") or camera == "cutaway" else camera
+        inputs: list[str] = ["-loop", "1", "-framerate", str(FPS), "-i", str(backdrop_path)]
+        steps: list[str] = [f"[0:v]fps={FPS},format=yuv420p[bg]"]
+        current = "[bg]"
+        ok = True
+        for slot, (speaker, kind) in enumerate(spec):
+            loop_path = host_loops.get(speaker, {}).get(kind) or host_loops.get(speaker, {}).get("speaking")
+            if loop_path is None or not Path(loop_path).is_file():
+                ok = False
+                break
+            rect = host_slot_rect(size, (1920, 1080), rect_camera, speaker)
+            if rect is None:
+                ok = False
+                break
+            inputs += ["-stream_loop", "-1", "-i", str(loop_path)]
+            idx = slot + 1
+            steps.append(
+                f"[{idx}:v]fps={FPS},scale={rect['w']}:{rect['h']}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={rect['w']}:{rect['h']},setsar=1[hl{slot}]"
+            )
+            out = f"[lp{slot}]"
+            steps.append(f"{current}[hl{slot}]overlay=x={rect['x']}:y={rect['y']}:eof_action=pass:format=auto{out}")
+            current = out
+        if not ok:
+            continue
+        desk_idx = len(spec) + 1
+        inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(desk_path)]
+        steps.append(f"[{desk_idx}:v]format=rgba[desk]")
+        steps.append(f"{current}[desk]overlay=x=0:y=0:eof_action=pass:format=auto[vout]")
+        out_path = loop_dir / f"{camera}.mp4"
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(steps),
+             "-map", "[vout]", "-t", "5.0", "-c:v", "libx264", "-preset", "fast", "-crf", "19",
+             "-pix_fmt", "yuv420p", "-an", str(out_path)],
+            check=True, timeout=300,
+        )
+        built[camera] = out_path
+    return built
 
 
 def _render_glass_card_png(
@@ -1035,6 +1139,7 @@ def _write_concat_video(
     captions_ass: Path | None = None,
     lipsync_plate_clips: Sequence[dict[str, Any]] | None = None,
     lipsync_pip_clips: dict[int, dict[str, Any]] | None = None,
+    loop_plates: dict[str, Path] | None = None,
 ) -> None:
     from studio_watermark import resolve_watermark_asset
 
@@ -1043,19 +1148,44 @@ def _write_concat_video(
     fade_out_start = max(0.0, duration - 0.55)
     fade_chain = f"fade=t=in:st=0:d=0.4,fade=t=out:st={fade_out_start:.3f}:d=0.55" if duration >= 1.8 else "null"
 
+    def _loop_key_for(item: dict[str, Any]) -> str:
+        cam = str(item.get("camera") or "wide")
+        if cam == "wide":
+            spk = str(item.get("speaker") or "")
+            wide_key = f"wide_{spk}"
+            if loop_plates and wide_key in loop_plates:
+                return wide_key
+        return cam
+
     with tempfile.TemporaryDirectory(prefix="podcast-segments-") as tmp:
         tmp_dir = Path(tmp)
-        concat = tmp_dir / "segments.txt"
-        lines: list[str] = []
-        for item in timeline:
-            seconds = max(.1, float(item["end"]) - float(item["start"]))
-            source = plates.get(str(item["camera"]), plates["wide"])
-            lines += [f"file '{source.as_posix()}'", f"duration {seconds:.6f}"]
-        lines.append(f"file '{plates['wide'].as_posix()}'")
-        concat.write_text("\n".join(lines), encoding="utf-8")
-
-        ffmpeg_inputs: list[str] = ["-f", "concat", "-safe", "0", "-i", str(concat)]
-        next_input = 1
+        loop_mode = bool(loop_plates)
+        loop_keys: list[str] = []
+        loop_input_index: dict[str, int] = {}
+        if loop_mode:
+            for item in timeline:
+                key = _loop_key_for(item)
+                if key in (loop_plates or {}) and key not in loop_keys:
+                    loop_keys.append(key)
+            if not loop_keys:
+                loop_mode = False
+        if loop_mode:
+            ffmpeg_inputs = []
+            for idx, key in enumerate(loop_keys):
+                ffmpeg_inputs += ["-stream_loop", "-1", "-i", str(loop_plates[key])]
+                loop_input_index[key] = idx
+            next_input = len(loop_keys)
+        else:
+            concat = tmp_dir / "segments.txt"
+            lines: list[str] = []
+            for item in timeline:
+                seconds = max(.1, float(item["end"]) - float(item["start"]))
+                source = plates.get(str(item["camera"]), plates["wide"])
+                lines += [f"file '{source.as_posix()}'", f"duration {seconds:.6f}"]
+            lines.append(f"file '{plates['wide'].as_posix()}'")
+            concat.write_text("\n".join(lines), encoding="utf-8")
+            ffmpeg_inputs = ["-f", "concat", "-safe", "0", "-i", str(concat)]
+            next_input = 1
         lipsync_overlays: list[dict[str, Any]] = []
         overlay_specs: list[dict[str, Any]] = []
 
@@ -1182,10 +1312,23 @@ def _write_concat_video(
             f"x='(in_w-out_w)/2+3*sin(n*0.057)':y='(in_h-out_h)/2+2*sin(n*0.041)',"
             f"scale={width}:{height}:flags=lanczos"
         )
-        filter_complex = ";".join([
-            f"[0:v]fps={FPS},{motion_chain},{fade_chain},format=yuv420p[base]",
-            *overlay_steps,
-        ])
+        if loop_mode:
+            seg_steps: list[str] = []
+            seg_labels: list[str] = []
+            for seg_idx, item in enumerate(timeline):
+                seg_dur = max(.1, float(item["end"]) - float(item["start"]))
+                seg_steps.append(
+                    f"[{loop_input_index[_loop_key_for(item)]}:v]trim=start=0:end={seg_dur:.3f},setpts=PTS-STARTPTS[fseg{seg_idx}]"
+                )
+                seg_labels.append(f"[fseg{seg_idx}]")
+            if len(seg_labels) == 1:
+                seg_steps.append("[fseg0]null[basecat]")
+            else:
+                seg_steps.append("".join(seg_labels) + f"concat=n={len(seg_labels)}:v=1:a=0[basecat]")
+            base_steps = [*seg_steps, f"[basecat]fps={FPS},{motion_chain},{fade_chain},format=yuv420p[base]"]
+        else:
+            base_steps = [f"[0:v]fps={FPS},{motion_chain},{fade_chain},format=yuv420p[base]"]
+        filter_complex = ";".join([*base_steps, *overlay_steps])
 
         subprocess.run(
             [
@@ -1219,6 +1362,7 @@ def _prepare_podcast_lipsync_clips(
     db: Any = None,
     cache_dir: Path | None = None,
     lipsync_runner: Callable[..., dict[str, Any]] | None = None,
+    host_loops: dict[str, dict[str, Path]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], dict[str, Any]]:
     """Select active on-camera speaking windows, crop single-host regions, run MuseTalk, and map back."""
     from studio_lipsync import (
@@ -1247,6 +1391,7 @@ def _prepare_podcast_lipsync_clips(
     ls_dir.mkdir(parents=True, exist_ok=True)
     crop_cache: dict[tuple[str, str], tuple[Path, dict[str, int]]] = {}
     pip_crop_cache: dict[str, Path] = {}
+    loop_frame_cache: dict[str, Path] = {}
     runner_windows: list[dict[str, Any]] = []
     window_lookup: dict[str, dict[str, Any]] = {}
 
@@ -1300,9 +1445,39 @@ def _prepare_podcast_lipsync_clips(
             cache_pair = (camera, speaker)
             if cache_pair not in crop_cache:
                 crop_png = ls_dir / f"crop_{camera}_{speaker}.png"
-                with Image.open(plate_path) as plate_im:
-                    cropped = plate_im.crop((rect["x"], rect["y"], rect["x"] + rect["w"], rect["y"] + rect["h"]))
-                    cropped.save(crop_png, format="PNG")
+                # Prefer a frame from the permanent speaking-base loop (lit, grounded,
+                # face-stable by design) so MuseTalk locks onto the same host the
+                # moving loop plate shows; fall back to the static plate crop.
+                loop_speaking = (host_loops or {}).get(speaker, {}).get("speaking")
+                loop_cropped = False
+                if loop_speaking is not None and Path(loop_speaking).is_file():
+                    try:
+                        if speaker not in loop_frame_cache:
+                            frame_png = ls_dir / f"loopframe_{speaker}.png"
+                            subprocess.run(
+                                ["ffmpeg", "-y", "-v", "error", "-ss", "1.0", "-i", str(loop_speaking),
+                                 "-frames:v", "1", str(frame_png)],
+                                check=True, timeout=120,
+                            )
+                            loop_frame_cache[speaker] = frame_png
+                        frame_path = loop_frame_cache[speaker]
+                        if frame_path.is_file():
+                            with Image.open(frame_path) as frame_im:
+                                fw, fh = frame_im.size
+                                fx0 = max(0, int(rect["x"] / max(1, width) * fw))
+                                fy0 = max(0, int(rect["y"] / max(1, height) * fh))
+                                fx1 = min(fw, int((rect["x"] + rect["w"]) / max(1, width) * fw))
+                                fy1 = min(fh, int((rect["y"] + rect["h"]) / max(1, height) * fh))
+                                if fx1 - fx0 >= 48 and fy1 - fy0 >= 48:
+                                    frame_im.crop((fx0, fy0, fx1, fy1)).save(crop_png, format="PNG")
+                                    loop_cropped = True
+                    except Exception as loop_err:
+                        print(f"[podcast:lipsync] speaking-loop frame unavailable for {speaker} ({loop_err}); using plate crop.", flush=True)
+                        loop_cropped = False
+                if not loop_cropped:
+                    with Image.open(plate_path) as plate_im:
+                        cropped = plate_im.crop((rect["x"], rect["y"], rect["x"] + rect["w"], rect["y"] + rect["h"]))
+                        cropped.save(crop_png, format="PNG")
                 crop_cache[cache_pair] = (crop_png, rect)
             crop_png, rect = crop_cache[cache_pair]
             runner_windows.append({
@@ -1390,6 +1565,7 @@ def render_podcast_studio(
     lipsync_cache_dir: Path | None = None,
     lipsync_runner: Callable[..., dict[str, Any]] | None = None,
     lipsync_status_callback: Callable[[str], None] | None = None,
+    host_loops: dict[str, dict[str, Path]] | None = None,
     **_: Any,
 ) -> Path:
     portrait = ratio == "9:16"
@@ -1462,6 +1638,27 @@ def render_podcast_studio(
             ).save(path, quality=93)
             plates[camera] = path
 
+        # Permanent R2 host loops (when present) replace static plates as the moving base;
+        # any failure falls back cleanly to the static plate path.
+        loop_plates: dict[str, Path] | None = None
+        if host_loops:
+            needed: set[str] = set()
+            for item in director:
+                cam = str(item.get("camera") or "wide")
+                if cam == "wide" and str(item.get("speaker") or "") in {"host_a", "host_b"}:
+                    needed.add(f"wide_{item['speaker']}")
+                needed.add(cam)
+            try:
+                loop_plates = _build_loop_plate_videos(
+                    size, hosts, host_loops, sorted(needed), root,
+                    title=title, studio_theme=studio_theme,
+                ) or None
+                if loop_plates:
+                    print(f"[podcast:loops] using {len(loop_plates)} moving host-loop plate(s): {sorted(loop_plates)}", flush=True)
+            except Exception as loop_err:
+                print(f"[podcast:loops] unavailable ({loop_err}); falling back to static plates.", flush=True)
+                loop_plates = None
+
         lipsync_plate_clips: list[dict[str, Any]] = []
         lipsync_pip_clips: dict[int, dict[str, Any]] = {}
         if lipsync_enabled and turns_timeline and turns_timeline.get("turns"):
@@ -1481,6 +1678,7 @@ def render_podcast_studio(
                     db=lipsync_db,
                     cache_dir=lipsync_cache_dir,
                     lipsync_runner=lipsync_runner,
+                    host_loops=host_loops,
                 )
                 print(
                     f"[podcast:lipsync] selected={ls_meta['selected_windows']} skipped={ls_meta['skipped_windows']} "
@@ -1527,6 +1725,7 @@ def render_podcast_studio(
             captions_ass=captions_ass,
             lipsync_plate_clips=lipsync_plate_clips,
             lipsync_pip_clips=lipsync_pip_clips,
+            loop_plates=loop_plates,
         )
 
         # Dual-Host Kokoro master is already mastered; uploaded audio still gets full mastering.

@@ -2462,6 +2462,28 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
             else "Rendering Podcast Studio hosts & broadcast cutaways"
         ),
     )
+    # Permanent seated-host loops (one-time Wan2.2 generation, R2 podcast-assets/host-loops/).
+    # Missing/unreachable loops fall back cleanly to static plates inside the renderer.
+    host_loops: dict[str, dict[str, Path]] | None = None
+    try:
+        downloaded_loops: dict[str, dict[str, Path]] = {}
+        for speaker_key in ("host_a", "host_b"):
+            entry: dict[str, Path] = {}
+            for kind, loop_name in (("listening", f"{speaker_key}_listening"), ("speaking", f"{speaker_key}_speaking_base")):
+                try:
+                    loop_file = r2_download_asset(f"podcast-assets/host-loops/{loop_name}.mp4", directory)
+                    if loop_file is not None and Path(loop_file).is_file():
+                        entry[kind] = Path(loop_file)
+                except Exception:
+                    continue
+            if entry:
+                downloaded_loops[speaker_key] = entry
+        host_loops = downloaded_loops or None
+        if host_loops:
+            print(f"[podcast:loops] loaded permanent host loops for {sorted(host_loops)}", flush=True)
+    except Exception:
+        host_loops = None
+
     final = directory / "final_video.mp4"
     render_podcast_studio(
         audio,
@@ -2489,6 +2511,7 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
         lipsync_db=supabase,
         lipsync_cache_dir=directory / "lipsync_cache",
         lipsync_status_callback=lambda msg: save_fields(supabase, video, progress_note=msg),
+        host_loops=host_loops,
     )
     actual_ratio, seconds = verify_render_geometry(final, video_size({"format": ratio}))
     if used_asset_ids:

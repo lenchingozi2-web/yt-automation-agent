@@ -24,7 +24,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 PREFIX = "podcast-assets/host-loops"
-WIDTH, HEIGHT, FPS, FRAMES = 1280, 704, 24, 121
+# 832x480 is the Wan engine's proven AI-cinema size; 1280x704 OOMs on L40S with both
+# pipelines resident (observed live). Loops are upscaled to 1920x1080 during smoothing.
+WIDTH, HEIGHT, FPS, FRAMES = 832, 480, 24, 121
 WAN_GPU_RATE_USD_PER_SEC = 0.000553  # L40S, matches studio_modal_video.GPU_RATE_USD_PER_SEC
 MAX_AUTHORIZED_USD = 0.60
 
@@ -130,7 +132,7 @@ def _seamless_loop(source: Path, target: Path) -> Path:
         "[a]trim=0:5.0,setpts=PTS-STARTPTS[a1];"
         "[b]trim=0:0.4,setpts=PTS-STARTPTS[b1];"
         "[a1][b1]xfade=transition=fade:duration=0.4:offset=4.6,"
-        "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,fps=24,format=yuv420p[v]"
+        "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,unsharp=5:5:0.7:5:5:0.0,fps=24,format=yuv420p[v]"
     )
     subprocess.run(
         ["ffmpeg", "-y", "-v", "error", "-i", str(source), "-filter_complex", fc,
