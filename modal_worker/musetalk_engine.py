@@ -189,6 +189,9 @@ def parse_lipsync_submit_payload(body: object) -> list[dict[str, Any]]:
     return [validate_lipsync_job(job) for job in jobs]
 
 
+_BLEND_MASK_CACHE: dict[tuple[int, int, float, float], Any] = {}
+
+
 def blend_lipsync_face(
     base_rgb: Any,
     synth_face_rgb: Any,
@@ -221,26 +224,31 @@ def blend_lipsync_face(
         synth_img = synth_img.resize((bw, bh), Image.Resampling.LANCZOS)
     synth_arr = np.asarray(synth_img, dtype=np.float32)
 
-    # Build a soft elliptical mask confined strictly to the lower-face speaking zone.
-    mask_img = Image.new("L", (bw, bh), 0)
-    draw = ImageDraw.Draw(mask_img)
-    pad_x = max(2, int(round(bw * 0.13)))
-    top_y = max(1, int(round(bh * lower_face_start)))
-    bot_y = max(top_y + 2, int(round(bh * 0.93)))
-    draw.ellipse((pad_x, top_y, max(pad_x + 2, bw - pad_x), bot_y), fill=255)
-    blur_radius = max(2.0, min(bw, bh) * float(feather_ratio))
-    mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
-
-    # Zero out upper-face lock zone (eyes/forehead) and outer 2px border so edges stay seamless.
-    mask_arr = np.asarray(mask_img, dtype=np.float32) / 255.0
-    upper_lock_y = int(round(bh * 0.28))
-    if upper_lock_y > 0:
-        mask_arr[:upper_lock_y, :] = 0.0
-    if bw > 6 and bh > 6:
-        mask_arr[:2, :] = 0.0
-        mask_arr[-2:, :] = 0.0
-        mask_arr[:, :2] = 0.0
-        mask_arr[:, -2:] = 0.0
+    # The feathered lower-face mask depends only on crop dimensions: build it
+    # once per (bw, bh) instead of re-blurring a fresh mask for every frame.
+    cache_key = (bw, bh, float(feather_ratio), float(lower_face_start))
+    mask_arr = _BLEND_MASK_CACHE.get(cache_key)
+    if mask_arr is None:
+        mask_img = Image.new("L", (bw, bh), 0)
+        draw = ImageDraw.Draw(mask_img)
+        pad_x = max(2, int(round(bw * 0.13)))
+        top_y = max(1, int(round(bh * lower_face_start)))
+        bot_y = max(top_y + 2, int(round(bh * 0.93)))
+        draw.ellipse((pad_x, top_y, max(pad_x + 2, bw - pad_x), bot_y), fill=255)
+        blur_radius = max(2.0, min(bw, bh) * float(feather_ratio))
+        mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
+        # Zero out upper-face lock zone (eyes/forehead) and outer 2px border so edges stay seamless.
+        mask_arr = np.asarray(mask_img, dtype=np.float32) / 255.0
+        upper_lock_y = int(round(bh * 0.28))
+        if upper_lock_y > 0:
+            mask_arr[:upper_lock_y, :] = 0.0
+        if bw > 6 and bh > 6:
+            mask_arr[:2, :] = 0.0
+            mask_arr[-2:, :] = 0.0
+            mask_arr[:, :2] = 0.0
+            mask_arr[:, -2:] = 0.0
+        if len(_BLEND_MASK_CACHE) < 32:
+            _BLEND_MASK_CACHE[cache_key] = mask_arr
     alpha = mask_arr[:, :, None]
 
     out = base.copy()
@@ -681,8 +689,10 @@ class MuseTalkRuntime:
                         bboxes = []
                         last_box = first_bbox
                         for idx, fr in enumerate(frames):
-                            # Track smoothly every 3rd frame for moving AI Cinema subjects.
-                            if idx % 3 == 0:
+                            # Track every 12th frame (0.5s): seated loop plates move
+                            # slowly, and mediapipe detection per 3rd frame dominated
+                            # CPU time on moving-video sources. Last box carries between.
+                            if idx % 12 == 0:
                                 detected = detect_frontal_face_bbox(fr, bbox_shift=int(job["bbox_shift"]))
                                 if detected is not None:
                                     last_box = detected

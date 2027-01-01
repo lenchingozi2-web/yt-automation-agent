@@ -35,7 +35,10 @@ DEFAULT_LIPSYNC_FPS = 25
 MIN_LIPSYNC_WINDOW_SEC = 0.25
 MIN_SPEECH_RMS = 0.002
 # Small batches: one timed-out mega-batch previously discarded every turn (21/21 fallback, $0).
-MAX_BATCH_SIZE = 8
+# 4 clips/call: moving-video MuseTalk sources (per-frame VAE encodes) are far
+# heavier than the old static-image turns, so an 8-clip call could exceed the
+# Modal execution timeout and lose every clip in it. Two calls run concurrently.
+MAX_BATCH_SIZE = 4
 MAX_HTTP_RETRIES = 3
 MAX_TURN_RETRIES = 2
 TRANSIENT_STATUS_CODES = frozenset({408, 429, 502, 503, 504})
@@ -674,15 +677,22 @@ def lipsync_turn_windows(
     def _dispatch_batch(job_payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # Poll budget scales with batch size: cold start + per-clip render/download time.
         # Must stay ahead of the Modal function's own execution timeout (1200s).
-        budget = float(max_poll_seconds) if max_poll_seconds and max_poll_seconds > 0 else min(1800.0, 300.0 + 150.0 * len(job_payloads))
+        budget = float(max_poll_seconds) if max_poll_seconds and max_poll_seconds > 0 else min(1500.0, 240.0 + 200.0 * len(job_payloads))
         call_id = client.submit(job_payloads)
+        print(f"[podcast:lipsync] submitted {len(job_payloads)} clip(s) call={call_id} poll_budget={budget:.0f}s", flush=True)
         deadline = time.monotonic() + budget
+        polls = 0
         while True:
             try:
-                return client.status(call_id)
+                results = client.status(call_id)
+                print(f"[podcast:lipsync] call={call_id} completed after {budget - (deadline - time.monotonic()):.0f}s with {len(results)} result(s)", flush=True)
+                return results
             except TimeoutError:
                 if time.monotonic() >= deadline:
-                    raise LipsyncError(f"MuseTalk Modal batch timed out after {budget:.0f}s ({len(job_payloads)} clip(s)).")
+                    raise LipsyncError(f"MuseTalk batch timed out after {budget:.0f}s ({len(job_payloads)} clip(s)).")
+                polls += 1
+                if polls % 20 == 0:
+                    print(f"[podcast:lipsync] call={call_id} still running ({polls} polls, {budget - (deadline - time.monotonic()):.0f}s elapsed)", flush=True)
                 time.sleep(poll_seconds)
 
     print(f"[podcast:lipsync] runner: {len(pending)} pending window(s), reserving budget", flush=True)
