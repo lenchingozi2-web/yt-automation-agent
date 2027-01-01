@@ -674,10 +674,13 @@ def lipsync_turn_windows(
             out_key,
         )
 
-    def _dispatch_batch(job_payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _dispatch_batch(job_payloads: list[dict[str, Any]], budget_cap: float = 0.0) -> list[dict[str, Any]]:
         # Poll budget scales with batch size: cold start + per-clip render/download time.
-        # Must stay ahead of the Modal function's own execution timeout (1200s).
+        # Must stay ahead of the Modal function's own execution timeout (1200s),
+        # and never exceed the runner's overall wall-clock cap (see below).
         budget = float(max_poll_seconds) if max_poll_seconds and max_poll_seconds > 0 else min(1500.0, 240.0 + 200.0 * len(job_payloads))
+        if budget_cap and budget_cap > 0:
+            budget = min(budget, float(budget_cap))
         call_id = client.submit(job_payloads)
         print(f"[podcast:lipsync] submitted {len(job_payloads)} clip(s) call={call_id} poll_budget={budget:.0f}s", flush=True)
         deadline = time.monotonic() + budget
@@ -716,7 +719,14 @@ def lipsync_turn_windows(
                 break
             reserved.append((entry, res_id))
 
-    print(f"[podcast:lipsync] runner: {len(reserved)} reserved, budget_cap={budget_cap_reached}", flush=True)
+    # Overall wall-clock cap for the whole lip-sync stage. Modal cold starts /
+    # GPU queues can otherwise hold a render for tens of minutes per batch
+    # (measured: 1500s+ poll timeouts, $0 rendered, on 2027-01-01). The render
+    # must always finish: batches that cannot complete inside the cap fall
+    # back to the moving loop-plate visuals with the exact error recorded.
+    overall_budget_s = max(300.0, min(900.0, 180.0 + 20.0 * len(reserved))) if reserved else 0.0
+    overall_deadline = time.monotonic() + overall_budget_s
+    print(f"[podcast:lipsync] runner: {len(reserved)} reserved, budget_cap={budget_cap_reached}, overall_lipsync_budget={overall_budget_s:.0f}s", flush=True)
     batches: list[list[tuple[dict[str, Any], str | None]]] = [
         reserved[start:start + MAX_BATCH_SIZE] for start in range(0, len(reserved), MAX_BATCH_SIZE)
     ]
@@ -737,10 +747,16 @@ def lipsync_turn_windows(
         results: list[dict[str, Any]] | None = None
         if runnable:
             payloads = [job for _, job, _, _ in runnable]
+            remaining_s = overall_deadline - time.monotonic()
+            if remaining_s < 30.0:
+                batch_warnings.append(f"MuseTalk batch {batch_no} skipped: overall lip-sync budget exhausted ({len(payloads)} clip(s) use fallback visuals).")
+                for entry, _, _, res_id in runnable:
+                    outcomes.append({"entry": entry, "res_id": res_id, "kind": "failed", "gpu_sec": 0.0, "cost_usd": 0.0, "clip_path": None, "warning": None})
+                return {"outcomes": outcomes, "warnings": batch_warnings, "elapsed": time.monotonic() - started}
             dispatch_started = time.monotonic()
             print(f"[podcast:lipsync] batch {batch_no}: dispatching {len(payloads)} clip(s)", flush=True)
             try:
-                results = _dispatch_batch(payloads)
+                results = _dispatch_batch(payloads, budget_cap=remaining_s)
             except Exception as error:
                 # Retry once ONLY on fast, non-timeout failures (cold-container spawn issues).
                 # A timeout already burned the full poll budget; the old warm-retry re-ran the
@@ -749,7 +765,7 @@ def lipsync_turn_windows(
                 if fast_fail:
                     batch_warnings.append(f"MuseTalk batch {batch_no} first attempt failed fast ({_sanitize_error_detail(str(error))}); retrying once.")
                     try:
-                        results = _dispatch_batch(payloads)
+                        results = _dispatch_batch(payloads, budget_cap=max(30.0, overall_deadline - time.monotonic()))
                     except Exception as retry_error:
                         batch_warnings.append(f"MuseTalk batch {batch_no} failed ({_sanitize_error_detail(str(retry_error))}); fell back to Phase 2 visuals.")
                         results = None
