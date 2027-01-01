@@ -32,7 +32,8 @@ MUSETALK_COLD_START_SECONDS = 18.0
 DEFAULT_LIPSYNC_FPS = 25
 MIN_LIPSYNC_WINDOW_SEC = 0.25
 MIN_SPEECH_RMS = 0.002
-MAX_BATCH_SIZE = 24
+# Small batches: one timed-out mega-batch previously discarded every turn (21/21 fallback, $0).
+MAX_BATCH_SIZE = 8
 MAX_HTTP_RETRIES = 3
 MAX_TURN_RETRIES = 2
 TRANSIENT_STATUS_CODES = frozenset({408, 429, 502, 503, 504})
@@ -539,7 +540,7 @@ def lipsync_turn_windows(
     bucket: str | None = None,
     ffprobe: Callable[..., Any] = subprocess.run,
     poll_seconds: float = 1.5,
-    max_poll_seconds: float = 300.0,
+    max_poll_seconds: float = 0.0,
 ) -> dict[str, Any]:
     """Lip-sync a sequence of prepared speaking windows with caching, budget enforcement, and graceful fallback.
 
@@ -664,14 +665,17 @@ def lipsync_turn_windows(
         )
 
     def _dispatch_batch(job_payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # Poll budget scales with batch size: cold start + per-clip render/download time.
+        # A flat 300s cap timed out a 21-clip batch on a cold container and lost every turn.
+        budget = float(max_poll_seconds) if max_poll_seconds and max_poll_seconds > 0 else min(1800.0, 300.0 + 150.0 * len(job_payloads))
         call_id = client.submit(job_payloads)
-        deadline = time.monotonic() + max_poll_seconds
+        deadline = time.monotonic() + budget
         while True:
             try:
                 return client.status(call_id)
             except TimeoutError:
                 if time.monotonic() >= deadline:
-                    raise LipsyncError("MuseTalk Modal batch timed out.")
+                    raise LipsyncError(f"MuseTalk Modal batch timed out after {budget:.0f}s ({len(job_payloads)} clip(s)).")
                 time.sleep(poll_seconds)
 
     try:
@@ -705,11 +709,16 @@ def lipsync_turn_windows(
             try:
                 results = _dispatch_batch([job for _, job, _, _ in runnable])
             except Exception as error:
-                for _, _, _, res_id in runnable:
-                    _reconcile_lipsync(db, res_id, 0.0, 0.0, status="failed")
-                fallback_count += len(runnable)
-                warnings.append(f"MuseTalk batch failed ({_sanitize_error_detail(str(error))}); fell back to Phase 2 visuals.")
-                continue
+                # One warm retry: cold-start timeouts commonly succeed once the container is warm.
+                warnings.append(f"MuseTalk batch first attempt failed ({_sanitize_error_detail(str(error))}); retrying once on a warm container.")
+                try:
+                    results = _dispatch_batch([job for _, job, _, _ in runnable])
+                except Exception as retry_error:
+                    for _, _, _, res_id in runnable:
+                        _reconcile_lipsync(db, res_id, 0.0, 0.0, status="failed")
+                    fallback_count += len(runnable)
+                    warnings.append(f"MuseTalk batch failed ({_sanitize_error_detail(str(retry_error))}); fell back to Phase 2 visuals.")
+                    continue
 
             by_id = {str(r.get("turn_id")): r for r in results if isinstance(r, dict)}
             for entry, job_payload, out_key, res_id in runnable:

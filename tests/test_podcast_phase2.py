@@ -165,15 +165,21 @@ class DualHostKokoroEngineTests(unittest.TestCase):
             loaded = json.loads(timeline_path.read_text(encoding="utf-8"))
             self.assertEqual(loaded["engine"], "dual_kokoro")
             self.assertEqual(len(loaded["turns"]), 3)
-            # Verify isolated per-turn WAVs exist and timestamps advance monotonically with natural gaps
+            # Verify isolated per-turn WAVs exist; starts advance monotonically and
+            # quick exchanges overlap (NotebookLM pacing) by at most the 280ms cap.
             prev_end_ms = -1
+            prev_start_ms = -1
             for idx, item in enumerate(loaded["turns"], start=1):
                 self.assertTrue(Path(item["audio_file"]).is_file())
                 self.assertIn(f"turn_{idx:03d}_{item['speaker']}.wav", item["audio_relpath"])
                 self.assertGreater(item["rms_mean"], 0.05)
                 self.assertTrue(len(item["energy_30fps"]) > 10)
-                self.assertGreaterEqual(item["start_ms"], prev_end_ms)
+                self.assertGreater(item["start_ms"], prev_start_ms)
+                self.assertGreaterEqual(item["start_ms"], prev_end_ms - 300)
+                prev_start_ms = item["start_ms"]
                 prev_end_ms = item["end_ms"]
+            # First exchange is a short question -> overlap pacing must engage.
+            self.assertGreater(int(loaded["turns"][0].get("overlap_after_ms") or 0), 0)
 
             ass_path = write_podcast_captions_ass(loaded, work / "captions.ass", width=1920, height=1080)
             ass_text = ass_path.read_text(encoding="utf-8")
@@ -247,9 +253,11 @@ class StrictThreeTierCutawayTests(unittest.TestCase):
         self.assertEqual(by_turn[1]["display_mode"], "popup_callout")
         self.assertEqual(by_turn[2]["tier"], "tier_1_verified")
         self.assertEqual(by_turn[2]["asset_id"], assets[0]["id"])
-        self.assertEqual(by_turn[3]["tier"], "tier_3_studio")
-        self.assertEqual(by_turn[4]["tier"], "tier_3_studio")
-        self.assertEqual(by_turn[5]["tier"], "tier_3_studio")
+        # Zero-mismatch rule: specific concepts with no cleared verified asset get a
+        # programmatic concept card — never the blocked slide, never Pixabay.
+        self.assertEqual(by_turn[3]["tier"], "concept_card")
+        self.assertEqual(by_turn[4]["tier"], "concept_card")
+        self.assertEqual(by_turn[5]["tier"], "concept_card")
         self.assertEqual(res["used_asset_ids"], [assets[0]["id"]])
         # Pixabay must ONLY have been called for Turn 1 (never for medical turns 3, 4, 5!)
         self.assertEqual(len(pix_calls), 1)
@@ -260,7 +268,8 @@ class StrictThreeTierCutawayTests(unittest.TestCase):
             turns, assets, cutaway_mode="verified_only", exclude_restricted=True, pixabay_resolver=fake_pixabay,
         )
         self.assertEqual(len(pix_calls), 0)
-        self.assertEqual(len(res_verified_only["cutaways"]), 1)
+        # 1 verified cutaway + 3 programmatic concept cards (no external asset involved).
+        self.assertEqual(len(res_verified_only["cutaways"]), 4)
 
 
 class BroadcastSafeZoneAndFiltergraphTests(unittest.TestCase):

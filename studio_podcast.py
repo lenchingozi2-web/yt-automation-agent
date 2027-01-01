@@ -20,9 +20,10 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 FPS = 30
 ANALYSIS_RATE = 16000
 _PALETTE = {
-    "warm_studio": ((56, 32, 24), (185, 132, 87)),
-    "obsidian_studio": ((14, 18, 25), (91, 122, 151)),
-    "daylight_loft": ((111, 105, 91), (224, 184, 125)),
+    # Dark cinematic broadcast set: deep charcoal room, warm key light, cool rim accent.
+    "warm_studio": ((13, 15, 19), (202, 158, 96)),
+    "obsidian_studio": ((10, 13, 18), (110, 150, 190)),
+    "daylight_loft": ((34, 33, 30), (214, 184, 125)),
 }
 VALID_BROADCAST_MODES = ("showcase_panel", "popup_callout", "detail_pip")
 
@@ -475,7 +476,16 @@ def direct_cameras_from_turns(
 
         speaker = "host_a" if (speaker_count == 1 or speaker_layout == "solo_host" or turn.get("speaker") != "host_b") else "host_b"
         rms_peak = float(turn.get("rms_peak") or 0.0)
-        base_cam = f"{speaker}_tight" if rms_peak >= 0.45 else f"{speaker}_med"
+        # Two-host wide shot is the anchor; push in only for sustained energetic turns.
+        turn_span = max(0.0, float(turn.get("end_sec", t_start)) - t_start)
+        if speaker_count == 1 or speaker_layout == "solo_host":
+            base_cam = f"{speaker}_tight" if rms_peak >= 0.45 else f"{speaker}_med"
+        elif turn_span > 18.0 and rms_peak >= 0.45:
+            base_cam = f"{speaker}_tight"
+        elif turn_span > 10.0:
+            base_cam = f"{speaker}_med"
+        else:
+            base_cam = "wide"
         if idx == 0 and (t_end - t_start) >= 4.0 and not _active_cutaway(t_start + 1.0):
             # Brief 2.2s establishing two-shot before pushing in on the opening speaker.
             intro_cut = min(t_end - 1.2, t_start + 2.2)
@@ -630,11 +640,29 @@ def _plate(
     base, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
     image = Image.new("RGB", size, base)
     draw = ImageDraw.Draw(image, "RGBA")
-    # Warm slats, practical bokeh, desk edge and vignette form one shared room.
-    for x in range(-width // 20, width + width // 20, max(18, width // 28)):
-        draw.rectangle((x, 0, x + max(5, width // 95), int(height * .82)), fill=(*accent, 42))
-    for x, y, r in [(int(width * .16), int(height * .2), 34), (int(width * .82), int(height * .25), 42), (int(width * .50), int(height * .13), 25)]:
-        draw.ellipse((x - r, y - r, x + r, y + r), fill=(*accent, 85))
+    # Cinematic dark studio backdrop: vertical charcoal gradient with a soft horizon
+    # glow, warm key light from the left and cool rim light from the right (no slats/dots).
+    bands = 48
+    horizon = int(height * 0.58)
+    for band in range(bands):
+        y0 = int(band * height / bands)
+        y1 = int((band + 1) * height / bands) + 1
+        t = band / max(1, bands - 1)
+        glow = max(0.0, 1.0 - abs(t - horizon / height) * 3.2)
+        top = tuple(int(base[c] * (0.72 + 0.10 * t)) for c in range(3))
+        col = tuple(int(top[c] + (accent[c] - top[c]) * glow * 0.10) for c in range(3))
+        draw.rectangle((0, y0, width, y1), fill=col)
+    image = image.convert("RGBA")
+    draw = ImageDraw.Draw(image, "RGBA")
+    glow_layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow_layer)
+    warm_r = max(60, int(width * 0.16))
+    gd.ellipse((int(width * .16) - warm_r, int(height * .34) - warm_r, int(width * .16) + warm_r, int(height * .34) + warm_r), fill=(*accent, 52))
+    cool = (120, 165, 205)
+    cool_r = max(60, int(width * 0.15))
+    gd.ellipse((int(width * .84) - cool_r, int(height * .30) - cool_r, int(width * .84) + cool_r, int(height * .30) + cool_r), fill=(*cool, 40))
+    gd.ellipse((int(width * .50) - int(width * .22), int(height * .46), int(width * .50) + int(width * .22), int(height * .62)), fill=(235, 220, 190, 22))
+    image.alpha_composite(glow_layer.filter(ImageFilter.GaussianBlur(radius=max(18, width // 42))))
 
     portrait = height > width
     both = camera in {"wide", "cutaway"}
@@ -661,6 +689,20 @@ def _plate(
         if is_active:
             fitted = ImageEnhance.Contrast(fitted).enhance(1.04)
         image.paste(fitted, (round(width * cx - fitted.width / 2), round(height * cy - fitted.height / 2)), fitted)
+
+    # Grounded broadcast desk: hosts sit BEHIND the desk edge (their lower frame is
+    # occluded by the desk front) instead of floating as mid-air torso cutouts.
+    desk_top = int(height * (0.72 if portrait else 0.76))
+    desk = Image.new("RGBA", size, (0, 0, 0, 0))
+    dd = ImageDraw.Draw(desk)
+    shadow_h = max(10, int(height * 0.018))
+    dd.rectangle((0, desk_top - shadow_h, width, desk_top + 2), fill=(0, 0, 0, 90))
+    dd.rectangle((0, desk_top, width, height), fill=(16, 18, 22, 246))
+    dd.rectangle((0, desk_top, width, desk_top + max(3, height // 220)), fill=(*accent, 200))
+    seam_step = max(140, width // 6)
+    for seam_x in range(seam_step, width, seam_step):
+        dd.line((seam_x, desk_top + max(6, height // 90), seam_x, height - max(8, height // 60)), fill=(255, 255, 255, 26), width=max(2, width // 900))
+    image.alpha_composite(desk)
 
     if show_title_card:
         bar_top = int(height * (.86 if portrait else .82))
@@ -793,6 +835,53 @@ def _render_host_pip_png(
     tile.alpha_composite(rim)
 
     canvas.alpha_composite(tile, (pad, pad))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_path, format="PNG", optimize=True)
+    return output_path
+
+
+def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], output_path: Path, *, theme: str = "warm_studio") -> Path:
+    """Programmatic dark-glass Concept Callout Card ($0) for beats with no cleared verified asset."""
+    import textwrap
+
+    w, h = _even(card_size[0], 32), _even(card_size[1], 32)
+    _, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
+    pad = 16
+    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle((pad, pad + 5, w - pad, h - pad + 5), radius=18, fill=(4, 7, 12, 165))
+    canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(radius=8)))
+    card = Image.new("RGBA", (w - pad * 2, h - pad * 2), (13, 17, 24, 244))
+    cd = ImageDraw.Draw(card, "RGBA")
+    inner_w, inner_h = card.size
+    cd.rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=18, fill=(13, 17, 24, 244))
+    cd.rectangle((0, 0, inner_w, max(5, inner_h // 48)), fill=(*accent, 230))
+    title = str(cut.get("concept_title") or cut.get("title") or "Key Concept").strip()[:80]
+    bullets = [str(b).strip() for b in (cut.get("concept_bullets") or []) if str(b).strip()][:3]
+    margin = max(18, inner_w // 16)
+    title_size = max(20, min(44, inner_h // 7))
+    title_font = _font(title_size, True)
+    chars = max(16, int((inner_w - margin * 2) / (title_size * 0.58)))
+    y = margin + 6
+    for line in textwrap.wrap(title, width=chars)[:2]:
+        cd.text((margin, y), line, font=title_font, fill=(248, 250, 252, 255))
+        y += int(title_size * 1.25)
+    body_size = max(15, min(30, inner_h // 12))
+    body_font = _font(body_size, False)
+    body_chars = max(18, int((inner_w - margin * 2 - body_size) / (body_size * 0.56)))
+    y += max(6, inner_h // 40)
+    for bullet in bullets:
+        for li, line in enumerate(textwrap.wrap(bullet, width=body_chars)[:3]):
+            prefix = "• " if li == 0 else "  "
+            cd.text((margin, y), prefix + line, font=body_font, fill=(226, 232, 240, 255))
+            y += int(body_size * 1.35)
+        y += int(body_size * 0.45)
+        if y > inner_h - margin - body_size:
+            break
+    mask = Image.new("L", card.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=18, fill=255)
+    card.putalpha(Image.composite(card.getchannel("A"), Image.new("L", card.size, 0), mask))
+    canvas.alpha_composite(card, (pad, pad))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output_path, format="PNG", optimize=True)
     return output_path
@@ -993,11 +1082,12 @@ def _write_concat_video(
         pip_paths: dict[str, Path] = {}
         pip_videos = lipsync_pip_clips or {}
         for idx, cut in enumerate(cutaways or []):
+            is_concept = str(cut.get("source") or "") == "concept_card"
             local_raw = cut.get("local_path")
-            if not local_raw:
+            if not local_raw and not is_concept:
                 continue
-            src_path = Path(str(local_raw))
-            if not src_path.is_file():
+            src_path = Path(str(local_raw)) if local_raw else Path("")
+            if not is_concept and not src_path.is_file():
                 continue
             start = max(0.0, float(cut.get("start", 0.0)))
             end = min(duration, float(cut.get("end", start)))
@@ -1010,7 +1100,13 @@ def _write_concat_video(
             panel = geom["panel"]
             is_video = src_path.suffix.lower() in {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
 
-            if is_video:
+            if is_concept:
+                card_png = tmp_dir / f"concept_{idx:03d}.png"
+                _render_concept_card_png(cut, (panel["w"], panel["h"]), card_png, theme=studio_theme)
+                ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(card_png)]
+                panel_input_idx = next_input
+                next_input += 1
+            elif is_video:
                 ffmpeg_inputs += ["-stream_loop", "-1", "-i", str(src_path)]
                 panel_input_idx = next_input
                 next_input += 1
@@ -1077,8 +1173,17 @@ def _write_concat_video(
             captions_ass=captions_ass,
             lipsync_overlays=lipsync_overlays,
         )
+        # Subtle breathing/head-sway life on static plates: 5% push-in with a slow
+        # sinusoidal crop drift, scaled back to the exact broadcast frame size.
+        # MuseTalk clips (when rendered) overlay animated mouths on top of this.
+        motion_chain = (
+            f"scale='trunc(iw*1.05/2)*2':'trunc(ih*1.05/2)*2',"
+            f"crop='trunc(iw/1.05/2)*2':'trunc(ih/1.05/2)*2':"
+            f"x='(in_w-out_w)/2+3*sin(n*0.057)':y='(in_h-out_h)/2+2*sin(n*0.041)',"
+            f"scale={width}:{height}:flags=lanczos"
+        )
         filter_complex = ";".join([
-            f"[0:v]fps={FPS},{fade_chain},format=yuv420p[base]",
+            f"[0:v]fps={FPS},{motion_chain},{fade_chain},format=yuv420p[base]",
             *overlay_steps,
         ])
 
@@ -1284,6 +1389,7 @@ def render_podcast_studio(
     lipsync_db: Any = None,
     lipsync_cache_dir: Path | None = None,
     lipsync_runner: Callable[..., dict[str, Any]] | None = None,
+    lipsync_status_callback: Callable[[str], None] | None = None,
     **_: Any,
 ) -> Path:
     portrait = ratio == "9:16"
@@ -1382,8 +1488,29 @@ def render_podcast_studio(
                     f"gpu_s={ls_meta['total_gpu_seconds']:.2f} cost=${ls_meta['total_cost_usd']:.4f}",
                     flush=True,
                 )
+                if lipsync_status_callback is not None:
+                    first_warning = str((ls_meta.get("warnings") or [""])[0])[:180]
+                    if int(ls_meta.get("rendered", 0)) == 0 and int(ls_meta.get("fallback_count", 0)) > 0:
+                        status_msg = (
+                            f"MuseTalk lip-sync did not apply: {ls_meta['fallback_count']} turn(s) fell back to studio visuals "
+                            f"(cost $0.00). {first_warning}".strip()
+                        )
+                    else:
+                        status_msg = (
+                            f"MuseTalk lip-sync applied to {ls_meta['rendered']} turn(s) "
+                            f"(${ls_meta['total_cost_usd']:.4f})."
+                        )
+                    try:
+                        lipsync_status_callback(status_msg)
+                    except Exception:
+                        pass
             except Exception as ls_err:
                 print(f"[podcast:lipsync] non-fatal lip-sync error ({ls_err}); falling back to Phase 2 studio visuals.", flush=True)
+                if lipsync_status_callback is not None:
+                    try:
+                        lipsync_status_callback(f"MuseTalk lip-sync unavailable ({str(ls_err)[:160]}); using studio visuals.")
+                    except Exception:
+                        pass
 
         picture = root / "picture.mp4"
         _write_concat_video(

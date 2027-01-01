@@ -49,6 +49,98 @@ _SPECIFIC_MEDICAL_RE = re.compile(
 )
 
 
+# Generic tokens that alone can never justify a visual match (the classic "cell"/"blood" trap).
+_GENERIC_SUBJECT_TOKENS: frozenset[str] = frozenset({
+    "cell", "blood", "tissue", "level", "levels", "pathway", "patient", "body",
+    "work", "works", "block", "blocks", "blocked", "effect", "effects", "drug",
+    "dose", "high", "low", "important", "also", "first", "then", "really",
+})
+
+_ORGAN_SYSTEM_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "pharmacology": ("aspirin", "ibuprofen", "inhibitor", "antagonist", "agonist", "pharmacology", "cyclooxygenase", "cox", "thromboxane", "enzyme inhibitor"),
+    "cardiovascular": ("platelet", "cardiac", "coronary", "artery", "arterial", "endothelial", "myocardial", "heart failure", "hypertension", "atherosclerosis"),
+    "respiratory": ("alveol", "bronchi", "trachea", "pneumonia", "surfactant", "airway", "ventilation", "hypoxia"),
+    "renal": ("kidney", "renal", "nephron", "glomerul", "tubule", "loop of henle"),
+    "hepatic_gastrointestinal": ("liver", "hepatoc", "gastric", "intestinal", "bowel", "pancreatic", "portal"),
+    "endocrine": ("insulin", "thyroid", "adrenal", "diabetes", "hormone", "glucose"),
+    "nervous": ("neuron", "synap", "brain", "cranial", "spinal", "myelin", "schwann"),
+    "hematology": ("anemia", "anemic", "hemoglobin", "haemoglobin", "leukocyt", "leucocyt", "thrombocytopenia"),
+}
+
+_BROAD_BEAT_RE = re.compile(
+    r"\b(?:welcome|in this (?:episode|lesson|video)|let'?s (?:start|begin|explore|unpack)|"
+    r"today we|first,|finally,|in summary|to recap|wrap(?:ping)? up|next episode|coming up)\b",
+    re.IGNORECASE,
+)
+
+
+def _detect_organ_system(text: str) -> str | None:
+    lowered = f" {normalize_phrase(text)} "
+    best: tuple[str, int] | None = None
+    for system, keywords in _ORGAN_SYSTEM_KEYWORDS.items():
+        hits = sum(1 for kw in keywords if kw in lowered)
+        if hits and (best is None or hits > best[1]):
+            best = (system, hits)
+    return best[0] if best else None
+
+
+def beat_visual_intent(text: str, *, cue: str = "") -> dict[str, Any]:
+    """Derive explicit per-beat visual intent: concept, organ system, required subject, mode."""
+    norm = normalize_phrase(text)
+    stems = _meaningful_tokens(norm)
+    required = [s for s in stems if s not in _GENERIC_SUBJECT_TOKENS]
+    specific = is_specific_medical_concept(text) or len(required) >= 2
+    organ = _detect_organ_system(text)
+    # Broad framing beats (welcome/intro/summary) may use Pixabay B-roll — but NEVER on
+    # specific clinical content; the specific-medical regex is the hard guard here.
+    broad = bool(_BROAD_BEAT_RE.search(text or "")) and not is_specific_medical_concept(text)
+    if cue.strip():
+        visual_mode = "verified_asset"
+        concept = cue.strip()
+    elif broad:
+        visual_mode = "pixabay_broad"
+        concept = ""
+    elif specific:
+        visual_mode = "concept_card"
+        concept = " ".join(required[:3])
+    else:
+        visual_mode = "studio_only"
+        concept = ""
+    return {
+        "exact_medical_concept": concept,
+        "organ_system": organ,
+        "required_visual_subject": norm,
+        "required_stems": required,
+        "negative_tags": [],
+        "visual_mode": visual_mode,
+        "is_specific_medical": specific,
+    }
+
+
+def _concept_card_content(text: str, intent: dict[str, Any]) -> tuple[str, list[str]]:
+    title = str(intent.get("exact_medical_concept") or "").strip()
+    if title:
+        # Prefer substantive medical stems for the card headline over filler words.
+        substantive = [s for s in intent.get("required_stems", []) if len(str(s)) >= 6]
+        if substantive:
+            title = " ".join(str(s).title() for s in substantive[:3])
+    if not title:
+        title = " ".join(str(s).title() for s in intent.get("required_stems", [])[:3])
+    title = title[:64] or "Key Concept"
+    stems = set(intent.get("required_stems") or [])
+    bullets: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+", str(text or "")):
+        clean = re.sub(r"\s+", " ", sentence).strip()
+        if not clean:
+            continue
+        sent_stems = set(_meaningful_tokens(normalize_phrase(clean)))
+        if stems & sent_stems:
+            bullets.append(clean[:118])
+        if len(bullets) >= 3:
+            break
+    return title, bullets
+
+
 def normalize_cutaway_mode(value: Any) -> str:
     raw = str(value or "").strip().lower()
     if raw == "sparse_cutaways":
@@ -143,6 +235,8 @@ def evaluate_podcast_asset_match(
     verified_only: bool = True,
     exclude_restricted: bool = True,
     min_score: int = 32,
+    beat_organ_system: str | None = None,
+    required_stems: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Deterministically evaluate a podcast_visual_assets record against a turn/query.
 
@@ -186,13 +280,16 @@ def evaluate_podcast_asset_match(
             matched_terms.append(term)
 
     primary_score = 0
+    strong_match = False
     for concept in asset.get("primary_concepts") or []:
         strength = _term_overlap_strength(norm_query, query_stems, concept)
         if strength == "exact":
             primary_score += 42
+            strong_match = True
             _add(str(concept), "primary_concepts")
         elif strength == "all_tokens":
             primary_score += 36
+            strong_match = True
             _add(str(concept), "primary_concepts")
         elif strength == "partial":
             primary_score += 18
@@ -204,9 +301,11 @@ def evaluate_podcast_asset_match(
         strength = _term_overlap_strength(norm_query, query_stems, syn)
         if strength == "exact":
             synonym_score += 30
+            strong_match = True
             _add(str(syn), "synonyms")
         elif strength == "all_tokens":
             synonym_score += 25
+            strong_match = True
             _add(str(syn), "synonyms")
         elif strength == "partial":
             synonym_score += 12
@@ -258,6 +357,19 @@ def evaluate_podcast_asset_match(
         if "exam_notes" not in matched_fields:
             matched_fields.append("exam_notes")
 
+    # Strict relevance gate: partial/generic-word overlap alone can NEVER pass.
+    # Requires a strong (exact/full-token) concept or synonym match, a cleared score
+    # floor, organ-system agreement when both sides are known, and genuine depiction
+    # of the beat's required subject in the asset's title/caption/concepts.
+    if not strong_match:
+        return {
+            "asset": asset,
+            "eligible": False,
+            "score": score,
+            "rejected_reason": "no_strong_concept_match",
+            "matched_terms": matched_terms,
+            "matched_fields": matched_fields,
+        }
     if score < min_score:
         return {
             "asset": asset,
@@ -267,6 +379,32 @@ def evaluate_podcast_asset_match(
             "matched_terms": matched_terms,
             "matched_fields": matched_fields,
         }
+    asset_organ = _detect_organ_system(str(asset.get("organ_system") or ""))
+    if beat_organ_system and asset_organ and beat_organ_system != asset_organ:
+        return {
+            "asset": asset,
+            "eligible": False,
+            "score": score,
+            "rejected_reason": "organ_system_mismatch",
+            "matched_terms": matched_terms,
+            "matched_fields": matched_fields,
+        }
+    required = [s for s in (required_stems or []) if s not in _GENERIC_SUBJECT_TOKENS]
+    if len(required) >= 2:
+        depict_text = " ".join(
+            str(asset.get(field) or "")
+            for field in ("title", "caption_label")
+        ) + " " + " ".join(str(x) for x in (asset.get("primary_concepts") or [])) + " " + " ".join(str(x) for x in (asset.get("synonyms") or []))
+        depict_stems = set(_meaningful_tokens(normalize_phrase(depict_text)))
+        if len(set(required) & depict_stems) < 2 and "primary_concepts" not in matched_fields:
+            return {
+                "asset": asset,
+                "eligible": False,
+                "score": score,
+                "rejected_reason": "subject_not_depicted",
+                "matched_terms": matched_terms,
+                "matched_fields": matched_fields,
+            }
 
     return {
         "asset": asset,
@@ -348,6 +486,13 @@ def resolve_podcast_cutaways(
         speaker = "host_b" if turn.get("speaker") == "host_b" else "host_a"
         cue = str(turn.get("asset_cue") or "").strip()
         turn_display = normalize_display_mode(turn.get("display_mode"), base_display)
+        intent = beat_visual_intent(text, cue=cue)
+        intent_summary = {
+            "exact_medical_concept": intent["exact_medical_concept"],
+            "organ_system": intent["organ_system"],
+            "required_stems": intent["required_stems"][:6],
+            "visual_mode": intent["visual_mode"],
+        }
 
         if duration < 1.8:
             decisions.append({"turn_index": turn_index, "tier": "tier_3_studio", "reason": "turn too short for cutaway"})
@@ -385,6 +530,8 @@ def resolve_podcast_cutaways(
                     verified_only=True,
                     exclude_restricted=exclude_restricted,
                     min_score=min_score,
+                    beat_organ_system=intent["organ_system"],
+                    required_stems=intent["required_stems"],
                 )
                 if ev["eligible"]:
                     candidates.append(ev)
@@ -433,10 +580,12 @@ def resolve_podcast_cutaways(
             decisions.append({
                 "turn_index": turn_index,
                 "tier": "tier_1_verified",
+                "fallback_mode": "verified_asset",
                 "asset_id": asset_id,
                 "display_mode": turn_display,
                 "score": chosen_score,
                 "reason": chosen_reason,
+                "intent": intent_summary,
             })
             continue
 
@@ -447,9 +596,16 @@ def resolve_podcast_cutaways(
             and pixabay_resolver is not None
             and duration >= 3.5
             and (start_sec - last_pixabay_end) >= 12.0
+            and intent["visual_mode"] == "pixabay_broad"
             and not is_specific_medical_concept(text)
         ):
-            pix = pixabay_resolver(text)
+            broad_query = (
+                "medical laboratory" if re.search(r"\b(?:lab|laboratory|microscope)\b", text, re.I)
+                else "hospital corridor" if re.search(r"\b(?:hospital|clinic|ward)\b", text, re.I)
+                else "doctor consultation" if re.search(r"\b(?:doctor|physician)\b", text, re.I)
+                else "medical discussion"
+            )
+            pix = pixabay_resolver(broad_query)
             if pix and (pix.get("local_path") or pix.get("url")):
                 cut_start = round(start_sec + 0.4, 3)
                 cut_len = min(5.5, max(3.0, duration - 0.7))
@@ -474,10 +630,48 @@ def resolve_podcast_cutaways(
                     decisions.append({
                         "turn_index": turn_index,
                         "tier": "tier_2_pixabay",
+                        "fallback_mode": "pixabay_broad",
                         "display_mode": "popup_callout",
-                        "reason": "broad framing beat contextual B-roll",
+                        "reason": f"broad framing beat contextual B-roll (query: {broad_query})",
+                        "intent": intent_summary,
                     })
                     continue
+
+        # Zero-mismatch fallback: specific concept with no cleared verified asset ->
+        # programmatic Concept Callout Card (never a low-score asset, never random Pixabay).
+        if mode != "hosts_only" and duration >= 3.5 and intent["visual_mode"] == "concept_card":
+            concept_title, concept_bullets = _concept_card_content(text, intent)
+            cut_start = round(start_sec + min(0.25, duration * 0.08), 3)
+            cut_end = round(min(end_sec, max(cut_start + 1.6, end_sec - 0.15)), 3)
+            if cut_end - cut_start >= 1.6:
+                cutaways.append({
+                    "tier": 3,
+                    "source": "concept_card",
+                    "asset_id": None,
+                    "r2_key": None,
+                    "local_path": None,
+                    "title": concept_title,
+                    "caption_label": concept_title,
+                    "concept_title": concept_title,
+                    "concept_bullets": concept_bullets,
+                    "display_mode": turn_display,
+                    "speaker": speaker,
+                    "turn_index": turn_index,
+                    "start": cut_start,
+                    "end": cut_end,
+                    "score": 0,
+                })
+                decisions.append({
+                    "turn_index": turn_index,
+                    "tier": "concept_card",
+                    "fallback_mode": "concept_card",
+                    "asset_id": None,
+                    "display_mode": turn_display,
+                    "score": 0,
+                    "reason": "no verified asset cleared the strict gate — programmatic concept card (zero-mismatch rule)",
+                    "intent": intent_summary,
+                })
+                continue
 
         # Tier 3: Live Studio Anchor (no overlay; stay on dynamic studio cameras)
         reason = (
@@ -485,7 +679,7 @@ def resolve_podcast_cutaways(
             if is_specific_medical_concept(text)
             else "no strict visual match — live studio anchor"
         )
-        decisions.append({"turn_index": turn_index, "tier": "tier_3_studio", "reason": reason})
+        decisions.append({"turn_index": turn_index, "tier": "tier_3_studio", "fallback_mode": "studio_only", "asset_id": None, "reason": reason, "intent": intent_summary})
 
     return {
         "cutaways": cutaways,

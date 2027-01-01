@@ -86,7 +86,7 @@ export async function POST(request: Request) {
       await recentTitles(client),
       story,
       podcastMode || ((customCreation || aiCinemaMode) && body.skip_source_verification === true),
-      podcastMode ? { softEvidenceCheck: true, onWarning: (message) => researchWarnings.push(message) } : undefined,
+      podcastMode ? { softEvidenceCheck: true, podcastDialogue: true, onWarning: (message) => researchWarnings.push(message) } : undefined,
     ),
       thumbnail_mode: thumbnailMode,
       custom_creation: body.custom_creation === true || body.podcast_mode === true,

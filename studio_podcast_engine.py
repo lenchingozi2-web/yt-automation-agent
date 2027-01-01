@@ -52,10 +52,14 @@ def validate_podcast_voice(voice: Any, fallback: str) -> str:
     return fallback if fallback in VOICE_ALLOWLIST else DEFAULT_HOST_A_VOICE
 
 
-def _extract_cues(raw_text: str) -> tuple[str, str | None, str | None]:
-    """Extract optional `[ASSET: ...]` and `[DISPLAY: ...]` cues and strip them from spoken text."""
+_INTERRUPT_RE = re.compile(r"\[\s*(?:interrupt|overlap)\s*\]", re.IGNORECASE)
+
+
+def _extract_cues(raw_text: str) -> tuple[str, str | None, str | None, bool]:
+    """Extract optional `[ASSET: ...]`, `[DISPLAY: ...]`, and `[interrupt]` cues; strip from spoken text."""
     asset_cue: str | None = None
     display_mode: str | None = None
+    interrupt = bool(_INTERRUPT_RE.search(raw_text or ""))
 
     def _on_asset(match: re.Match[str]) -> str:
         nonlocal asset_cue, display_mode
@@ -78,8 +82,9 @@ def _extract_cues(raw_text: str) -> tuple[str, str | None, str | None]:
 
     cleaned = _ASSET_CUE_RE.sub(_on_asset, raw_text)
     cleaned = _DISPLAY_CUE_RE.sub(_on_display, cleaned)
+    cleaned = _INTERRUPT_RE.sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned, asset_cue, display_mode
+    return cleaned, asset_cue, display_mode, interrupt
 
 
 def _normalize_speaker(raw: Any, *, host_a_name: str, host_b_name: str, speaker_count: int = 2) -> str | None:
@@ -91,9 +96,9 @@ def _normalize_speaker(raw: Any, *, host_a_name: str, host_b_name: str, speaker_
     token = re.sub(r"\s+", " ", token)
     a_norm = re.sub(r"\s+", " ", host_a_name.strip().lower())
     b_norm = re.sub(r"\s+", " ", host_b_name.strip().lower())
-    if token in {"host_a", "host a", "hosta", "speaker a", "speaker_a", "speaker 1", "host 1", "a", "male", a_norm}:
+    if token in {"host_a", "host a", "host-a", "hosta", "speaker a", "speaker_a", "speaker 1", "host 1", "a", "male", a_norm}:
         return "host_a"
-    if token in {"host_b", "host b", "hostb", "speaker b", "speaker_b", "speaker 2", "host 2", "b", "female", b_norm}:
+    if token in {"host_b", "host b", "host-b", "hostb", "speaker b", "speaker_b", "speaker 2", "host 2", "b", "female", b_norm}:
         return "host_b"
     if a_norm and token.startswith(a_norm + " "):
         return "host_a"
@@ -128,7 +133,7 @@ def parse_podcast_dialogue(
             raw_text = str(item.get("text") or item.get("narration") or "").strip()
             if not raw_text:
                 continue
-            spoken, inline_asset, inline_display = _extract_cues(raw_text)
+            spoken, inline_asset, inline_display, inline_interrupt = _extract_cues(raw_text)
             if not spoken:
                 continue
             speaker = _normalize_speaker(
@@ -145,6 +150,7 @@ def parse_podcast_dialogue(
                 "text": spoken,
                 "asset_cue": explicit_asset,
                 "display_mode": display_mode,
+                "interrupt": bool(inline_interrupt or item.get("interrupt")),
             })
     else:
         # Assemble text lines either from a raw string or scene narration list.
@@ -165,6 +171,10 @@ def parse_podcast_dialogue(
                 [
                     "HOST_A",
                     "HOST_B",
+                    "HOST A",
+                    "HOST B",
+                    "Host-A",
+                    "Host-B",
                     "Host A",
                     "Host B",
                     "Speaker A",
@@ -209,16 +219,17 @@ def parse_podcast_dialogue(
                     current_speaker = who
                     if not text_part:
                         continue
-                    spoken, asset_cue, display_mode = _extract_cues(text_part)
+                    spoken, asset_cue, display_mode, interrupt = _extract_cues(text_part)
                     if spoken:
                         raw_turns.append({
                             "speaker": current_speaker,
                             "text": spoken,
                             "asset_cue": asset_cue,
                             "display_mode": display_mode,
+                            "interrupt": interrupt,
                         })
                 else:
-                    spoken, asset_cue, display_mode = _extract_cues(text_part)
+                    spoken, asset_cue, display_mode, interrupt = _extract_cues(text_part)
                     if not spoken:
                         continue
                     if raw_turns and raw_turns[-1]["speaker"] == current_speaker:
@@ -227,12 +238,15 @@ def parse_podcast_dialogue(
                             raw_turns[-1]["asset_cue"] = asset_cue
                         if display_mode and not raw_turns[-1]["display_mode"]:
                             raw_turns[-1]["display_mode"] = display_mode
+                        if interrupt:
+                            raw_turns[-1]["interrupt"] = True
                     else:
                         raw_turns.append({
                             "speaker": current_speaker,
                             "text": spoken,
                             "asset_cue": asset_cue,
                             "display_mode": display_mode,
+                            "interrupt": interrupt,
                         })
         else:
             # Unlabeled scenes/paragraphs: split into clean alternating host turns.
@@ -243,7 +257,7 @@ def parse_podcast_dialogue(
                     if chunk:
                         paragraphs.append(chunk)
             for idx, para in enumerate(paragraphs):
-                spoken, asset_cue, display_mode = _extract_cues(para)
+                spoken, asset_cue, display_mode, interrupt = _extract_cues(para)
                 if not spoken:
                     continue
                 speaker = "host_a" if effective_count == 1 or idx % 2 == 0 else "host_b"
@@ -252,6 +266,7 @@ def parse_podcast_dialogue(
                     "text": spoken,
                     "asset_cue": asset_cue,
                     "display_mode": display_mode,
+                    "interrupt": interrupt,
                 })
 
     turns: list[dict[str, Any]] = []
@@ -266,6 +281,7 @@ def parse_podcast_dialogue(
             "text": entry["text"],
             "asset_cue": entry.get("asset_cue"),
             "display_mode": entry.get("display_mode"),
+            "interrupt": bool(entry.get("interrupt")),
         })
     return turns
 
@@ -295,6 +311,38 @@ def conversational_gap_ms(
     else:
         base = 230 + jitter
     return max(150, min(380, int(base)))
+
+
+def turn_pacing_ms(
+    current_turn: dict[str, Any],
+    next_turn: dict[str, Any] | None,
+    *,
+    turn_index: int = 1,
+) -> int:
+    """NotebookLM-style pacing between turns: negative = overlap, positive = silence gap (ms).
+
+    Quick exchanges and explicit `[interrupt]` turns overlap (-120..-280 ms) with the previous
+    speaker ducked underneath; backchannels land on top of the tail; long explanatory turns
+    keep only a short breath gap instead of dead air.
+    """
+    if next_turn is None:
+        return 0
+    cur_words = len(str(current_turn.get("text") or "").split())
+    next_words = len(str(next_turn.get("text") or "").split())
+    same_speaker = current_turn.get("speaker") == next_turn.get("speaker")
+    jitter = int(hashlib.sha256(f"pace:{turn_index}:{cur_words}:{next_words}".encode("utf-8")).hexdigest()[:2], 16) % 41
+    cur_text = str(current_turn.get("text") or "").strip()
+    if next_turn.get("interrupt") and not same_speaker:
+        return -(225 + jitter)  # -225..-265 ms interruption overlap
+    if not same_speaker and next_words <= 5:
+        return -(150 + jitter)  # backchannel volley over the tail
+    if not same_speaker and (cur_text.endswith("?") or cur_words <= 10):
+        return -(120 + jitter)  # fast question/answer volley
+    if same_speaker:
+        return 90 + jitter  # continuation breath
+    if cur_words >= 32 and next_words >= 20:
+        return 140 + jitter  # long explanation -> long answer: short breath, no dead air
+    return 130 + jitter
 
 
 def _read_wav_mono_float(path: Path) -> tuple[np.ndarray, int]:
@@ -371,13 +419,19 @@ def write_podcast_captions_ass(
     *,
     width: int,
     height: int,
-    max_words_per_line: int = 6,
+    max_words_per_line: int = 5,
 ) -> Path:
-    """Write turn-accurate synced ASS captions anchored safely in the bottom caption zone."""
+    """Write turn-accurate synced ASS captions anchored safely in the bottom caption zone.
+
+    Lines are capped by BOTH word count (2-5 per beat) and an estimated pixel-width budget
+    derived from the frame width minus side margins, so long medical terms can never clip
+    off the left/right edges on 9:16 or 16:9.
+    """
     portrait = height > width
-    font_size = 60 if portrait else 50
+    font_size = 58 if portrait else 46
     margin_v = 300 if portrait else 100
-    margin_lr = 70 if portrait else 96
+    margin_lr = 64 if portrait else 150
+    max_chars_per_line = max(14, int((width - margin_lr * 2) / (font_size * 0.60)))
 
     header = "\n".join([
         "[Script Info]",
@@ -401,19 +455,48 @@ def write_podcast_captions_ass(
         style = "HostA" if turn.get("speaker") == "host_a" else "HostB"
         timings = turn.get("word_timings") or []
         if timings:
-            for offset in range(0, len(timings), max_words_per_line):
-                chunk = timings[offset : offset + max_words_per_line]
-                start = float(chunk[0][0])
-                end = max(start + 0.12, float(chunk[-1][1]))
-                line = _escape_ass(" ".join(str(item[2]) for item in chunk))
+            offset = 0
+            while offset < len(timings):
+                chunk_words: list[Any] = []
+                chunk_chars = 0
+                while offset < len(timings) and len(chunk_words) < max_words_per_line:
+                    word = str(timings[offset][2])
+                    extra = len(word) + (1 if chunk_words else 0)
+                    if chunk_words and chunk_chars + extra > max_chars_per_line:
+                        break
+                    chunk_words.append(timings[offset])
+                    chunk_chars += extra
+                    offset += 1
+                if not chunk_words:
+                    break
+                start = float(chunk_words[0][0])
+                end = max(start + 0.12, float(chunk_words[-1][1]))
+                line = _escape_ass(" ".join(str(item[2]) for item in chunk_words))
                 if line:
                     events.append(f"Dialogue: 0,{_ass_timestamp(start)},{_ass_timestamp(end)},{style},,0,0,0,,{line}")
         else:
             start = float(turn.get("start_sec", 0.0))
-            end = max(start + 0.2, float(turn.get("end_sec", start + 0.5)))
-            line = _escape_ass(str(turn.get("text") or ""))
-            if line:
-                events.append(f"Dialogue: 0,{_ass_timestamp(start)},{_ass_timestamp(end)},{style},,0,0,0,,{line}")
+            turn_end = max(start + 0.2, float(turn.get("end_sec", start + 0.5)))
+            words = str(turn.get("text") or "").split()
+            cursor = start
+            idx = 0
+            while idx < len(words):
+                line_words: list[str] = []
+                line_chars = 0
+                while idx < len(words) and len(line_words) < max_words_per_line:
+                    extra = len(words[idx]) + (1 if line_words else 0)
+                    if line_words and line_chars + extra > max_chars_per_line:
+                        break
+                    line_words.append(words[idx])
+                    line_chars += extra
+                    idx += 1
+                if not line_words:
+                    break
+                span = max(0.3, (turn_end - start) * (len(line_words) / max(1, len(words))))
+                line = _escape_ass(" ".join(line_words))
+                if line:
+                    events.append(f"Dialogue: 0,{_ass_timestamp(cursor)},{_ass_timestamp(min(turn_end, cursor + span))},{style},,0,0,0,,{line}")
+                cursor += span
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(header + "\n" + "\n".join(events) + "\n", encoding="utf-8")
@@ -451,9 +534,7 @@ def synthesize_dual_host_turns(
     voice_b = validate_podcast_voice(host_b_voice, DEFAULT_HOST_B_VOICE)
 
     target_rate = 24000
-    assembled_chunks: list[np.ndarray] = []
-    timeline_turns: list[dict[str, Any]] = []
-    cursor_samples = 0
+    prepared: list[dict[str, Any]] = []
 
     for idx, raw_turn in enumerate(turns):
         turn_num = idx + 1
@@ -472,59 +553,97 @@ def synthesize_dual_host_turns(
         elif src_rate != target_rate:
             samples = _resample_linear(samples, src_rate, target_rate)
 
-        start_sec = cursor_samples / float(target_rate)
-        duration_sec = samples.size / float(target_rate)
-        end_sec = start_sec + duration_sec
         rms_mean, rms_peak, energy_curve = _turn_energy_stats(samples, target_rate, fps=30)
+        prepared.append({
+            "turn_num": turn_num,
+            "raw_turn": raw_turn,
+            "speaker": speaker,
+            "voice": voice,
+            "text": text,
+            "turn_wav": turn_wav,
+            "turn_filename": turn_filename,
+            "samples": samples,
+            "word_marks": word_marks or [],
+            "rms_mean": rms_mean,
+            "rms_peak": rms_peak,
+            "energy_curve": energy_curve,
+        })
 
+    if not prepared:
+        raise ValueError("No spoken dialogue turns could be synthesized.")
+
+    # Placement pass: negative pacing overlaps the next turn over a ducked tail,
+    # positive pacing leaves a short breath gap. Timings are computed AFTER placement
+    # so captions, cameras, lip-sync windows and cutaways stay sample-accurate.
+    placements: list[dict[str, Any]] = []
+    cursor = 0
+    for idx, seg in enumerate(prepared):
+        dur_samples = int(seg["samples"].size)
+        start = cursor
+        end = start + dur_samples
+        nxt = prepared[idx + 1]["raw_turn"] if idx + 1 < len(prepared) else None
+        pacing_ms = turn_pacing_ms(seg["raw_turn"], nxt, turn_index=int(seg["turn_num"])) if nxt is not None else 0
+        overlap_ms = -pacing_ms if pacing_ms < 0 else 0
+        placements.append({**seg, "start_sample": start, "end_sample": end, "pacing_after_ms": pacing_ms, "overlap_after_ms": overlap_ms})
+        cursor = end + int(round(target_rate * (pacing_ms / 1000.0)))
+
+    tail_samples = int(round(target_rate * 0.18))
+    total_samples = max(1, placements[-1]["end_sample"] + tail_samples)
+    joined = np.zeros(total_samples, dtype=np.float32)
+    timeline_turns: list[dict[str, Any]] = []
+    prev_end = 0
+    for seg in placements:
+        samples = seg["samples"]
+        start = int(seg["start_sample"])
+        end = int(seg["end_sample"])
+        overlap_samples = max(0, prev_end - start)
+        if overlap_samples > 0:
+            # Duck the previous tail (1.0 -> 0.35 raised cosine) and fade the new turn in over it.
+            ramp = np.linspace(0.0, 1.0, overlap_samples, endpoint=False, dtype=np.float32)
+            smooth = (0.5 - 0.5 * np.cos(np.pi * ramp)).astype(np.float32)
+            joined[start:prev_end] *= (1.0 - 0.65 * smooth)
+            fade_in = (0.30 + 0.70 * smooth).astype(np.float32)
+            joined[start : start + overlap_samples] += samples[:overlap_samples] * fade_in
+            joined[start + overlap_samples : end] += samples[overlap_samples:]
+        else:
+            joined[start:end] += samples
+        prev_end = end
+
+        start_sec = start / float(target_rate)
+        duration_sec = samples.size / float(target_rate)
+        end_sec = end / float(target_rate)
         shifted_words: list[list[Any]] = []
-        for mark in word_marks or []:
+        for mark in seg["word_marks"]:
             try:
                 a, b, word = float(mark[0]), float(mark[1]), str(mark[2])
                 shifted_words.append([round(start_sec + a, 4), round(start_sec + min(b, duration_sec), 4), word])
             except (IndexError, TypeError, ValueError):
                 continue
-
-        next_turn = turns[idx + 1] if idx + 1 < len(turns) else None
-        gap_ms = conversational_gap_ms(raw_turn, next_turn, turn_index=turn_num)
-        gap_samples = int(round(target_rate * (gap_ms / 1000.0)))
-
-        assembled_chunks.append(samples)
-        cursor_samples += samples.size
-        if gap_samples > 0:
-            assembled_chunks.append(np.zeros(gap_samples, dtype=np.float32))
-            cursor_samples += gap_samples
-
+        raw_turn = seg["raw_turn"]
         timeline_turns.append({
-            "index": turn_num,
-            "speaker": speaker,
-            "speaker_index": 0 if speaker == "host_a" else 1,
-            "speaker_name": str(raw_turn.get("speaker_name") or (host_a_name if speaker == "host_a" else host_b_name)),
-            "voice": voice,
-            "audio_file": str(turn_wav),
-            "audio_relpath": f"turns/{turn_filename}",
-            "text": text,
+            "index": int(seg["turn_num"]),
+            "speaker": seg["speaker"],
+            "speaker_index": 0 if seg["speaker"] == "host_a" else 1,
+            "speaker_name": str(raw_turn.get("speaker_name") or (host_a_name if seg["speaker"] == "host_a" else host_b_name)),
+            "voice": seg["voice"],
+            "audio_file": str(seg["turn_wav"]),
+            "audio_relpath": f"turns/{seg['turn_filename']}",
+            "text": seg["text"],
             "asset_cue": raw_turn.get("asset_cue"),
             "display_mode": raw_turn.get("display_mode"),
+            "interrupt": bool(raw_turn.get("interrupt")),
             "start_sec": round(start_sec, 4),
             "end_sec": round(end_sec, 4),
             "start_ms": int(round(start_sec * 1000)),
             "end_ms": int(round(end_sec * 1000)),
             "duration_sec": round(duration_sec, 4),
-            "pause_after_ms": gap_ms,
-            "rms_mean": rms_mean,
-            "rms_peak": rms_peak,
-            "energy_30fps": energy_curve,
+            "pause_after_ms": int(seg["pacing_after_ms"]) if int(seg["pacing_after_ms"]) > 0 else 0,
+            "overlap_after_ms": int(seg["overlap_after_ms"]),
+            "rms_mean": seg["rms_mean"],
+            "rms_peak": seg["rms_peak"],
+            "energy_30fps": seg["energy_curve"],
             "word_timings": shifted_words,
         })
-
-    if not assembled_chunks:
-        raise ValueError("No spoken dialogue turns could be synthesized.")
-
-    # Clean 180 ms trailing silence pad so final word never clips on container boundary.
-    tail_samples = int(round(target_rate * 0.18))
-    assembled_chunks.append(np.zeros(tail_samples, dtype=np.float32))
-    joined = np.concatenate(assembled_chunks)
     peak = float(np.max(np.abs(joined))) if joined.size else 0.0
     if peak > 0.94:
         joined = joined * (0.94 / peak)

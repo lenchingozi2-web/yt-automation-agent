@@ -2433,7 +2433,16 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
                 ),
             )
             used_asset_ids = list(resolution.get("used_asset_ids") or [])
+            for decision in resolution.get("decisions") or []:
+                print(
+                    f"[podcast:visual] turn={decision.get('turn_index')} mode={decision.get('fallback_mode') or decision.get('tier')} "
+                    f"asset={decision.get('asset_id') or '-'} reason={str(decision.get('reason') or '')[:120]}",
+                    flush=True,
+                )
             for item in resolution.get("cutaways") or []:
+                if str(item.get("source") or "") == "concept_card":
+                    resolved_cutaways.append(item)
+                    continue
                 if item.get("r2_key") and not item.get("local_path"):
                     try:
                         local_file = r2_download_asset(str(item["r2_key"]), directory)
@@ -2469,9 +2478,9 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
         speaker_layout=str(details.get("speaker_layout") or "dynamic_studio"),
         host_a_name=host_a_name,
         host_b_name=host_b_name,
-        show_title_card=details.get("show_title_card") is not False,
+        show_title_card=details.get("show_title_card") is True,
         studio_theme=str(details.get("studio_theme") or "warm_studio"),
-        show_waveform=details.get("show_waveform") is not False,
+        show_waveform=details.get("show_waveform") is True,
         audio_mastering=details.get("audio_mastering") is not False,
         studio_grade=details.get("studio_grade") is not False,
         listener_reactions=details.get("listener_reactions") is not False,
@@ -2479,6 +2488,7 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
         lipsync_video_id=str(video.get("id") or "podcast"),
         lipsync_db=supabase,
         lipsync_cache_dir=directory / "lipsync_cache",
+        lipsync_status_callback=lambda msg: save_fields(supabase, video, progress_note=msg),
     )
     actual_ratio, seconds = verify_render_geometry(final, video_size({"format": ratio}))
     if used_asset_ids:
