@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-31T23:48:00+00:00",
+  "updated_at": "2027-01-01T04:31:33.377263+01:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -39,5 +39,46 @@
     "focus_index": 0,
     "notes": []
   },
-  "run_history": []
+  "run_history": [
+    {
+      "at": "2027-01-01T02:30:00+00:00",
+      "type": "mcp_wiring",
+      "summary": "Wired jarvis_mcp + lenxiq-studio into OpenCode (bridge+global), Codex, Claude, Gemini settings; Antigravity verified intact; DeepSeek/DSH inherits via Claude/Codex subagents. All parsers valid, OpenCode shows both connected. No secret values logged."
+    },
+    {
+      "at": "2027-01-01T03:30:00+00:00",
+      "type": "voice_routing",
+      "summary": "Added strict 2-tier voice routing to JARVIS_BRAIN.md §8 + setup system prompt: fast voice handles greetings/quick/status directly via jarvis_speak; all real work delegated immediately via jarvis_task_start to heavy worker task chat; completion sync via memory/jarvis_state.json + journal. Tool names verified live (67 tools). No secrets logged; pasted API key not stored — rotation advised."
+    },
+    {
+      "at": "2027-01-01T03:09:19+00:00",
+      "type": "voice_routing_verification",
+      "summary": "Verified all 67 jarvis_mcp tools and exact task dispatch/status/result tools; confirmed two-tier routing in JARVIS_BRAIN.md §8 and setup prompt, and added the rule to repo AGENTS.md so OpenCode loads it. Secret input ignored and not stored."
+    },
+    {
+      "at": "2027-01-01T03:10:05+00:00",
+      "type": "heavy_worker_route_selected",
+      "summary": "Verified AntiGem new-chat default was the voice/OpenCode agent, then made all voice Work Path rules explicitly route jarvis_task_start to Codex gpt-6-luna at high effort, preventing work from falling back to the fast voice model. Codex is enabled; Claude currently requires sign-in. No credentials stored."
+    }
+  ],
+  "scheduler": {
+    "enabled": true,
+    "mechanism": "GitHub Actions",
+    "cron_utc": "0 0,4,8,12,16,20 * * *",
+    "timezone": "Africa/Lagos",
+    "slots_wat": [
+      "01:00",
+      "05:00",
+      "09:00",
+      "13:00",
+      "17:00",
+      "21:00"
+    ],
+    "last_run_at": null,
+    "next_run_at": "2027-01-01T05:00:00+01:00",
+    "last_slot": null,
+    "last_status": "configured",
+    "last_run_id": null,
+    "slots": {}
+  }
 }

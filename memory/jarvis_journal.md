@@ -25,3 +25,20 @@
 - Verified live `jarvis_mcp:list_channel_videos` (`ok: true`, `channel_id: UCIVB-T9CEXzJ4W8bImcb-AQ`, `client_id: 13049438132-...`) and `jarvis_mcp:get_video_performance` (`pR09seEZ8DU`, `analytics_status: "ok"`, 393 min watched).
 - Hardened `/api/tts/v1*` endpoints against red client errors: added `GET /api/tts/v1` (health/binding info), `GET /api/tts/v1/models` (OpenAI-compatible list), `GET /api/tts/v1/voices`, `body.text` fallback, `GET` CORS method, and trailing-slash normalization in `cloudflare-entry.js`.
 - Flagged malformed URL spotted in Cloudflare telemetry (`antigravity-client/2.42.0` hitting `/api/mcp](https://lenxiq-studio.lenxiq.workers.dev/api/mcp` → `404`/`308`).
+
+## MCP Wiring Across Agents — 2027-01-01
+- Wired `jarvis_mcp` (local AntiGem bridge) and `lenxiq-studio` (Studio MCP) into every AntiGem agent so switching agents keeps Jarvis tools: OpenCode bridge (`OPENCODE_CONFIG`) + global config, Codex `config.toml`, Claude `~/.claude.json`, Gemini `settings.json`; Antigravity `mcp_config.json` verified already intact.
+- DeepSeek/DSH has no standalone MCP file — its Claude Code/Codex subagents inherit the wired configs above. No MCP definitions were found in SharedPreferences (`jarvis_prefs.xml` etc. hold agent selection only).
+- All files validated with real JSON/TOML parsers; `opencode mcp list` shows both servers connected. No token/header values were printed or journaled.
+- Hard guards unchanged: zero Promotions, no auto Custom Video/AI Cinema, keyless WIF/OIDC, Drive read-only, +60m buffer, thumbnail protection.
+
+## Two-Tier Voice Routing Wired — 2027-01-01
+- Inspected all 67 `jarvis_mcp` tools live. Delegation core recorded in `JARVIS_BRAIN.md` §8 + `docs/JARVIS_ANTIGEM_SETUP.md` §5 prompt: fast voice answers greetings/voice-checks/quick/status directly via `jarvis_speak` (1–2 sentences, no file reads); all coding/deploys/research/Studio jobs get a 1-sentence ack then immediate `jarvis_task_start` (full request as `goal`, worker told to load BRAIN + `memory/` first and update `memory/` before finishing); status via `jarvis_task_list`/`jarvis_task_get` on ask only (no polling, `<jarvis_events>` on completion); results via `jarvis_read_chat(id=task_id, role="assistant", limit=1)`.
+- No standalone OpenCode skill file exists for Jarvis voice — BRAIN (via AGENTS.md) + setup prompt are the loaded files. Hard guards unchanged.
+
+## Voice Routing Verified for OpenCode — 2027-01-01
+- Reconfirmed the live 67-tool `jarvis_mcp` catalog and task handoff names. Kept the strict fast/work/completion rules in `JARVIS_BRAIN.md` §8 and the setup prompt, and added them to repository `AGENTS.md`, which OpenCode loads. Dispatch uses `jarvis_task_start`; no waiting or polling; completion sync requires both Jarvis memory files.
+- No credentials were used, stored, or added to files. Hard guards remain unchanged.
+
+## Heavy Worker Explicitly Selected — 2027-01-01
+- Updated `JARVIS_BRAIN.md` §8, active `AGENTS.md`, and the setup prompt to pass `agent=codex`, `model=gpt-6-luna`, `effort=high` to `jarvis_task_start`; this avoids the app's OpenCode new-chat default routing work back to the fast voice model. Codex is enabled and GPT-6 Luna selected. Claude requires sign-in, so it was not chosen.

@@ -87,8 +87,9 @@ QUEUED → RENDERING → READY → [RENDERING_SHORT for auto_long] → UPLOADED 
 ```
 
 - **Completion Wake-Up:** Cloudflare's `*/10 * * * *` cron (`src/lib/studio-schedule.ts` → `scheduledJarvisWakeup`) detects Jarvis-tagged jobs that finished or failed and fires `repository_dispatch` (`event_type: "jarvis_wakeup"`).
-- **Safety Sweep:** Every 6-hour scheduled run (`0 */6 * * *`) reconciles all active tickets against Studio (`list_queue` / Supabase) before doing new work.
-- **Idempotency:** Every daily slot uses a deterministic slot key (`YYYY-MM-DD:<slot>`) and UUIDv5 job ID. Concurrent or manual runs serialize via GitHub Actions concurrency group `jarvis-autonomous-loop`.
+- **Safety Sweep:** GitHub Actions runs six times daily at `01:00, 05:00, 09:00, 13:00, 17:00, 21:00` Africa/Lagos (`0 0,4,8,12,16,20 * * *` UTC). Every run reconciles all active tickets against Studio (`list_queue` / Supabase) before doing new work.
+- **Completion Logging:** Scheduled runs record the WAT slot, start/finish result, last-run time, next-run time, and task status in `memory/jarvis_state.json`; a journal entry is appended on success or failure.
+- **Idempotency:** Every content slot uses a deterministic slot key (`YYYY-MM-DD:<slot>`) and UUIDv5 job ID. Concurrent or manual runs serialize via GitHub Actions concurrency group `jarvis-autonomous-loop`.
 
 ---
 
@@ -106,3 +107,18 @@ QUEUED → RENDERING → READY → [RENDERING_SHORT for auto_long] → UPLOADED 
 **Before finishing:**
 1. Persist updated state in `memory/jarvis_state.json`.
 2. Append a crisp, human-style note to `memory/jarvis_journal.md` summarizing actions, ticket IDs, metrics/learnings, unmapped files, and next handoff steps.
+
+---
+
+## 8. Two-Tier Voice Routing (Fast Voice -> Heavy Worker)
+
+The Jarvis voice model is a **router, not a worker**. Classify every utterance first:
+
+**Fast Path — handle directly (no task spawn, no project-file reads):** greetings, voice checks ("can you hear me?"), quick questions answerable from context, and status checks. Reply via `jarvis_speak` in 1–2 short spoken sentences. For "how is X going?", call `jarvis_task_get(id)` **once** and summarise — never poll.
+
+**Work Path — delegate immediately:** coding, file editing, debugging, GitHub/Cloudflare deployment, research, multi-step LenxiQ Studio jobs, or anything needing multiple tool calls / over ~1 minute.
+1. `jarvis_speak` one short acknowledgement sentence (e.g. "On it — starting that now.").
+2. Immediately `jarvis_task_start(goal=...)` in its own watched task chat. `goal` = the user's full request verbatim **plus**: "First read `JARVIS_BRAIN.md`, `memory/jarvis_state.json`, `memory/jarvis_journal.md` and enforce all hard guards. Before finishing, update `memory/jarvis_state.json` and append `memory/jarvis_journal.md`." Explicitly route to the heavy worker, not the fast voice model: use `agent="codex"`, `model="gpt-6-luna"`, and `effort="high"` (verified available/selected in AntiGem). Claude currently requires sign-in, so do not route there until connected. Pass a short `title`; set `project` to the active repo when known; pass `manager_id` when available. Start all independent jobs in the same turn. **Never wait or poll** — the app delivers a `<jarvis_events>` message on done / failed / stuck / approval / question.
+3. Follow-ups or corrections to a running task: `jarvis_task_reply`. Task multiple-choice questions: `jarvis_task_answer`. Only for continuing an existing chat's exact work: `jarvis_send_to_chat`. Only when the user names a team/member: `jarvis_teams_send`.
+
+**Completion Sync:** A worker is finished **only after** updating `memory/jarvis_state.json` and appending `memory/jarvis_journal.md`. Jarvis Voice then reports the outcome naturally when asked — summarise from those files (or `jarvis_read_chat(id=task_id, role="assistant", limit=1, max_chars=30000)`), never read verbatim, never invent results.

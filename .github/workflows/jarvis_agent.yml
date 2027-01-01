@@ -1,8 +1,8 @@
 name: Jarvis Autonomous Agent
 on:
   schedule:
-    # Run every 6 hours (4x/day) for ticket sweeps, daily generation, analytics & organic growth research.
-    - cron: '0 */6 * * *'
+    # Six daily runs at 01:00, 05:00, 09:00, 13:00, 17:00, 21:00 WAT (UTC+1).
+    - cron: '0 0,4,8,12,16,20 * * *'
   repository_dispatch:
     # Fired by Cloudflare Studio's */10 cron when a Jarvis-tagged render completes or fails.
     types: [jarvis_wakeup]
@@ -70,6 +70,7 @@ jobs:
           access_token_scopes: https://www.googleapis.com/auth/drive.readonly
 
       - name: Run Jarvis orchestrator (non-blocking)
+        id: orchestrator
         env:
           JARVIS_MODE: ${{ github.event_name == 'repository_dispatch' && 'sweep' || inputs.mode || 'auto' }}
           JARVIS_FORCE_COURSE: ${{ inputs.force_course || '' }}
@@ -86,7 +87,15 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
         run: python3 -m jarvis.orchestrator
 
+      - name: Record scheduled completion status
+        if: always() && github.event_name == 'schedule'
+        env:
+          JARVIS_SCHEDULE_STATUS: ${{ steps.orchestrator.outcome }}
+          JARVIS_SCHEDULE_RUN_ID: ${{ github.run_id }}
+        run: python3 -m jarvis.scheduler_status
+
       - name: Commit updated Jarvis memory back to main
+        if: always()
         run: |
           if git diff --quiet memory/jarvis_state.json memory/jarvis_journal.md; then
             echo "No Jarvis memory changes to commit."
