@@ -97,3 +97,13 @@
 - One-time Wan2.2 pass complete (run 53194245700): 4 seamless loops generated from the seated avatars (new explicit image_url i2v in wan_engine, deployed via modal_deploy action=deploy), crossfade-looped, normalized 1920x1080@24, stored PERMANENTLY under podcast-assets/host-loops/ in lenxiq-custom-assets (never renders/) with manifest.json; every object HeadObject-verified. Successful-run Modal cost $0.0479 (86.7 GPU-s); ~$0.012 from one clip in the failed ffmpeg-missing attempt; first attempt OOM at 1280x704 cost $0 reported. All-in well under the $0.60 ceiling.
 - Compositor wiring (201af1d): loop plates preserve static plate geometry (wide anchor: active speaker speaking loop + listening co-host; med/tight/OTS/lower from speaking loops), desk-front grounding overlay, MuseTalk crops taken from speaking-loop frames, clean fallback to static plates if R2 loops unreachable. Synthetic-loop smoke render passed locally (1920x1080). Podcast FFmpeg suite passes.
 - Next step for Boss Lenchi: run one 60s 16:9 manual Studio test render (lip-sync on) and check Queue progress; unpause by setting production_paused=false in memory/jarvis_state.json when satisfied.
+
+## Run 2027-01-01 21:56 UTC — Anatomical Pathology (scheduled 17:00)
+- Day (Africa/Lagos): 2027-01-01 | Active MB course: Anatomical Pathology | Mode: scheduled
+- WAT slot 17:00: maintenance/review only
+- Production paused — 17:00 channel-hygiene writes skipped.
+
+## Scheduled run 2027-01-01T21:00+0100 — success
+- GitHub Actions scheduled slot finished with status `success`.
+- Last run: 2027-01-01T22:56:58.030111+01:00 | Next run: 2027-01-02T01:00:00+01:00.
+- Run id: 53205656700.

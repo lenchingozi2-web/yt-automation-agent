@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T20:25:00+00:00",
+  "updated_at": "2027-01-01T21:56:58.030111+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -44,7 +44,7 @@
   "metrics_snapshots": {},
   "scheduler": {
     "enabled": true,
-    "mechanism": "GitHub Actions slot dispatch",
+    "mechanism": "GitHub Actions",
     "cron_utc": "0 0,4,8,12,16,20 * * *",
     "timezone": "Africa/Lagos",
     "slots_wat": [
@@ -55,15 +55,24 @@
       "17:00",
       "21:00"
     ],
-    "last_run_at": "2027-01-01T14:53:22.750151+01:00",
-    "next_run_at": "2027-01-01T17:00:00+01:00",
-    "last_slot": "2027-01-01T13:00",
-    "last_status": "completed",
-    "last_run_id": null,
+    "last_run_at": "2027-01-01T22:56:58.030111+01:00",
+    "next_run_at": "2027-01-02T01:00:00+01:00",
+    "last_slot": "2027-01-01T21:00+0100",
+    "last_status": "success",
+    "last_run_id": "53205656700",
     "slots": {
       "2027-01-01T13:00": {
         "status": "completed",
         "finished_at": "2027-01-01T14:53:22.750151+01:00"
+      },
+      "2027-01-01T17:00": {
+        "status": "completed",
+        "finished_at": "2027-01-01T22:56:57.956571+01:00"
+      },
+      "2027-01-01T21:00+0100": {
+        "status": "completed",
+        "finished_at": "2027-01-01T22:56:58.030111+01:00",
+        "run_id": "53205656700"
       }
     },
     "worker": "jarvis.orchestrator (Python/Gemini)",
@@ -140,6 +149,18 @@
       "at": "2027-01-01T20:25:00+00:00",
       "type": "host_loops_generated_pause_live",
       "summary": "production_paused=true live on main. One-time Wan2.2 host loops generated (run 53194245700, $0.0479 successful pass) and stored permanently in R2 podcast-assets/host-loops/ with manifest.json (HeadObject verified). studio_podcast.py composites loops with static-geometry alignment + desk grounding; MuseTalk crops from speaking-loop frames; static fallback intact."
+    },
+    {
+      "at": "2027-01-01T21:56:57.956571+00:00",
+      "day": "2027-01-01",
+      "course": "Anatomical Pathology",
+      "mode": "scheduled",
+      "slot_wat": "17:00",
+      "notes": [
+        "Day (Africa/Lagos): 2027-01-01 | Active MB course: Anatomical Pathology | Mode: scheduled",
+        "WAT slot 17:00: maintenance/review only",
+        "Production paused — 17:00 channel-hygiene writes skipped."
+      ]
     }
   ],
   "production_paused": true,
