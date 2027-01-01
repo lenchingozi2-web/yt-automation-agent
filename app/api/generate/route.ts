@@ -3,7 +3,7 @@ import { normalizeDraft, normalizeVideo, toSafeMessage } from "@/src/lib/studio"
 import { researchedDraft } from "@/src/lib/studio-research";
 import { MAX_VIDEO_SECONDS, validVideoDuration } from "@/src/lib/studio-limits";
 import { getResearchIdea, markBriefingQueued, queueBriefingResearch } from "@/src/lib/studio-briefing";
-import { archivedUpload, dispatchStudioWorker, errorResponse, findVideo, jobIdOf, quotaOf, recentTitles, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
+import { archivedUpload, dispatchStudioWorker, errorResponse, findVideo, jobIdOf, notifyQuotaWarning, quotaOf, recentTitles, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
 import { evaluateModalBudgetGate } from "@/src/lib/studio-ai-budget";
 import { directAiCinema } from "@/src/lib/studio-ai-director";
 import { modalRequestId } from "@/src/lib/studio-ai-request";
@@ -42,7 +42,10 @@ export async function POST(request: Request) {
           video: normalizeVideo(existing), note: dispatch?.note });
       }
       const quota = await quotaOf(client);
-      if (quota.used >= quota.limit) return NextResponse.json({ ok: false, stage: "quota", error: "Daily production allowance reached. You can retry existing failed videos." }, { status: 429 });
+      if (quota.used >= quota.limit) {
+        await notifyQuotaWarning(quota.used, quota.limit);
+        return NextResponse.json({ ok: false, stage: "quota", error: "Daily production allowance reached. You can retry existing failed videos." }, { status: 429 });
+      }
     }
     const aiCinemaMode = body.ai_cinema_mode === true && !customCreation && !podcastMode && !storyId;
     if (storyId && !podcastMode && !validVideoDuration(body.duration)) throw new StudioRequestError("Select a video length between 1 and 30 minutes before drafting this story.", 400);

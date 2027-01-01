@@ -87,6 +87,10 @@ jobs:
           GOOGLE_OAUTH_ACCESS_TOKEN: ${{ steps.gcp_auth.outputs.access_token || '' }}
           LENXIQ_MCP_URL: ${{ vars.LENXIQ_MCP_URL || 'https://lenxiq-studio.lenxiq.workers.dev/api/mcp' }}
           LENXIQ_MCP_TOKEN: ${{ secrets.LENXIQ_MCP_TOKEN }}
+          # Phase 2B: same repo secret the Studio worker jobs use; phase2.py reads YOUTUBE_TOKEN_JSON.
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          LENXIQ_STUDIO_URL: ${{ vars.LENXIQ_STUDIO_URL || 'https://lenxiq-studio.lenxiq.workers.dev' }}
+          JARVIS_PUSH_TOKEN: ${{ secrets.JARVIS_PUSH_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

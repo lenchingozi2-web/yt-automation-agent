@@ -63,3 +63,12 @@
 - Day (Africa/Lagos): 2027-01-01 | Active MB course: Anatomical Pathology | Mode: scheduled
 - WAT slot 13:00: auto_long
 - Skipped auto_long (Supabase/GEMINI_API_KEY not configured).
+
+## Phase 2B Final Stretch Shipped — 2027-01-01 15:56 WAT
+- Wired `YOUTUBE_TOKEN_JSON` (same repo secret as Studio worker jobs; `jarvis/phase2.py` reads it) into `jarvis_agent.yml`, unblocking the 17:00 WAT hygiene and 21:00 WAT analytics direct YouTube passes.
+- Finished real Web Push: edge-safe VAPID (ES256 JWT) + RFC 8291 aes128gcm sender in `src/lib/jarvis-push.ts` (Web Crypto + BigInt P-256 public-point derivation; no Node-only `web-push`), authenticated push-send route (Studio owner or JARVIS_PUSH_TOKEN/LENXIQ_MCP_TOKEN shared secret), `Enable Jarvis Alerts` PWA flow, and the tap-to-alert voice drawer (spoken summary via Web Speech, action_url, mic/text reply saved back to `jarvis_alerts`).
+- Orchestrator `write_alert` now relays critical/action_needed/opportunity alerts to the Studio push-send endpoint (best-effort, never blocks the run clock).
+- Event wakeups: cron sweep also fires `render_completed`/`render_failed`; quota-full paths fire `quota_warning`; `GH_DISPATCH_TOKEN` is now the first-choice dispatch token (existing tokens still work). All fail gracefully when unset.
+- Verified: Python compile + YAML parse OK; full ESLint + `tsc --noEmit` clean; existing wakeup/dispatch node tests pass; push crypto round-trip (VAPID signature + RFC 8291 decrypt) passed locally. The vinext/workerd Worker build cannot run on this Android arm64 shell (workerd unsupported platform) and no Cloudflare auth is present here, so deployment is via `npm run deploy:vinext` from a desktop/CI shell; the push to `main` triggers the Cloudflare preview workflow build checks.
+- Boss Lenchi one-time setup still needed: set Worker secrets `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `GH_DISPATCH_TOKEN` (optional GitHub secret `JARVIS_PUSH_TOKEN`), then tap Enable Jarvis Alerts in the installed Studio PWA.
+- Hard guards unchanged: no Promotions package, no auto Custom Video/AI Cinema, keyless read-only Drive, private +60m schedule, manual thumbnail protection, offline Kokoro. `.github/workflows/nightly_research.yml` left unstaged as instructed.

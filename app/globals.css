@@ -1286,6 +1286,29 @@ html[data-theme="light"] .r2-setup code {
   .jarvis-proposal-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .jarvis-copy-btn { width: 100%; }
 }
+/* Phase 2B: Jarvis Web Push alerts + tap drawer */
+.jarvis-alerts-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 0 16px 10px; min-width: 0; }
+.jarvis-alerts-count { font-size: .78rem; color: var(--muted); }
+.jarvis-alert-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 16px 12px; min-width: 0; }
+.jarvis-alert-chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-height: 36px; padding: 6px 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: .78rem; font-weight: 600; cursor: pointer; }
+.jarvis-severity { padding: 2px 8px; border-radius: 999px; text-transform: uppercase; font-weight: 700; letter-spacing: .03em; font-size: .68rem; flex: none; }
+.jarvis-severity-critical { color: #ffd4d4; background: rgba(138, 32, 32, .68); }
+.jarvis-severity-action_needed { color: #ffe7b8; background: rgba(112, 74, 16, .68); }
+.jarvis-severity-opportunity { color: #d6f8e5; background: rgba(20, 88, 56, .68); }
+.jarvis-severity-report { color: var(--muted); background: var(--surface); }
+.jarvis-alert-drawer-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-end; justify-content: center; background: rgba(0, 0, 0, .55); }
+.jarvis-alert-drawer { width: min(560px, 100%); max-height: 88dvh; overflow-y: auto; border-radius: 18px 18px 0 0; padding: 16px; display: grid; gap: 10px; }
+.jarvis-alert-drawer-head { display: flex; align-items: flex-start; gap: 10px; }
+.jarvis-alert-drawer-head h3 { margin: 0; flex: 1; min-width: 0; font-size: 1rem; line-height: 1.35; overflow-wrap: anywhere; }
+.jarvis-alert-summary { margin: 0; font-size: .9rem; line-height: 1.5; overflow-wrap: anywhere; }
+.jarvis-alert-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.jarvis-alert-reply-label { font-size: .78rem; font-weight: 700; color: var(--muted); }
+.jarvis-alert-reply-row { display: flex; gap: 8px; align-items: stretch; min-width: 0; }
+.jarvis-alert-reply-row input { flex: 1; min-width: 0; min-height: 42px; padding: 8px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: .88rem; }
+@media (min-width: 640px) {
+  .jarvis-alert-drawer-backdrop { align-items: center; padding: 16px; }
+  .jarvis-alert-drawer { border-radius: 18px; }
+}
 
 
 

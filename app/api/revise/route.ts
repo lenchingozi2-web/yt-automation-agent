@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { footageSearches, footageSubject, normalizeDraft, normalizeVideo, revisionMode, revisionTarget } from "@/src/lib/studio";
 import { rewriteScene } from "@/src/lib/studio-research";
-import { dispatchStudioWorker, errorResponse, findVideo, jobIdOf, quotaOf, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
+import { dispatchStudioWorker, errorResponse, findVideo, jobIdOf, notifyQuotaWarning, quotaOf, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
 import { evaluateModalBudgetGate, MODAL_BEAT_SECONDS } from "@/src/lib/studio-ai-budget";
 import { directAiCinemaScene } from "@/src/lib/studio-ai-director";
 import { modalRequestId } from "@/src/lib/studio-ai-request";
@@ -39,7 +39,10 @@ export async function POST(request: Request) {
     const originalMedia = Boolean(video.video_url && video.scene_times?.length === draft.scenes.length);
     if (!originalMedia) throw new StudioRequestError("This video’s source preview or saved scene timings are unavailable for a targeted revision.", 409);
     const quota = await quotaOf(client);
-    if (quota.used >= quota.limit) throw new StudioRequestError("Today’s render allowance is full. It resets at midnight WAT.", 429);
+    if (quota.used >= quota.limit) {
+      await notifyQuotaWarning(quota.used, quota.limit);
+      throw new StudioRequestError("Today’s render allowance is full. It resets at midnight WAT.", 429);
+    }
     const scene = draft.scenes[sceneNumber - 1];
     const queries = manualQueries ? [...new Set(manualQueries.split(",").map((term) => term.trim()).filter(Boolean))].slice(0, 5) : undefined;
     if (manualQueries && !queries?.length) throw new StudioRequestError("Enter at least one footage search term.", 400);

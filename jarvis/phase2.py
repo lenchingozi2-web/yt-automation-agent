@@ -39,10 +39,35 @@ def youtube_request(method: str, path: str, *, params: dict[str, Any] | None=Non
     req=urllib.request.Request(url,data=data,method=method,headers={"Authorization":"Bearer "+_token(),"Content-Type":"application/json"})
     with urllib.request.urlopen(req,timeout=25) as response: return json.loads(response.read())
 
+PUSH_SEVERITIES = {"critical", "action_needed", "opportunity"}
+
+def _notify_studio_push(*, severity: str, title: str, summary: str, action_url: str, alert_id: str) -> None:
+    """Best-effort Phase 2B relay to the Studio Web Push sender; never raises."""
+    if severity not in PUSH_SEVERITIES: return
+    token = (os.getenv("JARVIS_PUSH_TOKEN") or os.getenv("LENXIQ_MCP_TOKEN") or "").strip()
+    if not token:
+        print("Jarvis push relay skipped: JARVIS_PUSH_TOKEN/LENXIQ_MCP_TOKEN not configured.", flush=True); return
+    base = (os.getenv("LENXIQ_STUDIO_URL") or "https://lenxiq-studio.lenxiq.workers.dev").rstrip("/")
+    body_dict: dict[str, Any] = {"severity": severity, "title": title, "spoken_summary": summary, "action_url": action_url or None}
+    if alert_id: body_dict["alert_id"] = alert_id
+    req = urllib.request.Request(base + "/api/jarvis/push/send", data=json.dumps(body_dict).encode(), method="POST",
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "User-Agent": "LenxiQ-Jarvis/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=10): pass
+    except Exception as exc:  # Studio/VAPID may be unconfigured; alerts in Supabase still stand.
+        print(f"Jarvis push relay deferred ({type(exc).__name__}).", flush=True)
+
 def write_alert(supabase: Any, *, severity: str, title: str, summary: str, action_url: str="", needs_reply: bool=False) -> bool:
     if not supabase.configured: return False
-    req=urllib.request.Request(f"{supabase.url}/rest/v1/jarvis_alerts",data=json.dumps({"severity":severity,"title":title,"spoken_summary":summary,"action_url":action_url or None,"needs_reply":needs_reply}).encode(),headers=supabase._headers({"Prefer":"return=minimal"}),method="POST")
-    with urllib.request.urlopen(req,timeout=supabase.timeout): return True
+    req=urllib.request.Request(f"{supabase.url}/rest/v1/jarvis_alerts",data=json.dumps({"severity":severity,"title":title,"spoken_summary":summary,"action_url":action_url or None,"needs_reply":needs_reply}).encode(),headers=supabase._headers({"Prefer":"return=representation"}),method="POST")
+    with urllib.request.urlopen(req,timeout=supabase.timeout) as resp: raw=resp.read()
+    alert_id = ""
+    try:
+        rows = json.loads(raw) if raw else []
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict): alert_id = str(rows[0].get("id") or "")
+    except ValueError: pass
+    _notify_studio_push(severity=severity, title=title, summary=summary, action_url=action_url, alert_id=alert_id)
+    return True
 
 def record_comment_signals(path: Path, comments: list[dict[str,Any]], *, day: str) -> dict[str,Any]:
     try: doc=json.loads(path.read_text()) if path.exists() else {}

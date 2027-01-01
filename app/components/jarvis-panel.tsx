@@ -5,6 +5,7 @@ import { Bot, Check, CheckCircle2, Copy, ExternalLink, LoaderCircle, RefreshCw, 
 import type { ChannelOptimizationProposal, ChannelProposalType } from "../../src/lib/studio-mcp";
 import type { YouTubeConnectionStatus } from "../../src/lib/studio-youtube";
 import { toSafeMessage } from "../../src/lib/studio";
+import { JarvisAlerts } from "./jarvis-alerts";
 
 type JarvisDashboardResponse = {
   ok: true;
@@ -212,6 +213,8 @@ export function JarvisPanel({ request }: Props) {
         {error && <p className="jarvis-alert" role="alert">{error}</p>}
         {notice && <p className="jarvis-success" role="status">{notice}</p>}
       </div>
+
+      <JarvisAlerts request={request} />
 
       <div className="jarvis-approvals-bar">
         <div className="jarvis-approvals-heading">

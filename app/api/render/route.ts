@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { canRetryYouTubeThumbnail, normalizeVideo, youtubePublishAction } from "@/src/lib/studio";
-import { dispatchStudioWorker, errorResponse, findVideo, jobIdOf, quotaOf, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
+import { dispatchStudioWorker, errorResponse, findVideo, jobIdOf, notifyQuotaWarning, quotaOf, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
 
 export const dynamic = "force-dynamic";
 
@@ -111,6 +111,7 @@ export async function POST(request: Request) {
       if (existing) return NextResponse.json({ ok: true, message: "This production is already queued.", video: normalizeVideo(existing) });
       const quota = await quotaOf(client);
       if (quota.used >= quota.limit) {
+        await notifyQuotaWarning(quota.used, quota.limit);
         return NextResponse.json({
           ok: false, error: "Today’s production allowance is full. It resets at midnight WAT. You can still retry failed jobs.", quota,
         }, { status: 429 });

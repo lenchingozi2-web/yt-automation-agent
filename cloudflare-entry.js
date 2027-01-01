@@ -17,7 +17,7 @@ const studio = {
     const config = {
       url: env.NEXT_PUBLIC_SUPABASE_URL,
       key: env.SUPABASE_SERVICE_ROLE_KEY,
-      token: env.STUDIO_GITHUB_DISPATCH_TOKEN,
+      token: env.GH_DISPATCH_TOKEN || env.STUDIO_GITHUB_DISPATCH_TOKEN,
     };
     if (controller.cron === "*/10 * * * *") {
       try {

@@ -1,4 +1,4 @@
-import { dispatchRepositoryEvent, dispatchWorkflow } from "./studio-dispatch.ts";
+import { dispatchRepositoryEvent, dispatchWorkflow, safeDispatchRepositoryEvent } from "./studio-dispatch.ts";
 import { readUpstreamErrorDetail } from "./studio-env.ts";
 type ResearchSchedule = { url: string; key: string; token: string };
 type BriefingRow = { briefing_date: string; topic_area: string; references: string[]; research_ready: boolean };
@@ -62,11 +62,16 @@ export async function scheduledJarvisWakeup(config: ResearchSchedule, request: t
   if (!rows.length) return { woken: false, count: 0 };
 
   const ticketIds: string[] = [];
+  const completed: { ticketId: string; videoId: string }[] = [];
+  const failed: { ticketId: string; videoId: string }[] = [];
   for (const row of rows) {
     const scenes = typeof row.scenes === "string" ? JSON.parse(row.scenes) : row.scenes;
     if (!Array.isArray(scenes) || !scenes[0]?._studio) continue;
     const meta = scenes[0]._studio as Record<string, unknown>;
-    if (typeof meta.jarvis_ticket_id === "string") ticketIds.push(meta.jarvis_ticket_id);
+    if (typeof meta.jarvis_ticket_id === "string") {
+      ticketIds.push(meta.jarvis_ticket_id);
+      (row.status === "failed" ? failed : completed).push({ ticketId: meta.jarvis_ticket_id, videoId: row.id });
+    }
     const updated = [{ ...scenes[0], _studio: { ...meta, jarvis_wakeup_sent_at: now.toISOString() } }, ...scenes.slice(1)];
     const patchUrl = config.url.replace(/\/$/, "") + `/rest/v1/videos?id=eq.${encodeURIComponent(row.id)}&scenes->0->_studio->>jarvis_wakeup_sent_at=is.null`;
     await request(patchUrl, {
@@ -79,5 +84,16 @@ export async function scheduledJarvisWakeup(config: ResearchSchedule, request: t
   if (!ticketIds.length) return { woken: false, count: 0 };
   await dispatchRepositoryEvent(config.token, "jarvis_wakeup", { ticket_ids: ticketIds, triggered_at: now.toISOString() }, request);
   console.log(JSON.stringify({ event: "jarvis-wakeup-dispatched", count: ticketIds.length, ticketIds }));
+  // Phase 2B: dedicated render outcome events for the Jarvis orchestrator (non-throwing).
+  if (completed.length) {
+    await safeDispatchRepositoryEvent(config.token, "render_completed", {
+      ticket_ids: completed.map((item) => item.ticketId), video_ids: completed.map((item) => item.videoId), triggered_at: now.toISOString(),
+    }, request);
+  }
+  if (failed.length) {
+    await safeDispatchRepositoryEvent(config.token, "render_failed", {
+      ticket_ids: failed.map((item) => item.ticketId), video_ids: failed.map((item) => item.videoId), triggered_at: now.toISOString(),
+    }, request);
+  }
   return { woken: true, count: ticketIds.length, ticketIds };
 }

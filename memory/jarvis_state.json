@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T13:53:22.750151+00:00",
+  "updated_at": "2027-01-01T14:56:27+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -115,6 +115,11 @@
         "WAT slot 13:00: auto_long",
         "Skipped auto_long (Supabase/GEMINI_API_KEY not configured)."
       ]
+    },
+    {
+      "at": "2027-01-01T14:56:27+00:00",
+      "type": "phase_2b_final_stretch",
+      "summary": "Wired YOUTUBE_TOKEN_JSON into jarvis_agent.yml (unblocks 17:00 hygiene + 21:00 analytics); shipped edge-safe VAPID/RFC8291 Web Push sender, push-send + vapid-public routes, Enable Jarvis Alerts PWA flow and tap-to-alert voice drawer; orchestrator relays priority alerts to Studio push; cron fires render_completed/render_failed and quota paths fire quota_warning via GH_DISPATCH_TOKEN (graceful when unset). Verified python/YAML, full eslint+tsc, wakeup/dispatch node tests, push crypto round-trip. Worker deploy pending: npm run deploy:vinext (no CF auth/workerd on Android). Boss must set VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT, GH_DISPATCH_TOKEN Worker secrets."
     }
   ]
 }

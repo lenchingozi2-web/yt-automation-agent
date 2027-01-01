@@ -63,3 +63,23 @@ export async function dispatchRepositoryEvent(
   }
   return { dispatched: true, eventType };
 }
+
+/** Non-throwing repository_dispatch for render/quota wakeups: logs and returns false when unconfigured or failed. */
+export async function safeDispatchRepositoryEvent(
+  token: string,
+  eventType: string,
+  clientPayload: Record<string, unknown> = {},
+  request: typeof fetch = fetch,
+): Promise<boolean> {
+  if (!token.trim()) {
+    console.log(JSON.stringify({ event: "jarvis-dispatch-skipped", eventType, reason: "GH_DISPATCH_TOKEN not configured" }));
+    return false;
+  }
+  try {
+    await dispatchRepositoryEvent(token.trim(), eventType, clientPayload, request);
+    return true;
+  } catch (error) {
+    console.warn("[jarvis dispatch] deferred:", eventType, error instanceof Error ? error.message : "unknown");
+    return false;
+  }
+}

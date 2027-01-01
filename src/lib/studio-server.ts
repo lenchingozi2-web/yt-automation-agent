@@ -3,7 +3,7 @@ import { normalizeDraft, toSafeMessage, type Draft, type VideoRevision } from ".
 import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS, STUDIO_STORAGE_BUDGET_BYTES, validAiCinemaDuration } from "./studio-limits.ts";
 import { addViewerPrompt } from "./studio-growth.ts";
 import { ensureFullCinemaBeats } from "./studio-ai-director.ts";
-import { dispatchWorkflow } from "./studio-dispatch.ts";
+import { dispatchWorkflow, safeDispatchRepositoryEvent } from "./studio-dispatch.ts";
 import { normalizeCustomFillMode, toLegacyFootageFillMode, unassignedStrictManualScenes } from "./studio-custom-match.ts";
 import { runtimeEnv, sanitizeUpstreamError } from "./studio-env.ts";
 
@@ -41,6 +41,12 @@ export async function studioContext(request: Request): Promise<{ client: Supabas
 }
 export async function studioClient(request: Request) {
   return (await studioContext(request)).client;
+}
+
+/** Service-role client for trusted server-to-server routes (e.g. Jarvis push relay). Callers must authenticate first. */
+export function serviceRoleClient(): SupabaseClient {
+  if (!url() || !role()) throw new Error("Studio Supabase URL or service-role key is missing.");
+  return createClient(url(), role(), { auth: { autoRefreshToken: false, persistSession: false } });
 }
 
 export function statusFor(error: unknown) {
@@ -237,7 +243,19 @@ export function studioDispatchAvailable() {
 }
 
 function dispatchToken() {
-  return (runtimeEnv("STUDIO_GITHUB_DISPATCH_TOKEN") || runtimeEnv("GITHUB_TOKEN") || runtimeEnv("GH_PAT") || runtimeEnv("GH_TOKEN")).trim();
+  return (runtimeEnv("GH_DISPATCH_TOKEN") || runtimeEnv("STUDIO_GITHUB_DISPATCH_TOKEN") || runtimeEnv("GITHUB_TOKEN") || runtimeEnv("GH_PAT") || runtimeEnv("GH_TOKEN")).trim();
+}
+
+/** Phase 2B: fire-and-forget `quota_warning` repository_dispatch when the daily Studio allowance is full. Never throws. */
+export async function notifyQuotaWarning(used: number, limit: number): Promise<void> {
+  const token = dispatchToken();
+  if (!token) {
+    console.log(JSON.stringify({ event: "quota-warning-skipped", reason: "GH_DISPATCH_TOKEN not configured" }));
+    return;
+  }
+  await safeDispatchRepositoryEvent(token, "quota_warning", {
+    used, limit, triggered_at: new Date().toISOString(),
+  });
 }
 
 export async function dispatchStudioAction(
