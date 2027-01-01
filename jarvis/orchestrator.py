@@ -328,6 +328,7 @@ def sweep_active_tickets(
     """Reconcile all in-flight tickets against Studio without any sleep loops."""
     ts = now or utc_now()
     notes: list[str] = []
+    production_paused = bool(state.get("production_paused"))
     tickets = state.get("tickets") or {}
     wake = parse_wakeup_payload(wakeup_payload)
     wake_video_id = str(wake.get("video_id") or "").strip()
@@ -437,7 +438,9 @@ def sweep_active_tickets(
                         thumbnail_mode="video_frame",
                         now=ts,
                     )
-                    if created:
+                    if created and production_paused:
+                        notes.append(f"{ticket['ticket_id']}: production paused — paired teaser Short deferred (not queued).")
+                    elif created:
                         payload = build_teaser_short_payload(
                             long_row,
                             short_job_id=short_ticket["job_id"],
@@ -470,7 +473,7 @@ def sweep_active_tickets(
                 transition_ticket(ticket, "SCHEDULED_1H", note="Paired teaser Short staged", now=ts)
                 notes.append(f"{ticket['ticket_id']}: RENDERING_SHORT -> SCHEDULED_1H (short staged).")
 
-        elif st == "FAILED" and is_retry_due(ticket, ts):
+        elif st == "FAILED" and is_retry_due(ticket, ts) and not production_paused:
             schedule_ticket_retry(ticket, now=ts)
             notes.append(f"{ticket['ticket_id']}: retry #{ticket['retry_count']} scheduled.")
 
@@ -872,6 +875,16 @@ def run_orchestrator(
     if scheduled_slot:
         notes.append(f"WAT slot {scheduled_slot}: {', '.join(sorted(selected_slots or set())) or 'maintenance/review only'}")
     do_generate = mode in {"auto", "generate", "dry-run"} or mode == "scheduled" and bool(selected_slots)
+    # Boss Lenchi production pause (memory/jarvis_state.json): scheduled/auto runs still
+    # complete the Phase 0 sweep above, but never queue new automated renders.
+    production_paused = bool(state.get("production_paused"))
+    if production_paused and mode in {"scheduled", "auto"} and do_generate:
+        do_generate = False
+        notes.append(
+            "Production paused: "
+            + str(state.get("production_paused_reason") or "automated renders paused by owner")
+            + " — Phase 0 sweep only; no new podcasts/Auto-Long/Auto-Short queued."
+        )
     do_analyze = mode in {"analyze", "dry-run"} or mode == "scheduled" and scheduled_slot == "21:00" or mode == "auto" and hour_lagos in {12, 18}
     do_research = mode in {"research", "dry-run"} or mode == "scheduled" and scheduled_slot == "21:00" or mode == "auto" and hour_lagos in {0, 18}
 
@@ -891,7 +904,10 @@ def run_orchestrator(
             budget["youtube_video_inserts"]["reserved"] = max(int(budget["youtube_video_inserts"].get("reserved", 0)), count)
             save_resource_budget(RESOURCE_BUDGET_PATH, budget)
     if mode == "scheduled" and scheduled_slot == "17:00":
-        notes.extend(run_slot_maintenance(mcp,state,supabase,course))
+        if production_paused:
+            notes.append("Production paused — 17:00 channel-hygiene writes skipped.")
+        else:
+            notes.extend(run_slot_maintenance(mcp,state,supabase,course))
     if do_analyze:
         if dry_run:
             notes.append("[dry-run] Would run post-publish analytics and daily review.")

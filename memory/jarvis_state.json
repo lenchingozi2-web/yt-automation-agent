@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T20:05:00+00:00",
+  "updated_at": "2027-01-01T20:10:00+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -130,6 +130,14 @@
       "at": "2027-01-01T20:05:00+00:00",
       "type": "podcast_quality_modules_1_to_5",
       "summary": "MuseTalk timeout root-caused from run 53181889546 logs (flat 300s poll cap, 21-clip batch, rendered=0 fallback=21 $0.00); fixed with batch=8, scaled poll budget, warm retry, visible job-status errors. Dark 2-host desk studio with breathing motion, wide anchor, width-safe captions, title/waveform off. NotebookLM co-discovery prompts in orchestrator + Studio, [interrupt] parsing, overlapping ducked audio mix. Zero-mismatch visual gate with concept-card fallback and per-beat decision logging. Tests: podcast phase2 incl real ffmpeg renders pass; tsc/eslint clean."
+    },
+    {
+      "at": "2027-01-01T20:10:00+00:00",
+      "type": "production_paused_host_loops",
+      "summary": "production_paused=true (Boss Lenchi): orchestrator gates generation/teaser/retry/hygiene writes; Phase 0 sweep continues. Queue check: no pending/rendering jobs. One-time Wan2.2 host-loop generation scripted (R2 podcast-assets/host-loops/, manifest-idempotent, $0.60 ceiling)."
     }
-  ]
+  ],
+  "production_paused": true,
+  "production_paused_reason": "Boss Lenchi paused automated production renders until Podcast Studio is broadcast-grade (host-loop upgrade in progress).",
+  "production_paused_at": "2027-01-01T20:20:00+00:00"
 }

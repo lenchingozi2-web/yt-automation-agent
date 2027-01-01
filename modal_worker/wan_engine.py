@@ -151,6 +151,13 @@ def _validate_job(job: object) -> dict[str, Any]:
     mode = job.get("mode")
     if mode is not None and mode not in ("t2v", "i2v"):
         raise ValueError("mode must be t2v or i2v when provided.")
+    image_url = job.get("image_url")
+    if image_url is not None:
+        if not isinstance(image_url, str) or len(image_url) > 2048:
+            raise ValueError("image_url must be a string of at most 2048 characters.")
+        parsed_image = urlsplit(image_url)
+        if parsed_image.scheme != "https" or not parsed_image.netloc or parsed_image.username or parsed_image.password:
+            raise ValueError("image_url must be an HTTPS URL.")
     negative_prompt = job.get("negative_prompt")
     if negative_prompt is not None and (not isinstance(negative_prompt, str) or len(negative_prompt) > MAX_NEGATIVE_PROMPT_CHARS):
         raise ValueError(f"negative_prompt must be a string of at most {MAX_NEGATIVE_PROMPT_CHARS} characters.")
@@ -366,13 +373,25 @@ class Wan22Engine:
                 }
                 if guidance_scale > 1.0 and job.get("negative_prompt"):
                     parameters["negative_prompt"] = job["negative_prompt"]
-                use_i2v = previous_last_frame is not None and job.get("mode", "i2v") == "i2v"
+                # Explicit per-job image_url (host-loop generation) takes precedence over
+                # chain conditioning so each job animates from its own reference frame.
+                init_image = None
+                explicit_url = job.get("image_url")
+                if isinstance(explicit_url, str) and explicit_url.startswith("https://"):
+                    import io as _io
+                    import urllib.request as _urlrequest
+
+                    with _urlrequest.urlopen(explicit_url, timeout=60) as response:
+                        raw_image = response.read()
+                    with Image.open(_io.BytesIO(raw_image)) as opened:
+                        init_image = opened.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                use_i2v = init_image is not None or (previous_last_frame is not None and job.get("mode", "i2v") == "i2v")
                 infer_ctx = self.torch.inference_mode() if hasattr(self.torch, "inference_mode") else contextlib.nullcontext()
                 with infer_ctx:
                     if not use_i2v:
                         output = self.t2v(**parameters)
                     else:
-                        output = self.i2v(image=previous_last_frame, **parameters)
+                        output = self.i2v(image=init_image if init_image is not None else previous_last_frame, **parameters)
                 self.torch.cuda.synchronize()
                 end_event.record()
                 self.torch.cuda.synchronize()

@@ -87,3 +87,7 @@
 - Visuals (Module 5): beat_visual_intent (concept/organ/subject/mode), strict gate (strong exact concept/synonym match + score floor + organ agreement + subject depiction), Pixabay only on broad non-clinical beats with 2-word queries, otherwise programmatic concept cards; every decision logged [podcast:visual].
 - Verified: podcast phase2 tests pass incl. real FFmpeg 16:9+9:16 renders; lipsync client tests pass locally except pre-existing env gaps (fastapi/httpx not installed on this shell; CI installs deps). tsc + full ESLint clean. Jarvis podcasts already dispatched 16:9 via MCP; locked in JARVIS_BRAIN.
 - Recommendation recorded: generating two 5s reusable seated-host Wan2.2 loops once (~$0.20) would give true body motion forever; current breathing drift + MuseTalk is the $0 baseline.
+
+## Production Paused + Host Loop Generation Authorized — 2027-01-01 21:00 WAT
+- production_paused=true set in memory/jarvis_state.json; orchestrator Phase 0 sweep still runs but scheduled/auto generation, teaser inserts, retries and 17:00 hygiene writes are gated off. Manual Studio renders unaffected. Live queue check: zero pending/rendering jobs.
+- One-time Modal Wan2.2 pass authorized (~$0.60 ceiling): scripts/generate-studio-host-loops.py generates 4 seamless seated-host loops grounded on existing avatars (new explicit image_url i2v support in wan_engine), stored permanently under R2 podcast-assets/host-loops/ (never renders/), idempotent via manifest.json. Runs via studio_host_loops.yml workflow_dispatch with GitHub secrets (no local credentials on this shell).

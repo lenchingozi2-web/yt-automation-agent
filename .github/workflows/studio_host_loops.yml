@@ -1,0 +1,37 @@
+name: Studio Host Loops (one-time)
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Regenerate loops even if the R2 manifest already exists (spends Modal credit again)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  host-loops:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      MODAL_ENDPOINT_URL: ${{ secrets.MODAL_ENDPOINT_URL }}
+      LENXIQ_MODAL_AUTH_TOKEN: ${{ secrets.LENXIQ_MODAL_AUTH_TOKEN }}
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET_NAME: ${{ secrets.CLOUDFLARE_R2_BUCKET_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install generation dependencies
+        run: python3 -m pip install --quiet requests==2.32.3 boto3==1.35.0 Pillow==10.4.0
+      - name: Generate permanent seated-host loops (idempotent unless forced)
+        run: |
+          if [ "${{ inputs.force }}" = "true" ]; then
+            python3 scripts/generate-studio-host-loops.py --force
+          else
+            python3 scripts/generate-studio-host-loops.py
+          fi
