@@ -226,3 +226,13 @@
 - GitHub Actions scheduled slot finished with status `success`.
 - Last run: 2027-01-02T18:53:08.592592+01:00 | Next run: 2027-01-02T21:00:00+01:00.
 - Run id: 53334982110.
+
+## Run 2027-01-02 20:29 UTC — Pharmacology (scheduled 17:00)
+- Day (Africa/Lagos): 2027-01-02 | Active MB course: Pharmacology | Mode: scheduled
+- WAT slot 17:00: maintenance/review only
+- Production paused — 17:00 channel-hygiene writes skipped.
+
+## Scheduled run 2027-01-02T21:00+0100 — success
+- GitHub Actions scheduled slot finished with status `success`.
+- Last run: 2027-01-02T21:29:26.302945+01:00 | Next run: 2027-01-03T01:00:00+01:00.
+- Run id: 53353805947.
