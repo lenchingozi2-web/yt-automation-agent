@@ -1161,7 +1161,7 @@ class MuseTalkRuntime:
                                 crop = cv2.resize(frames[idx][y1:y2, x1:x2], (512, 512), interpolation=cv2.INTER_CUBIC)
                                 crops.append(crop)
                             batch_np = np.stack(crops, axis=0).astype(np.float32) / 127.5 - 1.0
-                            in_t = torch.from_numpy(batch_np).permute(0, 3, 1, 2).to(device=self.device, dtype=torch.float32)
+                            in_t = torch.from_numpy(batch_np).permute(0, 3, 1, 2).contiguous().to(device=self.device, dtype=torch.float32)
                             restored_t, _ = gfpgan(in_t, return_rgb=False, randomize_noise=False)
                             restored_t = restored_t.clamp(-1.0, 1.0)
                             blended_t = (restored_t * weight + in_t * (1.0 - weight)).clamp(-1.0, 1.0)
