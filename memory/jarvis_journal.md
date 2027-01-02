@@ -134,3 +134,13 @@
 - **Fix 5 (Mandatory Welcome → Topic Overview → Smooth Entry):** Locked the 3-step opening standard into `JARVIS_BRAIN.md`, `jarvis/orchestrator.py` (Act 1 + Auto-Long/Auto-Short framing), and `src/lib/studio-research.ts` (`podcastDialogue` + standard mode) with unit-test assertions.
 - **Fix 6 (Live 16:9 Verification Render):** MCP job **`5ea34b52-297f-4509-bf90-d3f8623dff3c`** (auto-dispatched run `53241560953`) completed in `437.9s` (`148.97s` 16:9 1080p MP4, `11.89 MB`): `lufs=-16.1`, `true_peak_dbfs=-4.5`, `clipped=0`, `bm_george` 6 turns (`95.8s`, 64.2%) + `bf_emma` 6 turns (`53.5s`, 35.8%) + 6 overlaps at `1.08×`, **17/17 MuseTalk lip-sync** (`312.41` GPU-s, `$0.0956`, 0 fallbacks), Turn 5 matched verified `platelet aggregation` (`e0ff8a3d-bfa3-498c-9663-86d19dc5a571`) on `host_a_ots_left`, Turn 7 rendered `Anucleate Platelet Block`, warm LenxiQ welcome + 2-beat overview cleanly paced before Mechanism 1. Ready in **Queue → Review**.
 - Guardrails honored: `production_paused: true` kept intact awaiting Boss Lenchi's approval; `.github/workflows/nightly_research.yml` left unstaged and untouched; zero secrets logged.
+
+## Run 2027-01-02 05:08 UTC — Pharmacology (scheduled 01:00)
+- Day (Africa/Lagos): 2027-01-02 | Active MB course: Pharmacology | Mode: scheduled
+- WAT slot 01:00: podcast_1
+- Production paused: Boss Lenchi paused automated production renders until Podcast Studio is broadcast-grade (host-loop upgrade in progress). — Phase 0 sweep only; no new podcasts/Auto-Long/Auto-Short queued.
+
+## Scheduled run 2027-01-02T05:00+0100 — success
+- GitHub Actions scheduled slot finished with status `success`.
+- Last run: 2027-01-02T06:08:12.768088+01:00 | Next run: 2027-01-02T09:00:00+01:00.
+- Run id: 53252162277.
