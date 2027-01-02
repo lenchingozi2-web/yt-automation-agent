@@ -125,6 +125,10 @@ DITTO_IMAGE = _attach_local_package(
         "huggingface_hub==0.29.3",
         "pyyaml==6.0.2",
     )
+    .pip_install(
+        "filetype==1.2.0",
+        "einops==0.8.0",
+    )
 )
 
 _URL_QUERY_RE = re.compile(r"(https?://[^\s\"'<>?]+)\?[^\s\"'<>]+")
