@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-02T05:08:12.768088+00:00",
+  "updated_at": "2027-01-02T07:38:00+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -202,6 +202,11 @@
         "WAT slot 01:00: podcast_1",
         "Production paused: Boss Lenchi paused automated production renders until Podcast Studio is broadcast-grade (host-loop upgrade in progress). — Phase 0 sweep only; no new podcasts/Auto-Long/Auto-Short queued."
       ]
+    },
+    {
+      "at": "2027-01-02T07:38:00+00:00",
+      "type": "studio_4part_architectural_fix_and_45s_proof",
+      "summary": "Shipped 4-part architectural fix (commits e64a945, f31270b; Studio checks 53265760943, Studio integration probe 53265760923, Studio offline Kokoro voice probe 53265761099 all green). Fix 1 (Universal FP32 Blended Kokoro + 2-Pass Mastering across ALL 5 modes — Podcasts, Auto-Long, Auto-Short, AI Cinema, Custom Videos): switched strictly from fp16 to full-precision FP32 kokoro-v1.0.onnx (SHA256 verified, cache key studio-kokoro-v1-fp32-signed-20270102); added native voice-embedding blending (bm_george*0.78+am_michael*0.22 male default, bf_emma*0.65+af_heart*0.35 female default, bm_daniel*0.70+bm_george*0.30) at 1.09x speed; sentence-bounded <=350-char chunks, DC offset removal, 15ms raised-cosine fades, -2 dBFS headroom; sample-accurate float32 NumPy overlap mixing (40ms ducking ramp to 0.35 + soft-limiter); true 2-pass linear loudnorm=I=-16:TP=-1.5:LRA=10 + soxr 48kHz + highpass=70 + 160Hz +1.0dB + 6.5kHz -1.5dB + acompressor(ratio=1.8, attack=20ms, release=160ms) + 192k AAC with exact 48kHz sample-count preservation on scene-stitched Auto/Cinema/Custom renders. Gate 1 (run 53265761099): single-narrator 22.0s & overlapping podcast 23.2s both hit -16.0 LUFS, -4.5 dBFS true peak, clipped=0. Fix 2 (Crisp Full-Res Portraits + GFPGAN v1.4 Strict Lower-Face Restoration): disabled 480p Wan2.2 host loops by default (eliminating warped eyes & erratic torso fidgeting); composited lossless PNG full-res 2304x1536 studio portraits; pre-cached GFPGANv1.4.pth (348.6 MB) on lenxiq-musetalk-weights (run 53265780970); added pure-PyTorch GFPGANv1Clean (weight=0.55, randomize_noise=False, 512x512 GPU batch restoration) + strict lower-face feather mask locking upper 48% (eyes/forehead) to alpha=0.0; redeployed Modal (53265920989). Gate 2 (run 53265961366): live 1-clip smoke passed in 56.6s (rendered=1, gpu_s=30.517, $0.009338, eye_band_mad=1.16, mouth_sharpness_ratio=0.956, luma_delta=1.2, body_band_mad=2.17, visually verified). Fix 3 (Mobile-Readable Minimalist Cards & Clean Routing): deleted clipped top micro-kicker, added 32px gold-bar padding, enforced y<=340 ceiling at 1080p (bottom_y=328 strictly above Host A hair y=335), and routed 2-column comparisons strictly to 58% Broadcast Speaker+Slide layout (showcase_panel). Gate 3 visually verified both frames. Fix 4 (Live 45s 16:9 Verification Render): MCP job daf9fa6f-a82b-4b9a-a1a6-2327da7b3022 (run 53266368885) completed in 157.2s (50.77s 16:9 1080p MP4): FP32 Kokoro -16.0 LUFS, -4.5 dBFS peak, clipped=0, 8/8 MuseTalk+GFPGAN lip-sync (147.32 GPU-s, $0.0451, 0 fallbacks), warm LenxiQ welcome+overview, Anucleate Platelet Block upper card, Platelet vs Endothelium Recovery on host_a_ots_left, ready in Queue -> Review. production_paused stays true; nightly_research.yml untouched."
     }
   ],
   "production_paused": true,
