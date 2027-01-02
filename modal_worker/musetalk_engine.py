@@ -211,6 +211,97 @@ def parse_lipsync_submit_payload(body: object) -> list[dict[str, Any]]:
     return [validate_lipsync_job(job) for job in jobs]
 
 
+def validate_polish_job(job: object) -> dict[str, Any]:
+    """Validate one GFPGAN v1.4 full-face loop polish job (one-time host-loop enhancement)."""
+    if not isinstance(job, dict):
+        raise ValueError("Every polish job must be a JSON object.")
+    clip_id = job.get("clip_id")
+    if not isinstance(clip_id, str) or not clip_id.strip() or len(clip_id.strip()) > 160:
+        raise ValueError("Each polish job needs a clip_id of 1–160 characters.")
+    source_url = _validate_https_url(job.get("source_url"), "source_url")
+    r2_put_url = _validate_https_url(job.get("r2_put_url"), "r2_put_url")
+    headers = job.get("r2_put_headers", {})
+    if not isinstance(headers, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in headers.items()):
+        raise ValueError("r2_put_headers must be a string-to-string object.")
+    weight = float(job.get("weight", 0.45))
+    if not (0.05 <= weight <= 1.0):
+        raise ValueError("weight must be between 0.05 and 1.0.")
+    batch_size = int(job.get("batch_size", DEFAULT_BATCH_SIZE))
+    if not (1 <= batch_size <= MAX_BATCH_SIZE):
+        raise ValueError(f"batch_size must be between 1 and {MAX_BATCH_SIZE}.")
+    return {
+        "clip_id": clip_id.strip(),
+        "source_url": source_url,
+        "r2_put_url": r2_put_url,
+        "r2_put_headers": headers,
+        "weight": round(weight, 3),
+        "batch_size": batch_size,
+    }
+
+
+def parse_polish_submit_payload(body: object) -> list[dict[str, Any]]:
+    if not isinstance(body, dict):
+        raise ValueError("Request body must be a JSON object.")
+    jobs = body.get("jobs")
+    if not isinstance(jobs, list) or not jobs or len(jobs) > 8:
+        raise ValueError("jobs must contain 1–8 polish clips.")
+    return [validate_polish_job(job) for job in jobs]
+
+
+def blend_polished_face_full(
+    base_rgb: Any,
+    restored_face_rgb: Any,
+    bbox: tuple[int, int, int, int],
+) -> Any:
+    """Blend a GFPGAN v1.4 restored full-face crop (eyes, skin, lips) with a silky feathered oval mask."""
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFilter
+
+    base = np.asarray(base_rgb, dtype=np.uint8)
+    h_img, w_img = base.shape[:2]
+    x1, y1, x2, y2 = [int(v) for v in bbox]
+    x1 = max(0, min(w_img - 2, x1))
+    y1 = max(0, min(h_img - 2, y1))
+    x2 = max(x1 + 2, min(w_img, x2))
+    y2 = max(y1 + 2, min(h_img, y2))
+    bw, bh = x2 - x1, y2 - y1
+
+    restored_img = Image.fromarray(np.asarray(restored_face_rgb, dtype=np.uint8), mode="RGB")
+    if restored_img.size != (bw, bh):
+        restored_img = restored_img.resize((bw, bh), Image.Resampling.LANCZOS)
+    restored_arr = np.asarray(restored_img, dtype=np.float32)
+
+    mask_key = (bw, bh, -1.0, -1.0)
+    alpha = _BLEND_MASK_CACHE.get(mask_key)
+    if alpha is None:
+        mask = Image.new("L", (bw, bh), 0)
+        draw = ImageDraw.Draw(mask)
+        mx = max(4, int(round(bw * 0.10)))
+        my = max(4, int(round(bh * 0.08)))
+        draw.ellipse((mx, my, max(mx + 2, bw - mx), max(my + 2, bh - my)), fill=255)
+        blur_r = max(4.0, min(bw, bh) * 0.085)
+        mask = mask.filter(ImageFilter.GaussianBlur(radius=blur_r))
+        arr_m = np.asarray(mask, dtype=np.float32) / 255.0
+        arr_m[:3, :] = 0.0
+        arr_m[-3:, :] = 0.0
+        arr_m[:, :3] = 0.0
+        arr_m[:, -3:] = 0.0
+        alpha = arr_m[:, :, None]
+        _BLEND_MASK_CACHE[mask_key] = alpha
+
+    out = base.copy()
+    region = out[y1:y2, x1:x2].astype(np.float32)
+    # Match outer skin boundary mean gently so skin tone stays 100% consistent with neck/studio lighting.
+    ring = (alpha[:, :, 0] > 0.12) & (alpha[:, :, 0] < 0.72)
+    if int(ring.sum()) >= 32:
+        for c in range(3):
+            delta = float(region[:, :, c][ring].mean() - restored_arr[:, :, c][ring].mean())
+            restored_arr[:, :, c] = np.clip(restored_arr[:, :, c] + max(-12.0, min(12.0, delta * 0.75)), 0.0, 255.0)
+    blended = np.clip(restored_arr * alpha + region * (1.0 - alpha), 0.0, 255.0).astype(np.uint8)
+    out[y1:y2, x1:x2] = blended
+    return out
+
+
 _BLEND_MASK_CACHE: dict[tuple[int, int, float, float], Any] = {}
 
 
@@ -958,6 +1049,167 @@ class MuseTalkRuntime:
                         "fps": int(job.get("fps", DEFAULT_LIPSYNC_FPS)),
                         "duration_sec": round(duration_sec, 3),
                         "face_detected": False,
+                        "error": _safe_error_message(error, limit=1000),
+                    })
+        return results
+
+    def polish_face_loops(self, jobs: list[dict]) -> list[dict]:
+        """Run one-time GFPGAN v1.4 full-face/eye restoration (randomize_noise=False) on 720p host loops."""
+        import cv2
+        import numpy as np
+
+        validated = [validate_polish_job(job) for job in jobs]
+        results: list[dict[str, Any]] = []
+        gpu_type = getattr(self, "gpu_type", DEFAULT_MUSETALK_GPU)
+        torch = self.torch
+        gfpgan = getattr(self, "gfpgan", None)
+        if gfpgan is None:
+            raise RuntimeError("GFPGAN v1.4 is not loaded on MuseTalkRuntime.")
+
+        for job in validated:
+            gpu_seconds = 0.0
+            width = 0
+            height = 0
+            frame_count = 0
+            with tempfile.TemporaryDirectory(prefix="lenxiq-gfpgan-polish-") as tmp:
+                work = Path(tmp)
+                try:
+                    src_path = _download_input(job["source_url"], work / "source.mp4", MAX_SOURCE_BYTES)
+                    cap = cv2.VideoCapture(str(src_path))
+                    src_fps = int(round(float(cap.get(cv2.CAP_PROP_FPS) or 24.0))) or 24
+                    frames: list[Any] = []
+                    try:
+                        while True:
+                            ok, bgr = cap.read()
+                            if not ok:
+                                break
+                            frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+                    finally:
+                        cap.release()
+                    if not frames:
+                        raise RuntimeError("Source loop contained zero frames.")
+                    height, width = frames[0].shape[:2]
+                    frame_count = len(frames)
+
+                    # Detect face every 3rd frame and smooth bbox temporally so there is zero crop jitter.
+                    raw_boxes: list[tuple[int, int, int, int] | None] = []
+                    last_box: tuple[int, int, int, int] | None = None
+                    for idx, fr in enumerate(frames):
+                        if idx % 3 == 0 or last_box is None:
+                            det = detect_frontal_face_bbox(fr, bbox_shift=0)
+                            if det is not None:
+                                # Expand gently (1.26x) around face center so forehead, eyes, hair edge & chin are included.
+                                x1, y1, x2, y2 = det
+                                cx = 0.5 * (x1 + x2)
+                                cy = 0.5 * (y1 + y2) - (y2 - y1) * 0.06
+                                side = max(x2 - x1, y2 - y1) * 1.26
+                                half = side * 0.5
+                                nx1 = max(0, int(round(cx - half)))
+                                ny1 = max(0, int(round(cy - half)))
+                                nx2 = min(width, int(round(nx1 + side)))
+                                ny2 = min(height, int(round(ny1 + side)))
+                                last_box = (nx1, ny1, nx2, ny2)
+                        raw_boxes.append(last_box)
+
+                    first_valid = next((b for b in raw_boxes if b is not None), None)
+                    if first_valid is None:
+                        results.append({
+                            "clip_id": job["clip_id"],
+                            "status": "no_face",
+                            "gpu_type": gpu_type,
+                            "gpu_seconds": 0.0,
+                            "estimated_cost_usd": 0.0,
+                            "width": width,
+                            "height": height,
+                            "frames": frame_count,
+                            "error": "No face detected in loop.",
+                        })
+                        continue
+
+                    filled = np.array([b if b is not None else first_valid for b in raw_boxes], dtype=np.float32)
+                    k = min(9, frame_count if frame_count % 2 == 1 else max(1, frame_count - 1))
+                    if k >= 3:
+                        pad = k // 2
+                        kernel = np.ones(k, dtype=np.float32) / float(k)
+                        for col in range(4):
+                            filled[:, col] = np.convolve(np.pad(filled[:, col], (pad, pad), mode="edge"), kernel, mode="valid")
+                    smooth_boxes = [
+                        (
+                            max(0, int(round(row[0]))),
+                            max(0, int(round(row[1]))),
+                            min(width, max(int(round(row[0])) + 32, int(round(row[2])))),
+                            min(height, max(int(round(row[1])) + 32, int(round(row[3])))),
+                        )
+                        for row in filled
+                    ]
+
+                    weight = float(job["weight"])
+                    batch_size = int(job["batch_size"])
+                    started = time.perf_counter()
+                    if self.device.type == "cuda":
+                        start_ev = torch.cuda.Event(enable_timing=True)
+                        end_ev = torch.cuda.Event(enable_timing=True)
+                        start_ev.record()
+
+                    polished: list[Any] = []
+                    with torch.inference_mode():
+                        for start in range(0, frame_count, batch_size):
+                            end = min(frame_count, start + batch_size)
+                            crops = []
+                            for idx in range(start, end):
+                                x1, y1, x2, y2 = smooth_boxes[idx]
+                                crop = cv2.resize(frames[idx][y1:y2, x1:x2], (512, 512), interpolation=cv2.INTER_CUBIC)
+                                crops.append(crop)
+                            batch_np = np.stack(crops, axis=0).astype(np.float32) / 127.5 - 1.0
+                            in_t = torch.from_numpy(batch_np).permute(0, 3, 1, 2).to(device=self.device, dtype=torch.float32)
+                            restored_t, _ = gfpgan(in_t, return_rgb=False, randomize_noise=False)
+                            restored_t = restored_t.clamp(-1.0, 1.0)
+                            blended_t = (restored_t * weight + in_t * (1.0 - weight)).clamp(-1.0, 1.0)
+                            out_np = ((blended_t / 2.0 + 0.5).clamp(0.0, 1.0) * 255.0).permute(0, 2, 3, 1).round().to(torch.uint8).cpu().numpy()
+                            for offset, face_rgb in enumerate(out_np):
+                                idx = start + offset
+                                polished.append(blend_polished_face_full(frames[idx], face_rgb, smooth_boxes[idx]))
+
+                    if self.device.type == "cuda":
+                        torch.cuda.synchronize()
+                        end_ev.record()
+                        torch.cuda.synchronize()
+                        gpu_seconds = float(start_ev.elapsed_time(end_ev)) / 1000.0
+                    else:
+                        gpu_seconds = time.perf_counter() - started
+
+                    out_mp4 = work / "polished.mp4"
+                    encode_lipsync_h264(polished, out_mp4, width, height, src_fps)
+                    _upload_r2(job, out_mp4)
+                    print(
+                        f"[gfpgan:polish] clip={job['clip_id']} frames={frame_count} weight={weight} "
+                        f"gpu_s={gpu_seconds:.2f} cost=${estimate_gpu_cost_usd(gpu_seconds, gpu_type):.5f}",
+                        flush=True,
+                    )
+                    results.append({
+                        "clip_id": job["clip_id"],
+                        "status": "uploaded",
+                        "gpu_type": gpu_type,
+                        "gpu_seconds": round(gpu_seconds, 3),
+                        "estimated_cost_usd": estimate_gpu_cost_usd(gpu_seconds, gpu_type),
+                        "width": width,
+                        "height": height,
+                        "frames": frame_count,
+                        "fps": src_fps,
+                        "error": None,
+                    })
+                except Exception as error:
+                    if getattr(self, "device", None) is not None and getattr(self.device, "type", "") == "cuda":
+                        torch.cuda.empty_cache()
+                    results.append({
+                        "clip_id": job["clip_id"],
+                        "status": "failed",
+                        "gpu_type": gpu_type,
+                        "gpu_seconds": round(gpu_seconds, 3),
+                        "estimated_cost_usd": estimate_gpu_cost_usd(gpu_seconds, gpu_type),
+                        "width": width,
+                        "height": height,
+                        "frames": frame_count,
                         "error": _safe_error_message(error, limit=1000),
                     })
         return results

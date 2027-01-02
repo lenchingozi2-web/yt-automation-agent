@@ -41,6 +41,7 @@ from modal_worker.musetalk_engine import (  # noqa: E402
     MuseTalkRuntime,
     _attach_local_package,
     parse_lipsync_submit_payload,
+    parse_polish_submit_payload,
 )
 
 APP_NAME = "lenxiq-wan22-engine"
@@ -267,7 +268,7 @@ def _upload_r2(job: dict[str, Any], path: Path) -> None:
     memory=32768,
     scaledown_window=25,
     max_containers=4,
-    timeout=300,
+    timeout=900,
     startup_timeout=600,
     retries=0,
     enable_memory_snapshot=True,
@@ -289,6 +290,7 @@ class Wan22Engine:
 
         if DEFAULT_GPU not in ALLOWED_GPUS:
             raise RuntimeError("LENXIQ_WAN_GPU must be L40S or H100.")
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         MODEL_VOL.reload()
         marker = MODEL_DIR / ".lenxiq-weights.json"
         if not marker.is_file():
@@ -306,6 +308,10 @@ class Wan22Engine:
             torch_dtype=torch.float32,
             local_files_only=True,
         )
+        if hasattr(vae, "enable_tiling"):
+            vae.enable_tiling()
+        if hasattr(vae, "enable_slicing"):
+            vae.enable_slicing()
         self.t2v = WanPipeline.from_pretrained(
             str(MODEL_DIR),
             vae=vae,
@@ -332,9 +338,38 @@ class Wan22Engine:
             boundary_ratio=None,
             expand_timesteps=True,
         )
+        self._placement_mode = "gpu_resident"
         self.t2v.to(self.device)
         self.i2v.to(self.device)
         self.torch = torch
+
+    def _clear_pipeline_hooks(self) -> None:
+        for pipe in (self.t2v, self.i2v):
+            remove_hooks = getattr(pipe, "remove_all_hooks", None)
+            if callable(remove_hooks):
+                try:
+                    remove_hooks()
+                except Exception:
+                    pass
+
+    def _select_pipeline_placement(self, *, use_i2v: bool, high_res: bool) -> Any:
+        """Select fast GPU-resident mode for 480p or single-pipeline CPU offload for crisp 720p on L40S."""
+        target = ("offload_i2v" if use_i2v else "offload_t2v") if high_res else "gpu_resident"
+        active_pipe = self.i2v if use_i2v else self.t2v
+        if getattr(self, "_placement_mode", None) != target:
+            self._clear_pipeline_hooks()
+            if high_res:
+                # Move shared UMT5 text_encoder (~11 GB), 5B transformer (~10 GB), and FP32 VAE to CPU,
+                # then hook ONLY the active single pipeline so L40S has >35 GB headroom for 1280x704!
+                self.t2v.to("cpu")
+                self.torch.cuda.empty_cache()
+                active_pipe.enable_model_cpu_offload(device=self.device)
+                print(f"[wan22] switched to single-pipeline CPU-offload mode ({target}) for 720p headroom", flush=True)
+            else:
+                self.t2v.to(self.device)
+                self.i2v.to(self.device)
+            self._placement_mode = target
+        return active_pipe
 
     @modal.method()
     def render_chunk(self, jobs: list[dict]) -> list[dict]:
@@ -395,12 +430,14 @@ class Wan22Engine:
                     with Image.open(_io.BytesIO(raw_image)) as opened:
                         init_image = opened.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
                 use_i2v = init_image is not None or (previous_last_frame is not None and job.get("mode", "i2v") == "i2v")
+                high_res = (width * height) > (864 * 512)
+                active_pipe = self._select_pipeline_placement(use_i2v=use_i2v, high_res=high_res)
                 infer_ctx = self.torch.inference_mode() if hasattr(self.torch, "inference_mode") else contextlib.nullcontext()
                 with infer_ctx:
                     if not use_i2v:
-                        output = self.t2v(**parameters)
+                        output = active_pipe(**parameters)
                     else:
-                        output = self.i2v(image=init_image if init_image is not None else previous_last_frame, **parameters)
+                        output = active_pipe(image=init_image if init_image is not None else previous_last_frame, **parameters)
                 self.torch.cuda.synchronize()
                 end_event.record()
                 self.torch.cuda.synchronize()
@@ -496,6 +533,10 @@ class MuseTalkEngine:
     def render_batch(self, jobs: list[dict]) -> list[dict]:
         return self._runtime.render_batch(jobs)
 
+    @modal.method()
+    def polish_face_loops(self, jobs: list[dict]) -> list[dict]:
+        return self._runtime.polish_face_loops(jobs)
+
 
 @app.cls(
     image=DITTO_IMAGE,
@@ -528,12 +569,17 @@ class DittoEngine:
     def render_batch(self, jobs: list[dict]) -> list[dict]:
         return self._runtime.render_batch(jobs)
 
+    @modal.method()
+    def polish_face_loops(self, jobs: list[dict]) -> list[dict]:
+        return self._runtime.polish_face_loops(jobs)
+
 
 def _create_fastapi_app(
     spawn_render: Any = None,
     get_function_call: Any = None,
     spawn_lipsync: Any = None,
     spawn_ditto: Any = None,
+    spawn_polish: Any = None,
 ):
     from fastapi import FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse
@@ -637,6 +683,25 @@ def _create_fastapi_app(
     async def lipsync_status(request: Request, call_id: str = ""):
         authorize(request)
         return await poll_call_status(call_id)
+
+    @web.post("/lipsync/polish")
+    async def lipsync_polish(request: Request):
+        authorize(request)
+        try:
+            body = await request.json()
+        except Exception:
+            return error_response(400, "parse_json", "Expected a JSON body.")
+        try:
+            validated_jobs = parse_polish_submit_payload(body)
+        except ValueError as error:
+            return error_response(400, "validate_payload", str(error))
+        try:
+            spawner = spawn_polish if spawn_polish is not None else MuseTalkEngine().polish_face_loops.spawn
+            spawn_aio = getattr(spawner, "aio", None)
+            call = await spawn_aio(validated_jobs) if callable(spawn_aio) else spawner(validated_jobs)
+        except Exception as error:
+            return error_response(500, "spawn_polish", _safe_error_message(error))
+        return {"call_id": call.object_id}
 
     @web.post("/ditto/submit")
     async def ditto_submit(request: Request):

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ctypes
 import glob
+import hashlib
 import json
 import math
 import os
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -50,6 +52,36 @@ DEFAULT_DITTO_FPS = 25
 MAX_DITTO_JOBS_PER_BATCH = 16
 MAX_SOURCE_BYTES = 120 * 1024 * 1024
 MAX_AUDIO_BYTES = 32 * 1024 * 1024
+VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi"})
+MAX_TEMPLATE_VIDEO_FRAMES = 160
+SOURCE_INFO_CACHE_MAX = 6
+
+# Calm additive prosody pose damping for video-avatar mode (where the 720p body loop
+# ALREADY carries natural seated torso, shoulder, and hand motion): keeps head locked
+# naturally to neck/shoulders (t_scale=0.0) while adding only gentle slow audio cadence
+# and preserving 100% untouched GFPGAN-polished eyes (drive_eye=False) + full-fidelity lips (exp=1.0).
+DITTO_VIDEO_POSE_DAMPING: dict[str, dict[str, Any]] = {
+    "speaking": {
+        "pitch_scale": 0.18,
+        "pitch_clamp_deg": 1.8,
+        "yaw_scale": 0.28,
+        "yaw_clamp_deg": 2.8,
+        "roll_scale": 0.20,
+        "roll_clamp_deg": 1.8,
+        "t_scale": 0.0,
+        "smooth_window_frames": 21,
+    },
+    "idle": {
+        "pitch_scale": 0.08,
+        "pitch_clamp_deg": 0.8,
+        "yaw_scale": 0.12,
+        "yaw_clamp_deg": 1.2,
+        "roll_scale": 0.12,
+        "roll_clamp_deg": 1.0,
+        "t_scale": 0.0,
+        "smooth_window_frames": 25,
+    },
+}
 
 DITTO_PRESETS: dict[str, dict[str, Any]] = {
     # Grounded broadcast podcast speaker: 100% crisp audio-driven lip/jaw/eye articulation
@@ -228,10 +260,15 @@ def validate_ditto_job(job: object) -> dict[str, Any]:
     if type(fps) is not int or not (15 <= fps <= 30):
         raise ValueError("fps must be an integer between 15 and 30.")
 
+    raw_kind = str(job.get("source_kind") or "").strip().lower()
+    if raw_kind not in {"image", "video"}:
+        ext = Path(urlsplit(source_url).path).suffix.lower()
+        raw_kind = "video" if ext in VIDEO_EXTENSIONS else "image"
+
     return {
         "turn_id": turn_id.strip(),
         "source_url": source_url,
-        "source_kind": job.get("source_kind") or "image",
+        "source_kind": raw_kind,
         "audio_url": audio_url,
         "r2_put_url": r2_put_url,
         "r2_put_headers": headers,
@@ -500,6 +537,56 @@ def _normalize_bt709_mp4(raw_mp4: Path, out_mp4: Path, width: int, height: int, 
     )
 
 
+def _prepare_source_video_25fps(src_video: Path, out_video: Path, *, max_frames: int = MAX_TEMPLATE_VIDEO_FRAMES) -> tuple[Path, int, int]:
+    """Normalize a moving-body MP4 source cleanly to 25 fps yuv420p for Ditto AvatarRegistrar."""
+    w, h, _frames, _dur = _probe_video_stats(src_video)
+    if w < 64 or h < 64:
+        raise RuntimeError(f"Invalid Ditto source video dimensions: {w}x{h}")
+    even_w = w if w % 2 == 0 else w - 1
+    even_h = h if h % 2 == 0 else h - 1
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(src_video), "-an",
+            "-vf", f"fps={DEFAULT_DITTO_FPS},scale={even_w}:{even_h}:flags=lanczos,setsar=1,format=yuv420p",
+            "-frames:v", str(int(max_frames)),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+            "-pix_fmt", "yuv420p",
+            str(out_video),
+        ],
+        check=True,
+        timeout=120,
+    )
+    return out_video, even_w, even_h
+
+
+def _file_sha256_short(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(131072), b""):
+            h.update(chunk)
+    return h.hexdigest()[:24]
+
+
+def _build_effective_ditto_preset(preset_name: str, *, is_video: bool) -> tuple[dict[str, Any], dict[str, Any], int, int]:
+    """Build StreamSDK setup kwargs + pose_damping config for static image or moving-body video avatar."""
+    preset = dict(DITTO_PRESETS[preset_name])
+    fade_in = int(preset.pop("fade_in"))
+    fade_out = int(preset.pop("fade_out"))
+    pose_cfg = dict(preset.pop("pose_damping", {}))
+    if is_video:
+        # Native Ditto video-avatar mode: preserve moving body/shoulders/hands & crisp GFPGAN eyes
+        # from the 720p source loop, drive 100% crisp audio-synced lips/jaw (exp), and add only
+        # gentle zero-lizard damped prosody cadence (t_scale=0.0 keeps head anchored on moving neck).
+        preset["use_d_keys"] = {"exp": 1.0 if preset_name == "speaking" else 0.10}
+        preset["drive_eye"] = False
+        preset["fade_out_keys"] = ("exp",)
+        preset["smo_k_s"] = 13
+        preset["template_n_frames"] = MAX_TEMPLATE_VIDEO_FRAMES
+        pose_cfg = dict(DITTO_VIDEO_POSE_DAMPING.get(preset_name, DITTO_VIDEO_POSE_DAMPING["speaking"]))
+    return preset, pose_cfg, fade_in, fade_out
+
+
 def _probe_video_stats(path: Path) -> tuple[int, int, int, float]:
     out = subprocess.check_output(
         [
@@ -582,6 +669,7 @@ class DittoRuntime:
         from stream_pipeline_offline import StreamSDK
 
         self.sdk = StreamSDK(str(cfg_pkl), str(data_root))
+        self._source_info_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
         print(f"[ditto] StreamSDK (PyTorch + HuBERT + LivePortrait) loaded cleanly in {time.perf_counter() - t0:.1f}s", flush=True)
 
     def render_batch(self, jobs: list[dict]) -> list[dict]:
@@ -593,6 +681,8 @@ class DittoRuntime:
         validated = [validate_ditto_job(job) for job in jobs]
         results: list[dict[str, Any]] = []
         gpu_type = getattr(self, "gpu_type", DEFAULT_DITTO_GPU)
+        if not hasattr(self, "_source_info_cache"):
+            self._source_info_cache = OrderedDict()
 
         for job in validated:
             gpu_seconds = 0.0
@@ -601,33 +691,51 @@ class DittoRuntime:
             frame_count = 0
             duration_sec = 0.0
             preset_name = str(job.get("motion_preset") or "speaking")
-            preset = dict(DITTO_PRESETS[preset_name])
+            src_kind = str(job.get("source_kind") or "image")
 
             with tempfile.TemporaryDirectory(prefix="lenxiq-ditto-") as tmp:
                 work = Path(tmp)
                 try:
-                    src_ext = Path(urlsplit(job["source_url"]).path).suffix.lower() or ".png"
+                    url_ext = Path(urlsplit(job["source_url"]).path).suffix.lower()
+                    is_video = src_kind == "video" or url_ext in VIDEO_EXTENSIONS
+                    src_ext = url_ext or (".mp4" if is_video else ".png")
                     aud_ext = Path(urlsplit(job["audio_url"]).path).suffix.lower() or ".wav"
                     src_path = _download_input(job["source_url"], work / f"source{src_ext}", MAX_SOURCE_BYTES)
                     aud_path = _download_input(job["audio_url"], work / f"audio{aud_ext}", MAX_AUDIO_BYTES)
 
-                    # Read original studio crop dimensions so output matches slot geometry 100%.
-                    with Image.open(src_path) as im:
-                        rgb_im = im.convert("RGB")
-                        width, height = rgb_im.size
-                        clean_src = work / "source_clean.png"
-                        rgb_im.save(clean_src, format="PNG")
+                    if is_video:
+                        clean_src, width, height = _prepare_source_video_25fps(
+                            src_path, work / "source_25fps.mp4", max_frames=MAX_TEMPLATE_VIDEO_FRAMES,
+                        )
+                    else:
+                        # Read original studio crop dimensions so output matches slot geometry 100%.
+                        with Image.open(src_path) as im:
+                            rgb_im = im.convert("RGB")
+                            width, height = rgb_im.size
+                            clean_src = work / "source_clean.png"
+                            rgb_im.save(clean_src, format="PNG")
 
                     wav_16k = _prepare_audio_16k_wav(aud_path, work / "audio_16k.wav")
                     audio_np, _sr = librosa.core.load(str(wav_16k), sr=16000)
                     duration_sec = max(0.2, float(len(audio_np)) / 16000.0)
                     num_f = max(5, int(math.ceil(duration_sec * 25.0)))
 
-                    fade_in = min(int(preset.pop("fade_in")), max(1, num_f // 3))
-                    fade_out = min(int(preset.pop("fade_out")), max(1, num_f // 3))
-                    pose_cfg = dict(preset.pop("pose_damping", {}))
+                    preset, pose_cfg, raw_fi, raw_fo = _build_effective_ditto_preset(preset_name, is_video=is_video)
+                    fade_in = min(raw_fi, max(1, num_f // 3))
+                    fade_out = min(raw_fo, max(1, num_f // 3))
                     raw_out = work / "ditto_raw.mp4"
                     pose_telemetry: dict[str, Any] = {}
+                    src_hash = _file_sha256_short(src_path)
+                    cache_key = (
+                        src_hash,
+                        is_video,
+                        preset.get("crop_scale"),
+                        preset.get("crop_vx_ratio"),
+                        preset.get("crop_vy_ratio"),
+                        preset.get("max_size"),
+                        preset.get("template_n_frames", -1),
+                    )
+                    cache_hit = cache_key in self._source_info_cache
 
                     started = time.perf_counter()
                     if self.device.type == "cuda":
@@ -635,7 +743,31 @@ class DittoRuntime:
                         end_ev = self.torch.cuda.Event(enable_timing=True)
                         start_ev.record()
 
-                    self.sdk.setup(str(clean_src), str(raw_out), **preset)
+                    orig_registrar = self.sdk.avatar_registrar
+                    if cache_hit:
+                        cached_info = self._source_info_cache[cache_key]
+                        self._source_info_cache.move_to_end(cache_key)
+                        # StreamSDK applies smooth_x_s_info_lst right after avatar_registrar;
+                        # disable duplicate smoothing on cache hits since cached_info is already smoothed.
+                        setup_preset = {**preset, "smo_k_s": 0}
+
+                        def _cached_registrar(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+                            return dict(cached_info)
+
+                        self.sdk.avatar_registrar = _cached_registrar
+                    else:
+                        setup_preset = preset
+
+                    try:
+                        self.sdk.setup(str(clean_src), str(raw_out), **setup_preset)
+                    finally:
+                        self.sdk.avatar_registrar = orig_registrar
+
+                    if not cache_hit and getattr(self.sdk, "source_info", None):
+                        self._source_info_cache[cache_key] = dict(self.sdk.source_info)
+                        while len(self._source_info_cache) > SOURCE_INFO_CACHE_MAX:
+                            self._source_info_cache.popitem(last=False)
+
                     self.sdk.setup_Nd(N_d=num_f, fade_in=fade_in, fade_out=fade_out, ctrl_info={})
 
                     orig_cvt_fmt = self.sdk.audio2motion.cvt_fmt
@@ -686,7 +818,8 @@ class DittoRuntime:
                         _upload_r2(job, final_mp4)
 
                     print(
-                        f"[ditto:turn] id={job['turn_id']} preset={preset_name} frames={frame_count} "
+                        f"[ditto:turn] id={job['turn_id']} src={'video' if is_video else 'image'} "
+                        f"avatar_cache={'hit' if cache_hit else 'miss'} preset={preset_name} frames={frame_count} "
                         f"dur={out_dur:.2f}s gpu_s={gpu_seconds:.2f} cost=${estimate_ditto_cost_usd(gpu_seconds, gpu_type):.5f} "
                         f"pitch_deg={pose_telemetry.get('raw_pitch_range_deg', 0):.2f}->{pose_telemetry.get('damped_pitch_range_deg', 0):.2f} "
                         f"pitch_vel_p95={pose_telemetry.get('raw_pitch_vel_p95', 0):.2f}->{pose_telemetry.get('damped_pitch_vel_p95', 0):.2f}",
@@ -696,6 +829,8 @@ class DittoRuntime:
                         "turn_id": job["turn_id"],
                         "status": status,
                         "engine": "ditto",
+                        "source_kind": "video" if is_video else "image",
+                        "avatar_cache_hit": cache_hit,
                         "motion_preset": preset_name,
                         "gpu_type": gpu_type,
                         "gpu_seconds": round(gpu_seconds, 3),

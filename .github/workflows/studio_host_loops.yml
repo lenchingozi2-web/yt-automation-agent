@@ -7,9 +7,17 @@ on:
         type: boolean
         default: false
       reuse_raw:
-        description: Reuse existing R2 _raw clips without re-running Modal Wan2.2 ($0 spend)
+        description: Reuse existing R2 _raw clips without re-running Modal Wan2.2 ($0 Wan spend)
         type: boolean
         default: false
+      only:
+        description: Optional comma-separated loop names to regenerate (e.g. host_a_speaking_body)
+        type: string
+        default: ""
+      seed_offset:
+        description: Optional integer seed offset when regenerating a specific loop
+        type: string
+        default: "0"
 
 permissions:
   contents: read
@@ -35,9 +43,19 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends ffmpeg
           python3 -m pip install --quiet requests==2.32.3 boto3==1.35.0 Pillow==10.4.0 numpy==1.26.4
-      - name: Generate permanent seated-host loops (idempotent unless forced)
+      - name: Generate permanent 720p waist-up host loops + GFPGAN v1.4 polish (Gate 1)
         run: |
-          ARGS=""
+          ARGS="--contact-sheet host_loops_v2_contact_sheet.png"
           if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
           if [ "${{ inputs.reuse_raw }}" = "true" ]; then ARGS="$ARGS --reuse-raw"; fi
+          if [ -n "${{ inputs.only }}" ]; then ARGS="$ARGS --only ${{ inputs.only }}"; fi
+          if [ -n "${{ inputs.seed_offset }}" ] && [ "${{ inputs.seed_offset }}" != "0" ]; then ARGS="$ARGS --seed-offset ${{ inputs.seed_offset }}"; fi
           python3 scripts/generate-studio-host-loops.py $ARGS
+      - name: Upload Gate 1 multi-frame contact sheet
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-loops-v2-contact-sheet
+          path: host_loops_v2_contact_sheet.png
+          if-no-files-found: ignore
+          retention-days: 5
