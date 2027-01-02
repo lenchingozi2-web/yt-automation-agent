@@ -53,13 +53,73 @@ def validate_podcast_voice(voice: Any, fallback: str) -> str:
 
 
 _INTERRUPT_RE = re.compile(r"\[\s*(?:interrupt|overlap)\s*\]", re.IGNORECASE)
+_BACKCHANNEL_RE = re.compile(r"\[\s*backchannel\s*\]", re.IGNORECASE)
+_PAUSE_RE = re.compile(r"\[\s*(?:pause|beat)\s*\]", re.IGNORECASE)
+_EMOTION_RE = re.compile(
+    r"\[\s*(laughs?|laughing|chuckles?|chuckling|sighs?|gasps?|nods?|smiles?|whispers?|excited|surprised)\s*\]",
+    re.IGNORECASE,
+)
+_ANY_STAGE_TAG_RE = re.compile(
+    r"\[\s*(?:interrupt|overlap|backchannel|pause|beat|laughs?|laughing|chuckles?|chuckling|"
+    r"sighs?|gasps?|nods?|smiles?|whispers?|excited|surprised)\s*\]",
+    re.IGNORECASE,
+)
+_LEAKED_SPEAKER_PREFIX_RE = re.compile(
+    r"(?:^|(?<=[\s.!?,;—–\-)\"']))(?:\*\*|__)?\b(?:HOST[_\s-]?[AB]|Speaker[\s_-]?[AB12])\b(?:\*\*|__)?\s*:\s*",
+    re.IGNORECASE,
+)
+_LEAK_DETECT_RE = re.compile(
+    r"(?:\bHOST[_\s-]?[AB]\b|\bHost[\s-][AB]\s*:|\[\s*(?:interrupt|overlap|backchannel|pause|laughs?)\s*\])",
+    re.IGNORECASE,
+)
 
 
-def _extract_cues(raw_text: str) -> tuple[str, str | None, str | None, bool]:
-    """Extract optional `[ASSET: ...]`, `[DISPLAY: ...]`, and `[interrupt]` cues; strip from spoken text."""
+def sanitize_spoken_text(raw_text: str) -> str:
+    """Strip 100% of residual speaker labels, stage cues, and asset/display markers from spoken text."""
+    text = str(raw_text or "")
+    text = _ASSET_CUE_RE.sub(" ", text)
+    text = _DISPLAY_CUE_RE.sub(" ", text)
+    text = _ANY_STAGE_TAG_RE.sub(" ", text)
+    text = _LEAKED_SPEAKER_PREFIX_RE.sub(" ", text)
+    # Also catch bare leading/stray HOST_A or HOST_B tokens without a colon.
+    text = re.sub(r"\bHOST_[AB]\b\s*:?\s*", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def assert_zero_speaker_leak(text: str, *, context: str = "tts", auto_clean: bool = False) -> str:
+    """Deterministic zero-leak gate for TTS input, captions, and concept cards."""
+    candidate = str(text or "")
+    if _LEAK_DETECT_RE.search(candidate):
+        if auto_clean:
+            cleaned = sanitize_spoken_text(candidate)
+            if _LEAK_DETECT_RE.search(cleaned):
+                cleaned = _LEAK_DETECT_RE.sub(" ", cleaned)
+                cleaned = re.sub(r"\s+", " ", cleaned).strip()
+            return cleaned
+        raise ValueError(f"Zero-leak gate failed ({context}): leaked speaker/stage token in {candidate[:120]!r}")
+    return candidate
+
+
+def _extract_cues(raw_text: str) -> tuple[str, str | None, str | None, bool, str, str | None]:
+    """Extract `[ASSET: ...]`, `[DISPLAY: ...]`, overlap/interrupt/pause/emotion tags; strip from spoken text."""
     asset_cue: str | None = None
     display_mode: str | None = None
-    interrupt = bool(_INTERRUPT_RE.search(raw_text or ""))
+    source = str(raw_text or "")
+    has_interrupt = bool(_INTERRUPT_RE.search(source))
+    has_backchannel = bool(_BACKCHANNEL_RE.search(source))
+    has_pause = bool(_PAUSE_RE.search(source))
+    emo_match = _EMOTION_RE.search(source)
+    emotion = emo_match.group(1).strip().lower() if emo_match else None
+
+    if has_interrupt:
+        overlap_mode = "interrupt"
+    elif has_backchannel:
+        overlap_mode = "backchannel"
+    elif has_pause:
+        overlap_mode = "pause"
+    else:
+        overlap_mode = "normal"
 
     def _on_asset(match: re.Match[str]) -> str:
         nonlocal asset_cue, display_mode
@@ -80,11 +140,85 @@ def _extract_cues(raw_text: str) -> tuple[str, str | None, str | None, bool]:
             display_mode = mode
         return " "
 
-    cleaned = _ASSET_CUE_RE.sub(_on_asset, raw_text)
+    cleaned = _ASSET_CUE_RE.sub(_on_asset, source)
     cleaned = _DISPLAY_CUE_RE.sub(_on_display, cleaned)
-    cleaned = _INTERRUPT_RE.sub(" ", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned, asset_cue, display_mode, interrupt
+    cleaned = _ANY_STAGE_TAG_RE.sub(" ", cleaned)
+    cleaned = sanitize_spoken_text(cleaned)
+    return cleaned, asset_cue, display_mode, (has_interrupt or has_backchannel), overlap_mode, emotion
+
+
+def _speaker_label_variants(host_a_name: str, host_b_name: str) -> list[str]:
+    """Return longest-first speaker cue tokens covering HOST_A/HOST_B, Host A/B, Host-A/B, and named hosts."""
+    labels = [
+        "HOST_A",
+        "HOST_B",
+        "HOST A",
+        "HOST B",
+        "Host-A",
+        "Host-B",
+        "Host A",
+        "Host B",
+        "Speaker A",
+        "Speaker B",
+        "Speaker_A",
+        "Speaker_B",
+        "Speaker 1",
+        "Speaker 2",
+        "Host 1",
+        "Host 2",
+        host_a_name.strip(),
+        host_b_name.strip(),
+    ]
+    deduped = list(dict.fromkeys(lbl for lbl in labels if lbl))
+    deduped.sort(key=len, reverse=True)
+    return deduped
+
+
+def _split_inline_speaker_cues(text: str, label_variants: Sequence[str]) -> list[str]:
+    """Split a text block into separate lines whenever a speaker label appears inline or at line start."""
+    if not text or not label_variants:
+        return [text] if text else []
+    alt = "|".join(re.escape(lbl) for lbl in label_variants)
+    # Match speaker cues followed by ':' anywhere (start of string or preceded by whitespace/punctuation),
+    # handling optional markdown bold/italic wrappers like **HOST_B:** or __Host B:__
+    inline_cue_re = re.compile(
+        r"(?<!\w)(?:\*\*|__)?(?:(?:" + alt + r"))(?:\*\*|__)?\s*:",
+        re.IGNORECASE,
+    )
+    out_lines: list[str] = []
+    for raw_line in str(text).replace("\r\n", "\n").replace("\r", "\n").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        matches = list(inline_cue_re.finditer(line))
+        if len(matches) <= 1:
+            if len(matches) == 1 and matches[0].start() > 0:
+                prefix = line[: matches[0].start()].strip()
+                rest = line[matches[0].start() :].strip()
+                if prefix:
+                    out_lines.append(prefix)
+                if rest:
+                    out_lines.append(rest)
+            else:
+                out_lines.append(line)
+            continue
+        pos = 0
+        for idx, m in enumerate(matches):
+            if idx == 0 and m.start() > 0:
+                lead = line[: m.start()].strip()
+                if lead:
+                    out_lines.append(lead)
+            start = m.start()
+            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(line)
+            chunk = line[start:end].strip()
+            if chunk:
+                out_lines.append(chunk)
+            pos = end
+        if pos < len(line):
+            tail = line[pos:].strip()
+            if tail:
+                out_lines.append(tail)
+    return out_lines
 
 
 def _normalize_speaker(raw: Any, *, host_a_name: str, host_b_name: str, speaker_count: int = 2) -> str | None:
@@ -120,9 +254,17 @@ def parse_podcast_dialogue(
     """Parse HOST_A/HOST_B script text, structured turns, or scenes into normalized turns."""
     voice_a = validate_podcast_voice(host_a_voice, DEFAULT_HOST_A_VOICE)
     voice_b = validate_podcast_voice(host_b_voice, DEFAULT_HOST_B_VOICE)
+    effective_count = 1 if speaker_count == 1 else 2
+    if effective_count == 2 and voice_a == voice_b:
+        voice_a = DEFAULT_HOST_A_VOICE
+        voice_b = DEFAULT_HOST_B_VOICE
     name_a = (host_a_name or "Host A").strip()[:80] or "Host A"
     name_b = (host_b_name or "Host B").strip()[:80] or "Host B"
-    effective_count = 1 if speaker_count == 1 else 2
+    label_variants = _speaker_label_variants(name_a, name_b)
+    label_re = re.compile(
+        r"^\s*(?:\*\*|__)?(" + "|".join(re.escape(lbl) for lbl in label_variants) + r")(?:\*\*|__)?\s*[:\-–—]\s*(.*)$",
+        re.IGNORECASE,
+    )
 
     raw_turns: list[dict[str, Any]] = []
 
@@ -133,25 +275,50 @@ def parse_podcast_dialogue(
             raw_text = str(item.get("text") or item.get("narration") or "").strip()
             if not raw_text:
                 continue
-            spoken, inline_asset, inline_display, inline_interrupt = _extract_cues(raw_text)
-            if not spoken:
-                continue
-            speaker = _normalize_speaker(
+            default_speaker = _normalize_speaker(
                 item.get("speaker") or item.get("host"),
                 host_a_name=name_a,
                 host_b_name=name_b,
                 speaker_count=effective_count,
             ) or ("host_a" if effective_count == 1 or idx % 2 == 0 else "host_b")
-            explicit_asset = str(item.get("asset_id") or item.get("asset_cue") or "").strip() or inline_asset
+            explicit_asset = str(item.get("asset_id") or item.get("asset_cue") or "").strip() or None
             raw_display = str(item.get("display_mode") or "").strip().lower()
-            display_mode = raw_display if raw_display in VALID_DISPLAY_MODES else inline_display
-            raw_turns.append({
-                "speaker": speaker,
-                "text": spoken,
-                "asset_cue": explicit_asset,
-                "display_mode": display_mode,
-                "interrupt": bool(inline_interrupt or item.get("interrupt")),
-            })
+            explicit_display = raw_display if raw_display in VALID_DISPLAY_MODES else None
+            explicit_interrupt = bool(item.get("interrupt"))
+            explicit_overlap = str(item.get("overlap_mode") or "").strip().lower() or None
+            explicit_emotion = str(item.get("emotion") or "").strip().lower() or None
+
+            # Even structured turns may accidentally contain inline merged speaker cues; split them!
+            sub_lines = _split_inline_speaker_cues(raw_text, label_variants)
+            for sub_idx, sub_line in enumerate(sub_lines):
+                m = label_re.match(sub_line)
+                if m:
+                    sub_speaker = _normalize_speaker(
+                        m.group(1),
+                        host_a_name=name_a,
+                        host_b_name=name_b,
+                        speaker_count=effective_count,
+                    ) or default_speaker
+                    body = m.group(2).strip()
+                else:
+                    sub_speaker = default_speaker
+                    body = sub_line
+                spoken, inline_asset, inline_display, inline_interrupt, inline_overlap, inline_emotion = _extract_cues(body)
+                spoken = assert_zero_speaker_leak(spoken, context="parse_structured", auto_clean=True)
+                if not spoken:
+                    continue
+                is_first = sub_idx == 0
+                eff_overlap = inline_overlap if inline_overlap != "normal" else (explicit_overlap if (is_first and explicit_overlap) else "normal")
+                eff_interrupt = bool(inline_interrupt or (is_first and explicit_interrupt) or eff_overlap in {"interrupt", "backchannel"})
+                raw_turns.append({
+                    "speaker": sub_speaker,
+                    "text": spoken,
+                    "asset_cue": (explicit_asset if is_first else None) or inline_asset,
+                    "display_mode": (explicit_display if is_first else None) or inline_display,
+                    "interrupt": eff_interrupt,
+                    "overlap_mode": eff_overlap,
+                    "emotion": inline_emotion or (explicit_emotion if is_first else None),
+                })
     else:
         # Assemble text lines either from a raw string or scene narration list.
         blocks: list[str] = []
@@ -164,41 +331,10 @@ def parse_podcast_dialogue(
                     if narration:
                         blocks.append(narration)
 
-        # Build speaker label regex covering HOST_A/HOST_B, Host A/Host B, and custom host names.
-        escaped_names = [
-            re.escape(label)
-            for label in dict.fromkeys(
-                [
-                    "HOST_A",
-                    "HOST_B",
-                    "HOST A",
-                    "HOST B",
-                    "Host-A",
-                    "Host-B",
-                    "Host A",
-                    "Host B",
-                    "Speaker A",
-                    "Speaker B",
-                    "Speaker 1",
-                    "Speaker 2",
-                    name_a,
-                    name_b,
-                ]
-            )
-            if label.strip()
-        ]
-        label_re = re.compile(
-            r"^\s*(?:\*\*|__)?(" + "|".join(escaped_names) + r")(?:\*\*|__)?\s*[:\-–—]\s*(.*)$",
-            re.IGNORECASE,
-        )
-
         labeled_any = False
         pending_lines: list[tuple[str | None, str]] = []
         for block in blocks:
-            for raw_line in block.splitlines():
-                line = raw_line.strip()
-                if not line:
-                    continue
+            for line in _split_inline_speaker_cues(block, label_variants):
                 match = label_re.match(line)
                 if match:
                     labeled_any = True
@@ -219,7 +355,8 @@ def parse_podcast_dialogue(
                     current_speaker = who
                     if not text_part:
                         continue
-                    spoken, asset_cue, display_mode, interrupt = _extract_cues(text_part)
+                    spoken, asset_cue, display_mode, interrupt, overlap_mode, emotion = _extract_cues(text_part)
+                    spoken = assert_zero_speaker_leak(spoken, context="parse_labeled", auto_clean=True)
                     if spoken:
                         raw_turns.append({
                             "speaker": current_speaker,
@@ -227,9 +364,12 @@ def parse_podcast_dialogue(
                             "asset_cue": asset_cue,
                             "display_mode": display_mode,
                             "interrupt": interrupt,
+                            "overlap_mode": overlap_mode,
+                            "emotion": emotion,
                         })
                 else:
-                    spoken, asset_cue, display_mode, interrupt = _extract_cues(text_part)
+                    spoken, asset_cue, display_mode, interrupt, overlap_mode, emotion = _extract_cues(text_part)
+                    spoken = assert_zero_speaker_leak(spoken, context="parse_cont", auto_clean=True)
                     if not spoken:
                         continue
                     if raw_turns and raw_turns[-1]["speaker"] == current_speaker:
@@ -240,6 +380,10 @@ def parse_podcast_dialogue(
                             raw_turns[-1]["display_mode"] = display_mode
                         if interrupt:
                             raw_turns[-1]["interrupt"] = True
+                        if overlap_mode != "normal" and raw_turns[-1].get("overlap_mode") == "normal":
+                            raw_turns[-1]["overlap_mode"] = overlap_mode
+                        if emotion and not raw_turns[-1].get("emotion"):
+                            raw_turns[-1]["emotion"] = emotion
                     else:
                         raw_turns.append({
                             "speaker": current_speaker,
@@ -247,6 +391,8 @@ def parse_podcast_dialogue(
                             "asset_cue": asset_cue,
                             "display_mode": display_mode,
                             "interrupt": interrupt,
+                            "overlap_mode": overlap_mode,
+                            "emotion": emotion,
                         })
         else:
             # Unlabeled scenes/paragraphs: split into clean alternating host turns.
@@ -257,7 +403,8 @@ def parse_podcast_dialogue(
                     if chunk:
                         paragraphs.append(chunk)
             for idx, para in enumerate(paragraphs):
-                spoken, asset_cue, display_mode, interrupt = _extract_cues(para)
+                spoken, asset_cue, display_mode, interrupt, overlap_mode, emotion = _extract_cues(para)
+                spoken = assert_zero_speaker_leak(spoken, context="parse_unlabeled", auto_clean=True)
                 if not spoken:
                     continue
                 speaker = "host_a" if effective_count == 1 or idx % 2 == 0 else "host_b"
@@ -267,21 +414,26 @@ def parse_podcast_dialogue(
                     "asset_cue": asset_cue,
                     "display_mode": display_mode,
                     "interrupt": interrupt,
+                    "overlap_mode": overlap_mode,
+                    "emotion": emotion,
                 })
 
     turns: list[dict[str, Any]] = []
     for idx, entry in enumerate(raw_turns, start=1):
         speaker = "host_a" if effective_count == 1 or entry["speaker"] != "host_b" else "host_b"
+        clean_text = assert_zero_speaker_leak(entry["text"], context=f"turn_{idx}", auto_clean=False)
         turns.append({
             "index": idx,
             "speaker": speaker,
             "speaker_index": 0 if speaker == "host_a" else 1,
             "speaker_name": name_a if speaker == "host_a" else name_b,
             "voice": voice_a if speaker == "host_a" else voice_b,
-            "text": entry["text"],
+            "text": clean_text,
             "asset_cue": entry.get("asset_cue"),
             "display_mode": entry.get("display_mode"),
             "interrupt": bool(entry.get("interrupt")),
+            "overlap_mode": str(entry.get("overlap_mode") or ("interrupt" if entry.get("interrupt") else "normal")),
+            "emotion": entry.get("emotion"),
         })
     return turns
 
@@ -321,9 +473,8 @@ def turn_pacing_ms(
 ) -> int:
     """NotebookLM-style pacing between turns: negative = overlap, positive = silence gap (ms).
 
-    Quick exchanges and explicit `[interrupt]` turns overlap (-120..-280 ms) with the previous
-    speaker ducked underneath; backchannels land on top of the tail; long explanatory turns
-    keep only a short breath gap instead of dead air.
+    Interruptions and backchannels overlap (-140..-260 ms) with the previous speaker
+    ducked underneath; long explanatory turns keep only a short breath gap instead of dead air.
     """
     if next_turn is None:
         return 0
@@ -332,17 +483,20 @@ def turn_pacing_ms(
     same_speaker = current_turn.get("speaker") == next_turn.get("speaker")
     jitter = int(hashlib.sha256(f"pace:{turn_index}:{cur_words}:{next_words}".encode("utf-8")).hexdigest()[:2], 16) % 41
     cur_text = str(current_turn.get("text") or "").strip()
-    if next_turn.get("interrupt") and not same_speaker:
-        return -(225 + jitter)  # -225..-265 ms interruption overlap
-    if not same_speaker and next_words <= 5:
-        return -(150 + jitter)  # backchannel volley over the tail
+    next_mode = str(next_turn.get("overlap_mode") or "").strip().lower()
+    if next_mode == "pause":
+        return 240 + jitter  # intentional brief dramatic beat
+    if not same_speaker and (next_mode == "interrupt" or next_turn.get("interrupt")):
+        return -(210 + jitter)  # -210..-250 ms interruption overlap
+    if not same_speaker and (next_mode == "backchannel" or next_words <= 5):
+        return -(150 + jitter)  # -150..-190 ms backchannel volley over the tail
     if not same_speaker and (cur_text.endswith("?") or cur_words <= 10):
-        return -(120 + jitter)  # fast question/answer volley
+        return -(140 + min(30, jitter))  # -140..-170 ms fast question/answer volley
     if same_speaker:
         return 90 + jitter  # continuation breath
     if cur_words >= 32 and next_words >= 20:
         return 140 + jitter  # long explanation -> long answer: short breath, no dead air
-    return 130 + jitter
+    return 125 + jitter
 
 
 def _read_wav_mono_float(path: Path) -> tuple[np.ndarray, int]:
@@ -428,9 +582,9 @@ def write_podcast_captions_ass(
     off the left/right edges on 9:16 or 16:9.
     """
     portrait = height > width
-    font_size = 58 if portrait else 46
-    margin_v = 300 if portrait else 100
-    margin_lr = 64 if portrait else 150
+    font_size = 56 if portrait else 48
+    margin_v = 290 if portrait else 78
+    margin_lr = 68 if portrait else 220
     max_chars_per_line = max(14, int((width - margin_lr * 2) / (font_size * 0.60)))
 
     header = "\n".join([
@@ -453,7 +607,15 @@ def write_podcast_captions_ass(
     events: list[str] = []
     for turn in turns_timeline.get("turns") or []:
         style = "HostA" if turn.get("speaker") == "host_a" else "HostB"
-        timings = turn.get("word_timings") or []
+        raw_timings = turn.get("word_timings") or []
+        timings = []
+        for mark in raw_timings:
+            try:
+                w_clean = assert_zero_speaker_leak(str(mark[2]), context="caption_word", auto_clean=True)
+                if w_clean:
+                    timings.append([mark[0], mark[1], w_clean])
+            except (IndexError, TypeError):
+                continue
         if timings:
             offset = 0
             while offset < len(timings):
@@ -471,13 +633,16 @@ def write_podcast_captions_ass(
                     break
                 start = float(chunk_words[0][0])
                 end = max(start + 0.12, float(chunk_words[-1][1]))
-                line = _escape_ass(" ".join(str(item[2]) for item in chunk_words))
+                raw_line = " ".join(str(item[2]) for item in chunk_words)
+                safe_line = assert_zero_speaker_leak(raw_line, context="caption_line", auto_clean=True)
+                line = _escape_ass(safe_line)
                 if line:
                     events.append(f"Dialogue: 0,{_ass_timestamp(start)},{_ass_timestamp(end)},{style},,0,0,0,,{line}")
         else:
             start = float(turn.get("start_sec", 0.0))
             turn_end = max(start + 0.2, float(turn.get("end_sec", start + 0.5)))
-            words = str(turn.get("text") or "").split()
+            clean_turn_text = assert_zero_speaker_leak(str(turn.get("text") or ""), context="caption_turn", auto_clean=True)
+            words = clean_turn_text.split()
             cursor = start
             idx = 0
             while idx < len(words):
@@ -493,7 +658,8 @@ def write_podcast_captions_ass(
                 if not line_words:
                     break
                 span = max(0.3, (turn_end - start) * (len(line_words) / max(1, len(words))))
-                line = _escape_ass(" ".join(line_words))
+                safe_line = assert_zero_speaker_leak(" ".join(line_words), context="caption_fallback", auto_clean=True)
+                line = _escape_ass(safe_line)
                 if line:
                     events.append(f"Dialogue: 0,{_ass_timestamp(cursor)},{_ass_timestamp(min(turn_end, cursor + span))},{style},,0,0,0,,{line}")
                 cursor += span
@@ -532,6 +698,9 @@ def synthesize_dual_host_turns(
 
     voice_a = validate_podcast_voice(host_a_voice, DEFAULT_HOST_A_VOICE)
     voice_b = validate_podcast_voice(host_b_voice, DEFAULT_HOST_B_VOICE)
+    if voice_a == voice_b:
+        voice_a = DEFAULT_HOST_A_VOICE
+        voice_b = DEFAULT_HOST_B_VOICE
 
     target_rate = 24000
     prepared: list[dict[str, Any]] = []
@@ -539,8 +708,15 @@ def synthesize_dual_host_turns(
     for idx, raw_turn in enumerate(turns):
         turn_num = idx + 1
         speaker = "host_b" if raw_turn.get("speaker") == "host_b" else "host_a"
-        voice = validate_podcast_voice(raw_turn.get("voice"), voice_a if speaker == "host_a" else voice_b)
-        text = str(raw_turn.get("text") or "").strip()
+        # Strict voice isolation: host_a ALWAYS uses voice_a (male), host_b ALWAYS uses voice_b (female).
+        requested_voice = raw_turn.get("voice")
+        fallback_voice = voice_a if speaker == "host_a" else voice_b
+        voice = validate_podcast_voice(requested_voice, fallback_voice)
+        if speaker == "host_a" and voice == voice_b and voice_a != voice_b:
+            voice = voice_a
+        elif speaker == "host_b" and voice == voice_a and voice_a != voice_b:
+            voice = voice_b
+        text = assert_zero_speaker_leak(str(raw_turn.get("text") or "").strip(), context=f"tts_turn_{turn_num}", auto_clean=True)
         if not text:
             continue
 
@@ -632,6 +808,8 @@ def synthesize_dual_host_turns(
             "asset_cue": raw_turn.get("asset_cue"),
             "display_mode": raw_turn.get("display_mode"),
             "interrupt": bool(raw_turn.get("interrupt")),
+            "overlap_mode": str(raw_turn.get("overlap_mode") or ("interrupt" if raw_turn.get("interrupt") else "normal")),
+            "emotion": raw_turn.get("emotion"),
             "start_sec": round(start_sec, 4),
             "end_sec": round(end_sec, 4),
             "start_ms": int(round(start_sec * 1000)),
@@ -694,6 +872,34 @@ def synthesize_dual_host_turns(
             timeout=max(120, round(total_duration * 5)),
         )
 
+    host_a_turns = [t for t in timeline_turns if t["speaker"] == "host_a"]
+    host_b_turns = [t for t in timeline_turns if t["speaker"] == "host_b"]
+    host_a_sec = round(sum(float(t["duration_sec"]) for t in host_a_turns), 3)
+    host_b_sec = round(sum(float(t["duration_sec"]) for t in host_b_turns), 3)
+    spoken_total_sec = max(0.001, host_a_sec + host_b_sec)
+    overlap_count = sum(1 for t in timeline_turns if int(t.get("overlap_after_ms") or 0) > 0)
+    speaker_stats = {
+        "host_a": {
+            "voice": voice_a,
+            "turns": len(host_a_turns),
+            "duration_sec": host_a_sec,
+            "share_pct": round(100.0 * host_a_sec / spoken_total_sec, 1),
+        },
+        "host_b": {
+            "voice": voice_b,
+            "turns": len(host_b_turns),
+            "duration_sec": host_b_sec,
+            "share_pct": round(100.0 * host_b_sec / spoken_total_sec, 1),
+        },
+        "overlap_transitions": overlap_count,
+    }
+    print(
+        f"[podcast:voices] host_a({voice_a}): turns={len(host_a_turns)} duration={host_a_sec:.1f}s "
+        f"({speaker_stats['host_a']['share_pct']}%) | host_b({voice_b}): turns={len(host_b_turns)} "
+        f"duration={host_b_sec:.1f}s ({speaker_stats['host_b']['share_pct']}%) | overlaps={overlap_count}",
+        flush=True,
+    )
+
     timeline = {
         "version": 2,
         "engine": "dual_kokoro",
@@ -703,6 +909,7 @@ def synthesize_dual_host_turns(
             "host_a": {"name": host_a_name, "voice": voice_a},
             "host_b": {"name": host_b_name, "voice": voice_b},
         },
+        "speaker_stats": speaker_stats,
         "turns": timeline_turns,
     }
     timeline_path = work_dir / "turns_timeline.json"

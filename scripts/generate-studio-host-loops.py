@@ -34,56 +34,48 @@ LOOP_SPECS = [
     {
         "name": "host_a_listening", "host": "host_a", "seed": 11,
         "prompt": (
-            "Cinematic dark podcast studio, a man seated at a dark wooden podcast desk with a professional "
-            "broadcast microphone on a boom arm and a laptop, deep charcoal-black background with subtle warm "
-            "key light from the left and cool rim light from the right, photorealistic. He breathes naturally, "
-            "blinks slowly, gives a gentle attentive head nod, relaxed closed mouth, looking slightly right "
-            "toward an off-screen co-host. Locked-off tripod camera, completely static framing, absolutely no "
-            "camera movement. Only subtle natural micro-movements, high realism, sharp facial detail, even "
-            "matte dark background."
+            "Dark matte charcoal podcast studio (#0D0F13 seamless dark background), a man seated in a black studio chair "
+            "with soft warm key light from the left and subtle cool rim light, photorealistic, razor sharp focus. "
+            "He breathes naturally, blinks slowly, gives a gentle attentive head nod, relaxed closed mouth, looking "
+            "slightly right toward an off-screen co-host. Locked-off tripod camera, completely static framing, "
+            "zero camera movement, zero haze, zero fog, crisp high-contrast studio portrait on uniform dark matte wall."
         ),
-        "negative": "camera movement, pan, zoom, shake, morphing, deformed hands, extra fingers, text, watermark, bright background, cartoon, blurry face, open mouth, talking",
+        "negative": "camera movement, pan, zoom, shake, haze, fog, mist, blurry, soft focus, morphing, deformed hands, extra fingers, text, watermark, bright background, stripes, split screen, open mouth, talking",
     },
     {
         "name": "host_a_speaking_base", "host": "host_a", "seed": 12,
         "prompt": (
-            "Cinematic dark podcast studio, a man seated at a dark wooden podcast desk with a professional "
-            "broadcast microphone on a boom arm and a laptop, deep charcoal-black background with subtle warm "
-            "key light from the left and cool rim light from the right, photorealistic. He makes subtle natural "
-            "hand and shoulder gestures and gentle head movement as if making a point, mouth closed and relaxed "
-            "(silent base plate), face clearly lit, stable and unobstructed, looking slightly right toward an "
-            "off-screen co-host. Locked-off tripod camera, completely static framing, absolutely no camera "
-            "movement. Only subtle natural micro-movements, high realism, sharp facial detail, even matte dark "
-            "background."
+            "Dark matte charcoal podcast studio (#0D0F13 seamless dark background), a man seated in a black studio chair "
+            "with soft warm key light from the left and subtle cool rim light, photorealistic, razor sharp focus. "
+            "He makes subtle natural hand and shoulder gestures and gentle head movement as if explaining a point, "
+            "mouth closed and relaxed (silent base plate), face clearly lit, stable and unobstructed, looking slightly "
+            "right toward an off-screen co-host. Locked-off tripod camera, completely static framing, zero camera movement, "
+            "zero haze, crisp high-contrast studio portrait on uniform dark matte wall."
         ),
-        "negative": "camera movement, pan, zoom, shake, morphing, deformed hands, extra fingers, text, watermark, bright background, cartoon, blurry face, obscured face, open mouth talking",
+        "negative": "camera movement, pan, zoom, shake, haze, fog, mist, blurry, soft focus, morphing, deformed hands, extra fingers, text, watermark, bright background, stripes, split screen, obscured face, open mouth talking",
     },
     {
         "name": "host_b_listening", "host": "host_b", "seed": 21,
         "prompt": (
-            "Cinematic dark podcast studio, a woman seated at a dark wooden podcast desk with a professional "
-            "broadcast microphone on a boom arm and a laptop, deep charcoal-black background with subtle cool "
-            "rim light from the right and warm key light from the left, photorealistic. She breathes naturally, "
-            "blinks slowly, gives a gentle attentive head nod, relaxed closed mouth, looking slightly left "
-            "toward an off-screen co-host. Locked-off tripod camera, completely static framing, absolutely no "
-            "camera movement. Only subtle natural micro-movements, high realism, sharp facial detail, even "
-            "matte dark background."
+            "Dark matte charcoal podcast studio (#0D0F13 seamless dark background), a woman seated in a black studio chair "
+            "with soft cool rim light from the right and gentle warm key light, photorealistic, razor sharp focus. "
+            "She breathes naturally, blinks slowly, gives a gentle attentive head nod, relaxed closed mouth, looking "
+            "slightly left toward an off-screen co-host. Locked-off tripod camera, completely static framing, "
+            "zero camera movement, zero haze, zero fog, crisp high-contrast studio portrait on uniform dark matte wall."
         ),
-        "negative": "camera movement, pan, zoom, shake, morphing, deformed hands, extra fingers, text, watermark, bright background, cartoon, blurry face, open mouth, talking",
+        "negative": "camera movement, pan, zoom, shake, haze, fog, mist, blurry, soft focus, morphing, deformed hands, extra fingers, text, watermark, bright background, stripes, split screen, open mouth, talking",
     },
     {
         "name": "host_b_speaking_base", "host": "host_b", "seed": 22,
         "prompt": (
-            "Cinematic dark podcast studio, a woman seated at a dark wooden podcast desk with a professional "
-            "broadcast microphone on a boom arm and a laptop, deep charcoal-black background with subtle cool "
-            "rim light from the right and warm key light from the left, photorealistic. She makes subtle natural "
-            "hand and shoulder gestures and gentle head movement as if making a point, mouth closed and relaxed "
-            "(silent base plate), face clearly lit, stable and unobstructed, looking slightly left toward an "
-            "off-screen co-host. Locked-off tripod camera, completely static framing, absolutely no camera "
-            "movement. Only subtle natural micro-movements, high realism, sharp facial detail, even matte dark "
-            "background."
+            "Dark matte charcoal podcast studio (#0D0F13 seamless dark background), a woman seated in a black studio chair "
+            "with soft cool rim light from the right and gentle warm key light, photorealistic, razor sharp focus. "
+            "She makes subtle natural hand and shoulder gestures and gentle head movement as if explaining a point, "
+            "mouth closed and relaxed (silent base plate), face clearly lit, stable and unobstructed, looking slightly "
+            "left toward an off-screen co-host. Locked-off tripod camera, completely static framing, zero camera movement, "
+            "zero haze, crisp high-contrast studio portrait on uniform dark matte wall."
         ),
-        "negative": "camera movement, pan, zoom, shake, morphing, deformed hands, extra fingers, text, watermark, bright background, cartoon, blurry face, obscured face, open mouth talking",
+        "negative": "camera movement, pan, zoom, shake, haze, fog, mist, blurry, soft focus, morphing, deformed hands, extra fingers, text, watermark, bright background, stripes, split screen, obscured face, open mouth talking",
     },
 ]
 
@@ -100,43 +92,50 @@ def _sanitize(raw: object, limit: int = 240) -> str:
 
 
 def _reference_still(source: Path, host: str, out_path: Path) -> Path:
-    """Cover-crop the seated host avatar into a dark 1280x704 conditioning still.
+    """Composite the seated host cutout centered onto pitch-charcoal (#0D0F13) studio canvas.
 
-    Host A is framed left-of-center, Host B right-of-center (negative space toward the
-    co-host) so single-host loops composite cleanly into the wide two-shot later.
+    Matches the exact room luminance of `studio_podcast.py` so the loop perimeter feathers
+    invisibly into the shared dark broadcast room with ZERO split-screen borders.
     """
     from PIL import Image, ImageEnhance
 
     with Image.open(source) as opened:
         img = opened.convert("RGBA")
-        # Composite transparency onto deep charcoal so Wan never sees a checkerboard/alpha surprise.
-        bg = Image.new("RGBA", img.size, (13, 15, 19, 255))
-        img = Image.alpha_composite(bg, img).convert("RGB")
-        scale = max(WIDTH / img.width, HEIGHT / img.height)
-        resized = img.resize((max(WIDTH, round(img.width * scale)), max(HEIGHT, round(img.height * scale))), Image.Resampling.LANCZOS)
-        excess_x = max(0, resized.width - WIDTH)
-        cx_frac = 0.30 if host == "host_a" else 0.70
-        x0 = int(excess_x * cx_frac)
-        y0 = max(0, (resized.height - HEIGHT) // 2)
-        still = resized.crop((x0, y0, x0 + WIDTH, y0 + HEIGHT))
-        still = ImageEnhance.Brightness(still).enhance(0.92)
-        still = ImageEnhance.Contrast(still).enhance(1.05)
-        still.save(out_path, format="PNG", optimize=True)
+        canvas = Image.new("RGBA", (WIDTH, HEIGHT), (13, 15, 19, 255))
+        scale = min((WIDTH * 0.86) / img.width, (HEIGHT * 0.96) / img.height)
+        fitted = img.resize((max(2, round(img.width * scale)), max(2, round(img.height * scale))), Image.Resampling.LANCZOS)
+        rgb = fitted.convert("RGB")
+        rgb = ImageEnhance.Brightness(rgb).enhance(0.90)
+        rgb = ImageEnhance.Contrast(rgb).enhance(1.06)
+        rgb = ImageEnhance.Color(rgb).enhance(0.95)
+        graded = rgb.convert("RGBA")
+        graded.putalpha(fitted.getchannel("A"))
+        px = (WIDTH - graded.width) // 2
+        py = max(0, HEIGHT - graded.height)
+        canvas.alpha_composite(graded, (px, py))
+        canvas.convert("RGB").save(out_path, format="PNG", optimize=True)
     return out_path
 
 
 def _seamless_loop(source: Path, target: Path) -> Path:
-    """Crossfade the clip head over its tail and normalize to 1920x1080@24 for a perfect loop."""
+    """Build a razor-sharp zero-ghosting forward-reverse ping-pong loop at 1920x1080@24.
+
+    Never uses translucent xfade crossfading (which creates double-exposure hazy waves).
+    Reversing at the natural end turnaround produces velocity-zero seam continuity with
+    100% crisp single-exposure frames.
+    """
     fc = (
-        "[0:v]split=2[a][b];"
-        "[a]trim=0:5.0,setpts=PTS-STARTPTS[a1];"
-        "[b]trim=0:0.4,setpts=PTS-STARTPTS[b1];"
-        "[a1][b1]xfade=transition=fade:duration=0.4:offset=4.6,"
-        "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,unsharp=5:5:0.7:5:5:0.0,fps=24,format=yuv420p[v]"
+        "[0:v]trim=start_frame=0:end_frame=96,setpts=PTS-STARTPTS,split=2[fwd][rev_in];"
+        "[rev_in]trim=start_frame=1:end_frame=95,reverse,setpts=PTS-STARTPTS[rev];"
+        "[fwd][rev]concat=n=2:v=1:a=0,"
+        "scale=1920:1080:force_original_aspect_ratio=increase:flags=lanczos,"
+        "crop=1920:1080,unsharp=5:5:0.45:5:5:0.0,fps=24,"
+        "scale=in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p[v]"
     )
     subprocess.run(
         ["ffmpeg", "-y", "-v", "error", "-i", str(source), "-filter_complex", fc,
-         "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+         "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17",
+         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
          "-movflags", "+faststart", str(target)],
         check=True, timeout=600,
     )

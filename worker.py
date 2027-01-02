@@ -2315,7 +2315,12 @@ def _podcast_pixabay_broll(turn_text: str, directory: Path, ratio: str) -> dict[
 
 def process_podcast(video: dict[str, Any], supabase, directory: Path, details: dict[str, Any], ratio: str, fingerprint: str) -> None:
     """Render a Podcast Studio episode via Dual-Host Kokoro scripts (primary) or uploaded audio (fallback)."""
-    from studio_podcast_cutaways import normalize_cutaway_mode, normalize_display_mode, resolve_podcast_cutaways
+    from studio_podcast_cutaways import (
+        distill_cards_with_llm,
+        normalize_cutaway_mode,
+        normalize_display_mode,
+        resolve_podcast_cutaways,
+    )
     from studio_podcast_engine import (
         DEFAULT_HOST_A_VOICE,
         DEFAULT_HOST_B_VOICE,
@@ -2434,13 +2439,15 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
                     if cutaway_mode == "verified_and_pixabay"
                     else None
                 ),
+                editorial_distiller=distill_cards_with_llm,
             )
             used_asset_ids = list(resolution.get("used_asset_ids") or [])
             print(f"[podcast:timing] cutaway_match={time.monotonic() - _cutaway_t0:.1f}s", flush=True)
             for decision in resolution.get("decisions") or []:
+                card_info = f" card={decision.get('card_layout')}:{decision.get('card_title')}" if decision.get("card_title") else ""
                 print(
                     f"[podcast:visual] turn={decision.get('turn_index')} mode={decision.get('fallback_mode') or decision.get('tier')} "
-                    f"asset={decision.get('asset_id') or '-'} reason={str(decision.get('reason') or '')[:120]}",
+                    f"asset={decision.get('asset_id') or '-'}{card_info} reason={str(decision.get('reason') or '')[:120]}",
                     flush=True,
                 )
             for item in resolution.get("cutaways") or []:

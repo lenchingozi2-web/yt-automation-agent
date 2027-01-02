@@ -118,6 +118,7 @@ export type McpRuntimeDeps = {
   dispatchEvent?: (eventType: string, payload: Record<string, unknown>) => Promise<{ dispatched: boolean; note?: string }>;
   now?: () => Date;
   insertVideo?: typeof safeInsertVideo;
+  ownerUserId?: string;
 };
 
 export type JsonRpcRequest = {
@@ -268,23 +269,124 @@ export async function getMcpDailyJobUsage(
   return { used: (data || []).length, limit, migration_needed: false };
 }
 
+export async function resolveMcpOwnerUserId(
+  db: SupabaseClient,
+  ownerEmail: string,
+  explicitUserId?: string,
+): Promise<string | undefined> {
+  const fromArg = jobIdOf(explicitUserId);
+  if (fromArg) return fromArg;
+  const fromEnv = jobIdOf(runtimeEnv("LENXIQ_MCP_OWNER_USER_ID") || runtimeEnv("STUDIO_OWNER_USER_ID"));
+  if (fromEnv) return fromEnv;
+
+  const targetEmail = ownerEmail.trim().toLowerCase();
+  // 1. Authoritative lookup via Supabase Auth Admin API (service-role client).
+  try {
+    const authAdmin = (db as unknown as { auth?: { admin?: { listUsers?: (params?: { page?: number; perPage?: number }) => Promise<{ data?: { users?: Array<{ id?: string; email?: string | null }> }; error?: unknown }> } } }).auth?.admin;
+    if (authAdmin?.listUsers) {
+      for (let page = 1; page <= 5; page += 1) {
+        const res = await authAdmin.listUsers({ page, perPage: 100 });
+        const users = res?.data?.users || [];
+        const matched = users.find((u) => typeof u.email === "string" && u.email.trim().toLowerCase() === targetEmail);
+        const matchedId = jobIdOf(matched?.id);
+        if (matchedId) return matchedId;
+        if (users.length < 100) break;
+      }
+    }
+  } catch {
+    // Fall through to DB lookup if auth.admin is unavailable (e.g. mocked test client).
+  }
+
+  // 2. Fallback: recover owner user_id from the most recent video row that has a valid user_id.
+  try {
+    const res = await db
+      .from("videos")
+      .select("user_id")
+      .order("created_at", { ascending: false })
+      .limit(20);
+    if (!res.error && Array.isArray(res.data)) {
+      for (const row of res.data as Array<{ user_id?: unknown }>) {
+        const candidate = jobIdOf(row?.user_id);
+        if (candidate) return candidate;
+      }
+    }
+  } catch {
+    // Best-effort fallback for unit-test stubs.
+  }
+
+  return undefined;
+}
+
+const MCP_STAGE_INTERRUPT_RE = /\[\s*(?:interrupt|overlap)\s*\]/i;
+const MCP_STAGE_BACKCHANNEL_RE = /\[\s*backchannel\s*\]/i;
+const MCP_STAGE_PAUSE_RE = /\[\s*(?:pause|beat)\s*\]/i;
+const MCP_STAGE_EMOTION_RE = /\[\s*(laughs?|laughing|chuckles?|chuckling|sighs?|gasps?|nods?|smiles?|whispers?|excited|surprised)\s*\]/i;
+const MCP_STAGE_ANY_RE = /\[\s*(?:interrupt|overlap|backchannel|pause|beat|laughs?|laughing|chuckles?|chuckling|sighs?|gasps?|nods?|smiles?|whispers?|excited|surprised)\s*\]/gi;
+
+function sanitizeMcpSpokenText(raw: string): string {
+  return raw
+    .replace(/\[ASSET:\s*[^\]]+\]/gi, " ")
+    .replace(/\[DISPLAY:\s*[^\]]+\]/gi, " ")
+    .replace(MCP_STAGE_ANY_RE, " ")
+    .replace(/(?:^|(?<=[\s.!?,;—–\-)"']))(?:\*\*|__)?\b(?:HOST[_\s-]?[AB]|Host[\s-][AB]|Speaker[\s_-]?[AB12])\b(?:\*\*|__)?\s*:\s*/gi, " ")
+    .replace(/\bHOST_[AB]\b\s*:?\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function parsePodcastDialogueScript(
   script: string,
   hostAName = "Host A",
   hostBName = "Host B",
 ): PodcastTurnInput[] {
-  const lines = String(script || "")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+  const esc = (s: string) => s.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const labelTokens = Array.from(new Set([
+    "HOST_A", "HOST_B", "HOST A", "HOST B", "Host-A", "Host-B", "Host A", "Host B",
+    "Speaker_A", "Speaker_B", "Speaker A", "Speaker B", "Speaker 1", "Speaker 2",
+    ...(hostAName.trim() ? [hostAName.trim()] : []),
+    ...(hostBName.trim() ? [hostBName.trim()] : []),
+  ])).sort((a, b) => b.length - a.length);
+  const alt = labelTokens.map(esc).join("|");
+  const inlineCueRe = new RegExp(`(?<!\\w)(?:\\*\\*|__)?(?:${alt})(?:\\*\\*|__)?\\s*:`, "gi");
+
+  // Split both on newlines AND on inline merged speaker labels.
+  const splitLines: string[] = [];
+  for (const rawLine of String(script || "").replace(/\r\n?/g, "\n").split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const matches = [...line.matchAll(inlineCueRe)];
+    if (matches.length <= 1) {
+      if (matches.length === 1 && (matches[0].index ?? 0) > 0) {
+        const idx = matches[0].index ?? 0;
+        const lead = line.slice(0, idx).trim();
+        const rest = line.slice(idx).trim();
+        if (lead) splitLines.push(lead);
+        if (rest) splitLines.push(rest);
+      } else {
+        splitLines.push(line);
+      }
+      continue;
+    }
+    for (let i = 0; i < matches.length; i += 1) {
+      const start = matches[i].index ?? 0;
+      if (i === 0 && start > 0) {
+        const lead = line.slice(0, start).trim();
+        if (lead) splitLines.push(lead);
+      }
+      const end = i + 1 < matches.length ? (matches[i + 1].index ?? line.length) : line.length;
+      const chunk = line.slice(start, end).trim();
+      if (chunk) splitLines.push(chunk);
+    }
+  }
+
   const turns: PodcastTurnInput[] = [];
-  const aEsc = hostAName.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const bEsc = hostBName.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const hostARe = new RegExp(`^(?:HOST_A|HOST\\s*A|SPEAKER_A|${aEsc || "HOST_A"})\\s*:\\s*(.+)$`, "i");
-  const hostBRe = new RegExp(`^(?:HOST_B|HOST\\s*B|SPEAKER_B|${bEsc || "HOST_B"})\\s*:\\s*(.+)$`, "i");
+  const aEsc = esc(hostAName || "HOST_A");
+  const bEsc = esc(hostBName || "HOST_B");
+  const hostARe = new RegExp(`^(?:\\*\\*|__)?(?:HOST_A|HOST[\\s-]A|SPEAKER_A|SPEAKER[\\s-]A|SPEAKER\\s*1|${aEsc})(?:\\*\\*|__)?\\s*[:\\-–—]\\s*(.*)$`, "i");
+  const hostBRe = new RegExp(`^(?:\\*\\*|__)?(?:HOST_B|HOST[\\s-]B|SPEAKER_B|SPEAKER[\\s-]B|SPEAKER\\s*2|${bEsc})(?:\\*\\*|__)?\\s*[:\\-–—]\\s*(.*)$`, "i");
 
   let nextSpeaker: "host_a" | "host_b" = "host_a";
-  for (const rawLine of lines) {
+  for (const rawLine of splitLines) {
     let speaker: "host_a" | "host_b" = nextSpeaker;
     let body = rawLine;
     const matchA = hostARe.exec(rawLine);
@@ -300,6 +402,13 @@ export function parsePodcastDialogueScript(
 
     let assetCue: string | undefined;
     let displayMode: PodcastDisplayMode | undefined;
+    const hasInterrupt = MCP_STAGE_INTERRUPT_RE.test(body);
+    const hasBackchannel = MCP_STAGE_BACKCHANNEL_RE.test(body);
+    const hasPause = MCP_STAGE_PAUSE_RE.test(body);
+    const emoMatch = MCP_STAGE_EMOTION_RE.exec(body);
+    const emotion = emoMatch ? emoMatch[1].trim().toLowerCase() : undefined;
+    const overlapMode = hasInterrupt ? "interrupt" : hasBackchannel ? "backchannel" : hasPause ? "pause" : undefined;
+
     const assetMatch = /\[ASSET:\s*([^\]]+)\]/i.exec(body);
     if (assetMatch) {
       assetCue = assetMatch[1].trim().slice(0, 180);
@@ -310,12 +419,16 @@ export function parsePodcastDialogueScript(
       displayMode = displayMatch[1].toLowerCase() as PodcastDisplayMode;
       body = body.replace(displayMatch[0], " ").replace(/\s+/g, " ").trim();
     }
+    body = sanitizeMcpSpokenText(body);
     if (!body) continue;
     turns.push({
       speaker,
       text: body.slice(0, 1200),
       ...(assetCue ? { asset_cue: assetCue } : {}),
       ...(displayMode ? { display_mode: displayMode } : {}),
+      ...(hasInterrupt || hasBackchannel ? { interrupt: true } : {}),
+      ...(overlapMode ? { overlap_mode: overlapMode } : {}),
+      ...(emotion ? { emotion } : {}),
     });
   }
   return turns;
@@ -324,12 +437,27 @@ export function parsePodcastDialogueScript(
 function normalizeTurnsArray(raw: unknown): PodcastTurnInput[] {
   if (!Array.isArray(raw)) return [];
   const out: PodcastTurnInput[] = [];
-  for (const entry of raw.slice(0, 120)) {
+  for (const entry of raw.slice(0, 200)) {
     if (!entry || typeof entry !== "object") continue;
     const obj = entry as Record<string, unknown>;
     const sp = String(obj.speaker || "").toLowerCase().trim();
-    const speaker: "host_a" | "host_b" = sp === "host_b" || sp === "b" || sp === "cohost" ? "host_b" : "host_a";
-    const text = typeof obj.text === "string" ? obj.text.replace(/\s+/g, " ").trim().slice(0, 1200) : "";
+    const defaultSpeaker: "host_a" | "host_b" = sp === "host_b" || sp === "b" || sp === "cohost" ? "host_b" : "host_a";
+    const rawText = typeof obj.text === "string" ? obj.text.trim() : "";
+    if (!rawText) continue;
+    // If a structured turn accidentally contains inline HOST_A:/HOST_B: markers, split them cleanly!
+    const hasInlineCue = /(?<!\w)(?:HOST[_\s-]?[AB]|Host[\s-][AB])\s*:/i.test(rawText);
+    if (hasInlineCue) {
+      const prefix = defaultSpeaker === "host_b" ? "HOST_B" : "HOST_A";
+      const seeded = /^\s*(?:\*\*|__)?(?:HOST[_\s-]?[AB]|Host[\s-][AB])(?:\*\*|__)?\s*:/i.test(rawText)
+        ? rawText
+        : `${prefix}: ${rawText}`;
+      const split = parsePodcastDialogueScript(seeded);
+      for (const s of split) out.push(s);
+      continue;
+    }
+    const hasInterrupt = obj.interrupt === true || MCP_STAGE_INTERRUPT_RE.test(rawText);
+    const hasBackchannel = MCP_STAGE_BACKCHANNEL_RE.test(rawText);
+    const text = sanitizeMcpSpokenText(rawText).slice(0, 1200);
     if (!text) continue;
     const assetCue = typeof obj.asset_cue === "string" && obj.asset_cue.trim()
       ? obj.asset_cue.trim().slice(0, 180)
@@ -338,11 +466,14 @@ function normalizeTurnsArray(raw: unknown): PodcastTurnInput[] {
     const displayMode = dmRaw === "showcase_panel" || dmRaw === "popup_callout" || dmRaw === "detail_pip"
       ? (dmRaw as PodcastDisplayMode)
       : undefined;
+    const overlapMode = hasInterrupt ? "interrupt" : hasBackchannel ? "backchannel" : undefined;
     out.push({
-      speaker,
+      speaker: defaultSpeaker,
       text,
       ...(assetCue ? { asset_cue: assetCue } : {}),
       ...(displayMode ? { display_mode: displayMode } : {}),
+      ...(hasInterrupt || hasBackchannel ? { interrupt: true } : {}),
+      ...(overlapMode ? { overlap_mode: overlapMode } : {}),
     });
   }
   return out;
@@ -352,9 +483,14 @@ function formatTurnsToDialogueScript(turns: PodcastTurnInput[]): string {
   return turns
     .map((turn) => {
       const prefix = turn.speaker === "host_b" ? "HOST_B" : "HOST_A";
+      const stage = turn.overlap_mode === "backchannel"
+        ? "[backchannel] "
+        : turn.interrupt || turn.overlap_mode === "interrupt"
+          ? "[interrupt] "
+          : "";
       const cue = turn.asset_cue ? ` [ASSET: ${turn.asset_cue}]` : "";
       const display = turn.display_mode ? ` [DISPLAY: ${turn.display_mode}]` : "";
-      return `${prefix}: ${turn.text}${cue}${display}`;
+      return `${prefix}: ${stage}${turn.text}${cue}${display}`;
     })
     .join("\n");
 }
@@ -1069,7 +1205,8 @@ export async function executeMcpTool(
         scenes,
       };
 
-      const saved = await insertVideoFn(db, draft);
+      const ownerUserId = await resolveMcpOwnerUserId(db, owner, deps.ownerUserId);
+      const saved = await insertVideoFn(db, draft, ownerUserId);
       const normalized = normalizeVideo(saved);
       const workerDispatch = await dispatch(normalized.id);
 

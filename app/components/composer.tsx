@@ -75,6 +75,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   function chooseWorkflow(next: "auto" | "cinema" | "custom" | "podcast") {
     setWorkflowMode(next);
     if (next === "cinema") { setDuration(Math.min(duration || 180, MAX_AI_CINEMA_SECONDS)); setDurationChosen(true); }
+    if (next === "podcast") { setFormat("16:9"); setFormatChosen(false); }
     onWorkflowModeChange?.(next);
   }
   const request = useRef<{ signature: string; id: string } | null>(null);

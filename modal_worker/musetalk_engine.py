@@ -18,6 +18,7 @@ Design guardrails:
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -35,11 +36,29 @@ MUSETALK_MODELS_ROOT = Path("/musetalk-models")
 MUSETALK_MARKER = MUSETALK_MODELS_ROOT / ".lenxiq-musetalk-v15.json"
 
 DEFAULT_MUSETALK_GPU = os.getenv("LENXIQ_MUSETALK_GPU", "L4").strip().upper() or "L4"
-ALLOWED_MUSETALK_GPUS = {"L4", "T4"}
+ALLOWED_MUSETALK_GPUS = {"L4", "T4", "A10G", "L40S"}
+# Ordered GPU fallback pool: Modal schedules immediately on the first available GPU SKU
+# instead of waiting 25+ minutes for a congested single GPU type.
+MUSETALK_GPU_FALLBACK: list[str] = ["L4", "A10G", "T4", "L40S"]
 MUSETALK_GPU_RATES_USD_PER_SEC = {
     "L4": 0.000222,
     "T4": 0.000164,
+    "A10G": 0.000306,
+    "L40S": 0.000553,
 }
+
+
+def detect_gpu_sku(device_name: str, fallback: str = DEFAULT_MUSETALK_GPU) -> str:
+    upper = str(device_name or "").upper()
+    if "L40S" in upper or "L40" in upper:
+        return "L40S"
+    if "A10G" in upper or "A10" in upper:
+        return "A10G"
+    if "T4" in upper:
+        return "T4"
+    if "L4" in upper:
+        return "L4"
+    return fallback if fallback in ALLOWED_MUSETALK_GPUS else "L4"
 
 DEFAULT_LIPSYNC_FPS = 25
 MIN_LIPSYNC_FPS = 15
@@ -253,6 +272,19 @@ def blend_lipsync_face(
 
     out = base.copy()
     roi = out[y1:y2, x1:x2].astype(np.float32)
+    # Subtle local luminance/color harmonization inside the lower-face blend mask so
+    # VAE decode gamma never creates a visible patch border against the studio plate.
+    active_region = mask_arr > 0.25
+    if np.any(active_region):
+        for ch in range(3):
+            ref_vals = roi[:, :, ch][active_region]
+            syn_vals = synth_arr[:, :, ch][active_region]
+            ref_mean, ref_std = float(ref_vals.mean()), float(ref_vals.std())
+            syn_mean, syn_std = float(syn_vals.mean()), float(syn_vals.std())
+            if syn_std > 4.0 and ref_std > 4.0:
+                gain = max(0.85, min(1.18, ref_std / syn_std))
+                bias = max(-18.0, min(18.0, ref_mean - syn_mean * gain))
+                synth_arr[:, :, ch] = np.clip(synth_arr[:, :, ch] * gain + bias, 0.0, 255.0)
     blended = roi * (1.0 - alpha) + synth_arr * alpha
     out[y1:y2, x1:x2] = np.clip(np.rint(blended), 0, 255).astype(np.uint8)
     return out
@@ -519,15 +551,23 @@ class MuseTalkRuntime:
         import cv2  # noqa: F401
 
     def load_models(self) -> None:
+        import math as _math
         import torch
-        from diffusers import AutoencoderKL
-        from transformers import WhisperModel
+        import torch.nn as nn
+        from diffusers import AutoencoderKL, UNet2DConditionModel
+        from transformers import WhisperFeatureExtractor, WhisperModel
 
-        gpu = DEFAULT_MUSETALK_GPU if DEFAULT_MUSETALK_GPU in ALLOWED_MUSETALK_GPUS else "L4"
-        self.gpu_type = gpu
+        t0 = time.perf_counter()
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        if self.device.type == "cuda":
+            dev_name = torch.cuda.get_device_name(0)
+            self.gpu_type = detect_gpu_sku(dev_name, DEFAULT_MUSETALK_GPU)
+        else:
+            dev_name = "cpu"
+            self.gpu_type = DEFAULT_MUSETALK_GPU
         self.dtype = torch.float16 if self.device.type == "cuda" else torch.float32
         self.torch = torch
+        print(f"[musetalk] booting on device={self.device} gpu={self.gpu_type} ({dev_name}) dtype={self.dtype}", flush=True)
 
         MUSETALK_VOL.reload()
         paths = _ensure_musetalk_weights(MUSETALK_MODELS_ROOT)
@@ -549,20 +589,91 @@ class MuseTalkRuntime:
         ).to(device=self.device, dtype=self.dtype)
         self.whisper.eval()
 
-        # Load MuseTalk v1.5 UNet + positional encoding from cached repo.
-        from musetalk.models.unet import PositionalEncoding, UNet2DConditionModel
-
+        # Load MuseTalk v1.5 UNet directly from pre-cached volume in FP16 (no external download).
         unet_config = json.loads(paths["config_path"].read_text(encoding="utf-8"))
         self.unet = UNet2DConditionModel(**unet_config)
         state = torch.load(str(paths["unet_path"]), map_location="cpu", weights_only=True)
         self.unet.load_state_dict(state)
         self.unet = self.unet.to(device=self.device, dtype=self.dtype)
         self.unet.eval()
-        self.pe = PositionalEncoding(d_model=384).to(device=self.device, dtype=self.dtype)
+
+        try:
+            from musetalk.models.unet import PositionalEncoding
+            self.pe = PositionalEncoding(d_model=384).to(device=self.device, dtype=self.dtype)
+        except Exception:
+            class _SinusoidalPE(nn.Module):
+                def __init__(self, d_model: int = 384, max_len: int = 5000):
+                    super().__init__()
+                    pe = torch.zeros(max_len, d_model)
+                    pos = torch.arange(0, max_len, dtype=torch.float32).unsqueeze(1)
+                    div = torch.exp(torch.arange(0, d_model, 2).float() * (-_math.log(10000.0) / d_model))
+                    pe[:, 0::2] = torch.sin(pos * div)
+                    pe[:, 1::2] = torch.cos(pos * div)
+                    self.register_buffer("pe", pe.unsqueeze(0))
+
+                def forward(self, x):
+                    b, seq_len, _ = x.size()
+                    return x + self.pe[:, :seq_len, :].to(device=x.device, dtype=x.dtype)
+
+            self.pe = _SinusoidalPE(d_model=384).to(device=self.device, dtype=self.dtype)
         self.timesteps = torch.tensor([0], device=self.device)
 
-        from musetalk.utils.audio_processor import AudioProcessor
-        self.audio_processor = AudioProcessor(feature_extractor_path=str(paths["whisper_dir"]))
+        try:
+            from musetalk.utils.audio_processor import AudioProcessor
+            self.audio_processor = AudioProcessor(feature_extractor_path=str(paths["whisper_dir"]))
+        except Exception as ap_err:
+            print(f"[musetalk] AudioProcessor import fallback ({ap_err}); using built-in WhisperFeatureExtractor", flush=True)
+            self.audio_processor = None
+        self.feature_extractor = WhisperFeatureExtractor.from_pretrained(str(paths["whisper_dir"]), local_files_only=True)
+        print(f"[musetalk] models loaded cleanly from persistent volume in {time.perf_counter() - t0:.1f}s", flush=True)
+
+    def _extract_whisper_chunks(self, audio_wav_16k: Path, *, fps: int) -> Any:
+        import librosa
+        import numpy as np
+
+        torch = self.torch
+        if self.audio_processor is not None:
+            whisper_input_features, librosa_length = self.audio_processor.get_audio_feature(str(audio_wav_16k))
+            return self.audio_processor.get_whisper_chunk(
+                whisper_input_features,
+                self.device,
+                self.dtype,
+                self.whisper,
+                librosa_length,
+                fps=fps,
+                audio_padding_length_left=2,
+                audio_padding_length_right=2,
+            )
+
+        # Built-in Whisper-tiny encoder feature extractor (identical 50x384 chunk shape per frame)
+        audio, sr = librosa.load(str(audio_wav_16k), sr=16000)
+        segment_len = 30 * sr
+        chunks_hidden = []
+        for start in range(0, max(1, len(audio)), segment_len):
+            seg = audio[start : start + segment_len]
+            feats = self.feature_extractor(seg, sampling_rate=16000, return_tensors="pt").input_features.to(self.device, dtype=self.dtype)
+            with torch.inference_mode():
+                enc = self.whisper.encoder(feats, output_hidden_states=True)
+                hidden = torch.stack(enc.hidden_states, dim=2)  # (1, T, layers, 384)
+            valid_t = max(1, int(math.ceil((len(seg) / float(sr)) * 50.0)))
+            chunks_hidden.append(hidden[0, :valid_t])
+        full_feat = torch.cat(chunks_hidden, dim=0)  # (T_50hz, layers, 384)
+        total_frames = max(1, int(round((len(audio) / float(sr)) * fps)))
+        # MuseTalk v1.5 expects (50, 384) per frame (5 layers x 10 time steps -> 50 x 384)
+        window_t = 10
+        pad_l = 4
+        out = []
+        for f_idx in range(total_frames):
+            center = int(round(f_idx * (50.0 / float(fps))))
+            t0 = center - pad_l
+            idxs = [max(0, min(full_feat.shape[0] - 1, t0 + k)) for k in range(window_t)]
+            slice_t = full_feat[idxs]  # (10, layers, 384)
+            flat = slice_t.reshape(-1, slice_t.shape[-1])
+            if flat.shape[0] < 50:
+                pad = flat[-1:].repeat(50 - flat.shape[0], 1)
+                flat = torch.cat([flat, pad], dim=0)
+            out.append(flat[:50])
+        return out
 
     def _synthesize_face_crops(
         self,
@@ -578,17 +689,7 @@ class MuseTalkRuntime:
         import numpy as np
 
         torch = self.torch
-        whisper_input_features, librosa_length = self.audio_processor.get_audio_feature(str(audio_wav_16k))
-        whisper_chunks = self.audio_processor.get_whisper_chunk(
-            whisper_input_features,
-            self.device,
-            self.dtype,
-            self.whisper,
-            librosa_length,
-            fps=fps,
-            audio_padding_length_left=2,
-            audio_padding_length_right=2,
-        )
+        whisper_chunks = self._extract_whisper_chunks(audio_wav_16k, fps=fps)
 
         num_frames = min(len(source_frames), len(whisper_chunks))
         if num_frames <= 0:

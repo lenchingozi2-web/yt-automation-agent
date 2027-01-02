@@ -1,0 +1,294 @@
+"""Comprehensive verification suite for the LenxiQ Podcast Studio Broadcast Overhaul (Phases 1, 2, 4)."""
+from __future__ import annotations
+
+import json
+import math
+import re
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from studio_podcast import (
+    _cutout,
+    _desk_strip_image,
+    _host_loop_feather_mask,
+    _plate,
+    _render_concept_card_png,
+    broadcast_layout_geometry,
+    host_slot_rect,
+)
+from studio_podcast_cutaways import (
+    evaluate_podcast_asset_match,
+    resolve_podcast_cutaways,
+    validate_editorial_card,
+)
+from studio_podcast_engine import (
+    DEFAULT_HOST_A_VOICE,
+    DEFAULT_HOST_B_VOICE,
+    assert_zero_speaker_leak,
+    parse_podcast_dialogue,
+    synthesize_dual_host_turns,
+    turn_pacing_ms,
+    write_podcast_captions_ass,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+ASPIRIN_SCRIPT_CLEAN = """
+HOST_A: Here is a wild cardiology trap that wrecks medical students on exams every single year: why does a tiny 75 milligram baby aspirin protect the heart better than a massive 600 milligram dose?
+HOST_B: [interrupt] Wait, pause — that always felt backwards to me! Shouldn't a bigger dose block clotting even harder?
+HOST_A: [laughs] You would think so, right? Let's unpack the actual enzyme trick behind low-dose aspirin selectivity.
+HOST_B: Mhm, go on.
+HOST_A: Aspirin irreversibly acetylates cyclooxygenase-1 inside platelets, which completely shuts down thromboxane A2 synthesis and stops platelet aggregation.
+HOST_B: [interrupt] Hold on — if aspirin blocks COX-1 everywhere, why doesn't it equally wipe out prostacyclin in the blood vessel wall?
+HOST_A: Because platelets have no nucleus! Once low-dose aspirin irreversibly blocks their COX-1, platelets cannot synthesize new enzyme and stay inhibited for their entire 7 to 10 day lifespan.
+HOST_B: [backchannel] Ohhh, that clicks!
+HOST_B: Meanwhile, vascular endothelial cells DO have a nucleus, so they transcribe fresh COX-1 and COX-2 and recover prostacyclin synthesis within hours!
+HOST_A: Exactly! At low doses of 75 to 81 milligrams, you selectively knock out platelet thromboxane A2 while sparing endothelial prostacyclin. High doses above 325 milligrams suppress both pathways and lose that antithrombotic balance.
+HOST_B: That's the exact MCQ trap: no nucleus in platelets versus intact nucleus in vascular endothelium.
+""".strip()
+
+# Deliberately messy inline-merged format reproducing the exact paste-importer failure mode.
+ASPIRIN_SCRIPT_MERGED_INLINE = (
+    "HOST_A: Here is a wild cardiology trap: why does baby aspirin beat high doses? "
+    "HOST_B: [interrupt] Wait, pause — shouldn't a bigger dose block clotting harder? "
+    "Host A: Aspirin irreversibly acetylates COX-1 in platelets, halting thromboxane A2 synthesis. "
+    "Host-B: [backchannel] Mhm! HOST_B: Wait, then why doesn't it wipe out vessel prostacyclin too? "
+    "HOST_A: Because platelets have no nucleus and stay blocked for 7 to 10 days, whereas endothelial cells have a nucleus and regenerate COX in hours! "
+    "**HOST_B:** [laughs] Low dose 75 mg spares prostacyclin while high dose blocks both!"
+)
+
+
+def _write_tone_wav(path: Path, seconds: float, freq_hz: float, sample_rate: int = 24000) -> None:
+    t = np.arange(int(round(seconds * sample_rate)), dtype=np.float32) / float(sample_rate)
+    pcm = (0.35 * np.sin(2.0 * math.pi * freq_hz * t) * 32767.0).astype("<i2")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
+
+
+def _fake_kokoro(text: str, wav_path: Path, voice: str):
+    assert_zero_speaker_leak(text, context="fake_kokoro_input", auto_clean=False)
+    words = text.split()
+    dur = max(0.8, min(6.0, len(words) * 0.24))
+    freq = 130.0 if voice.startswith(("am_", "bm_")) else 245.0
+    _write_tone_wav(wav_path, dur, freq)
+    step = dur / max(1, len(words))
+    marks = [(round(i * step, 4), round((i + 1) * step, 4), w) for i, w in enumerate(words)]
+    return marks, dur
+
+
+class Phase1ParserAndDualVoiceTests(unittest.TestCase):
+    def test_clean_aspirin_script_dual_voice_zero_leak_and_overlaps(self) -> None:
+        turns = parse_podcast_dialogue(
+            ASPIRIN_SCRIPT_CLEAN,
+            host_a_voice=DEFAULT_HOST_A_VOICE,
+            host_b_voice=DEFAULT_HOST_B_VOICE,
+        )
+        self.assertEqual(len(turns), 11)
+        a_turns = [t for t in turns if t["speaker"] == "host_a"]
+        b_turns = [t for t in turns if t["speaker"] == "host_b"]
+        self.assertGreater(len(a_turns) / len(turns), 0.30)
+        self.assertGreater(len(b_turns) / len(turns), 0.30)
+        self.assertTrue(all(t["voice"] == DEFAULT_HOST_A_VOICE for t in a_turns))
+        self.assertTrue(all(t["voice"] == DEFAULT_HOST_B_VOICE for t in b_turns))
+
+        # Check structured stage tags & zero leaks
+        self.assertEqual(turns[1]["overlap_mode"], "interrupt")
+        self.assertTrue(turns[1]["interrupt"])
+        self.assertEqual(turns[2]["emotion"], "laughs")
+        self.assertEqual(turns[7]["overlap_mode"], "backchannel")
+
+        leak_re = re.compile(r"\bHOST[_\s-]?[AB]\b|\bHost[\s-][AB]\s*:|\[(?:interrupt|backchannel|overlap|pause|laughs)\]", re.I)
+        for t in turns:
+            self.assertIsNone(leak_re.search(t["text"]), f"Leak found in turn text: {t['text']}")
+
+        # Check negative overlap pacing on [interrupt] turns (-140..-260ms)
+        p_interrupt = turn_pacing_ms(turns[0], turns[1], turn_index=1)
+        self.assertLessEqual(p_interrupt, -140)
+        self.assertGreaterEqual(p_interrupt, -260)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            synth = synthesize_dual_host_turns(turns, work, synthesizer=_fake_kokoro, audio_mastering=False)
+            timeline = synth["timeline"]
+            stats = timeline["speaker_stats"]
+            self.assertGreater(stats["host_a"]["turns"], 0)
+            self.assertGreater(stats["host_b"]["turns"], 0)
+            self.assertGreater(stats["host_a"]["duration_sec"], 0.0)
+            self.assertGreater(stats["host_b"]["duration_sec"], 0.0)
+            self.assertGreater(stats["overlap_transitions"], 0)
+
+            ass_path = write_podcast_captions_ass(timeline, work / "captions.ass", width=1920, height=1080)
+            ass_text = ass_path.read_text(encoding="utf-8")
+            for line in ass_text.splitlines():
+                if line.startswith("Dialogue:"):
+                    spoken_part = line.split(",,", 1)[-1]
+                    self.assertIsNone(leak_re.search(spoken_part), f"Leak in ASS caption: {spoken_part}")
+
+    def test_messy_inline_merged_script_splits_cleanly_with_zero_leaks(self) -> None:
+        turns = parse_podcast_dialogue(ASPIRIN_SCRIPT_MERGED_INLINE)
+        self.assertEqual(len(turns), 7)
+        self.assertEqual([t["speaker"] for t in turns], ["host_a", "host_b", "host_a", "host_b", "host_b", "host_a", "host_b"])
+        a_ratio = sum(1 for t in turns if t["speaker"] == "host_a") / len(turns)
+        b_ratio = sum(1 for t in turns if t["speaker"] == "host_b") / len(turns)
+        self.assertGreater(a_ratio, 0.30)
+        self.assertGreater(b_ratio, 0.30)
+        for t in turns:
+            assert_zero_speaker_leak(t["text"], context="inline_test", auto_clean=False)
+
+        # Even if structured_turns accidentally has an inline merged cue, parser splits it!
+        messy_structured = [{"speaker": "host_a", "text": "Yes! HOST_B: [interrupt] Mhm, wait a second!"}]
+        fixed = parse_podcast_dialogue("", structured_turns=messy_structured)
+        self.assertEqual(len(fixed), 2)
+        self.assertEqual([t["speaker"] for t in fixed], ["host_a", "host_b"])
+        self.assertEqual(fixed[0]["text"], "Yes!")
+        self.assertEqual(fixed[1]["text"], "Mhm, wait a second!")
+        self.assertTrue(fixed[1]["interrupt"])
+
+    def test_zero_leak_assertion_raises_on_leaked_tokens(self) -> None:
+        with self.assertRaises(ValueError):
+            assert_zero_speaker_leak("HOST_B: Mhm, wait", context="test", auto_clean=False)
+        with self.assertRaises(ValueError):
+            assert_zero_speaker_leak("[interrupt] Wait a second", context="test", auto_clean=False)
+
+
+class Phase2UnifiedStudioRoomTests(unittest.TestCase):
+    def test_wide_16x9_unified_room_zero_box_seams_and_zero_hazy_filters(self) -> None:
+        host_a = _cutout(ROOT / "public/assets/avatars/user_host_avatar.jpg")
+        host_b = _cutout(ROOT / "public/assets/avatars/female_co_presenter.jpg")
+        size = (1920, 1080)
+        plate = _plate(size, (host_a, host_b), "wide", "Why Baby Aspirin Beats High Doses", "warm_studio", show_waveform=False, show_title_card=False)
+        self.assertEqual(plate.size, (1920, 1080))
+
+        arr = np.asarray(plate, dtype=np.float32)
+        # 1. Verify center room gutter (between left & right hosts above desk) is smooth dark studio,
+        #    with zero sharp vertical black split-screen border discontinuity.
+        center_band = arr[120:620, 880:1040, :]
+        horiz_grad = np.abs(np.diff(center_band, axis=1)).mean()
+        self.assertLess(horiz_grad, 3.0, f"Unexpected vertical split-screen discontinuity in center room: {horiz_grad}")
+
+        # 2. Verify shared continuous dark foreground desk occupies bottom zone without vertical stripes.
+        apron = arr[900:1040, 200:1720, :]
+        apron_horiz_var = float(np.std(apron.mean(axis=0)))
+        self.assertLess(apron_horiz_var, 4.0, f"Desk apron should be smooth obsidian without vertical stripes: {apron_horiz_var}")
+
+        # 3. Verify feathered host-loop matte has strictly 0 alpha on outer perimeter (zero box edges).
+        mask = np.asarray(_host_loop_feather_mask(640, 480))
+        self.assertEqual(int(mask[0, :].max()), 0)
+        self.assertEqual(int(mask[:, 0].max()), 0)
+        self.assertEqual(int(mask[:, -1].max()), 0)
+        self.assertGreater(int(mask[240, 320]), 245)
+
+        # 4. Verify ZERO crossfade ghosting in loop generator and ZERO sinusoidal wavy sway in studio_podcast.py.
+        loop_src = (ROOT / "scripts/generate-studio-host-loops.py").read_text(encoding="utf-8")
+        self.assertNotIn("xfade=transition=fade", loop_src)
+        podcast_src = (ROOT / "studio_podcast.py").read_text(encoding="utf-8")
+        self.assertNotIn("sin(n*0.057)", podcast_src)
+        self.assertNotIn("sin(n*0.041)", podcast_src)
+
+
+class Phase4VisualDirectorTests(unittest.TestCase):
+    def test_aspirin_visual_director_zero_false_matches_zero_raw_transcript_cards(self) -> None:
+        turns = parse_podcast_dialogue(ASPIRIN_SCRIPT_CLEAN)
+        # Assign realistic durations
+        cursor = 0.0
+        timed_turns = []
+        for t in turns:
+            dur = max(1.2, len(t["text"].split()) * 0.34)
+            timed_turns.append({**t, "start_sec": round(cursor, 2), "end_sec": round(cursor + dur, 2)})
+            cursor += dur
+
+        # Include the exact "M cells" GI slide that falsely matched in run 53214353158!
+        distractor_assets = [
+            {
+                "id": "12ae6046-01fc-4bc8-a218-53d4585bebf3",
+                "r2_key": "podcast-assets/gastrointestinal/histology_slide/m-cells-peyers-patch.png",
+                "title": "M Cells in Peyer's Patch (Ileum, H&E)",
+                "category": "histology_slide",
+                "organ_system": "Gastrointestinal",
+                "primary_concepts": ["m cells", "peyer patch", "microfold cells"],
+                "synonyms": ["m cell", "gut lymphoid follicle"],
+                "visible_structures": ["m cells", "lymphocytes", "intestinal villi"],
+                "negative_tags": ["platelet", "aspirin"],
+                "caption_label": "Ileum — M Cells (H&E)",
+                "copyright_status": "personal_study",
+                "verified": True,
+                "usage_count": 0,
+            },
+            {
+                "id": "11111111-1111-4111-8111-111111111111",
+                "r2_key": "podcast-assets/respiratory/histology_slide/trachea.png",
+                "title": "Pseudostratified Ciliated Columnar Epithelium (Trachea, H&E)",
+                "category": "histology_slide",
+                "organ_system": "Respiratory",
+                "primary_concepts": ["pseudostratified ciliated columnar epithelium", "trachea"],
+                "synonyms": ["respiratory epithelium"],
+                "visible_structures": ["cilia", "goblet cells"],
+                "negative_tags": ["stratified squamous"],
+                "caption_label": "Trachea (H&E)",
+                "copyright_status": "personal_study",
+                "verified": True,
+                "usage_count": 0,
+            },
+        ]
+
+        # Even WITHOUT negative_tags on the M cells slide, "endothelial cells" must NEVER match "m cells"!
+        m_cell_no_neg = dict(distractor_assets[0], negative_tags=[])
+        ev = evaluate_podcast_asset_match(
+            "Meanwhile, vascular endothelial cells DO have a nucleus and recover prostacyclin within hours.",
+            m_cell_no_neg,
+            verified_only=True,
+            beat_organ_system="pharmacology",
+        )
+        self.assertFalse(ev["eligible"], f"M cells slide must NEVER match endothelial/aspirin beat: {ev}")
+
+        res = resolve_podcast_cutaways(
+            timed_turns,
+            [m_cell_no_neg, distractor_assets[1]],
+            cutaway_mode="verified_and_pixabay",
+            default_display_mode="showcase_panel",
+        )
+        decisions = res["decisions"]
+        by_turn = {d["turn_index"]: d for d in decisions}
+
+        # (a) ZERO off-topic images matched
+        self.assertEqual(res["used_asset_ids"], [])
+        self.assertFalse(any(d["tier"] == "tier_1_verified" for d in decisions))
+
+        # (b) Banter / reactions / questions stay cleanly on studio_only
+        self.assertEqual(by_turn[2]["fallback_mode"], "studio_only")  # Wait, pause question
+        self.assertEqual(by_turn[4]["fallback_mode"], "studio_only")  # Mhm, go on
+        self.assertEqual(by_turn[6]["fallback_mode"], "studio_only")  # Hold on question
+        self.assertEqual(by_turn[8]["fallback_mode"], "studio_only")  # Ohhh, that clicks
+
+        # (c) Mechanism / exam contrast beats produce valid distilled editorial graphics (ZERO raw dialogue/filler)
+        cards = [c for c in res["cutaways"] if c["source"] == "concept_card"]
+        self.assertGreaterEqual(len(cards), 2)
+        for card in cards:
+            self.assertTrue(validate_editorial_card(card), f"Card failed editorial gate: {card}")
+            blob = json.dumps(card)
+            self.assertNotIn("HOST_A", blob)
+            self.assertNotIn("HOST_B", blob)
+            self.assertNotIn("[interrupt]", blob)
+            self.assertNotIn("Yes!", blob)
+            self.assertNotIn("Mhm", blob)
+            self.assertNotIn("Wait, pause", blob)
+
+        # (d) Render one editorial comparison card PNG to verify clean PIL drawing with zero errors
+        with tempfile.TemporaryDirectory() as tmp:
+            out_png = _render_concept_card_png(cards[0], (748, 410), Path(tmp) / "editorial_card.png")
+            self.assertTrue(out_png.is_file())
+            with Image.open(out_png) as im:
+                self.assertEqual(im.size, (748, 410))
+
+
+if __name__ == "__main__":
+    unittest.main()

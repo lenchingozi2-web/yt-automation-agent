@@ -135,12 +135,14 @@ def broadcast_layout_geometry(
 
     if display_mode == "popup_callout":
         if portrait:
-            panel_w = _even(width * 0.815)
-            panel_h = _even(min(avail_h * 0.38, height * 0.24))
+            panel_w = _even(width * 0.84)
+            panel_h = _even(min(avail_h * 0.40, height * 0.25))
             panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
         else:
-            panel_w = _even(width * 0.334)
-            panel_h = _even(min(avail_h * 0.56, height * 0.35))
+            # 16:9 upper-center editorial callout: sits cleanly in the dark space above the
+            # desk between both hosts' heads, strictly clear of top-right watermark & captions.
+            panel_w = _even(width * 0.36)
+            panel_h = _even(min(avail_h * 0.46, height * 0.30))
             panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
         return {
             "mode": display_mode,
@@ -558,8 +560,33 @@ def direct_cameras_from_turns(
 
 
 def _font(size: int, bold: bool = False) -> ImageFont.ImageFont:
-    path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-    return ImageFont.truetype(path, size) if Path(path).is_file() else ImageFont.load_default()
+    candidates = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/system/fonts/Roboto-Bold.ttf",
+            "/system/fonts/NotoSans-Bold.ttf",
+        ]
+        if bold
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/system/fonts/Roboto-Regular.ttf",
+            "/system/fonts/NotoSans-Regular.ttf",
+        ]
+    )
+    for path in candidates:
+        if Path(path).is_file():
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def _cutout(source: Path) -> Image.Image:
@@ -589,16 +616,16 @@ def host_slot_rect(
     if cam == "cutaway":
         return None
     if cam == "wide":
-        cx, cy = (0.30, 0.56) if spk == "host_a" else (0.70, 0.56)
-        max_w_frac, max_h_frac = 0.37, (0.64 if not portrait else 0.48)
+        cx, cy = (0.28, 0.55) if spk == "host_a" else (0.72, 0.55)
+        max_w_frac, max_h_frac = (0.43, 0.67) if not portrait else (0.44, 0.48)
     elif cam == "host_a_ots_left":
         if spk != "host_a":
             return None
-        cx, cy, max_w_frac, max_h_frac = 0.26, 0.54, 0.46, 0.66
+        cx, cy, max_w_frac, max_h_frac = 0.26, 0.55, 0.48, 0.68
     elif cam == "host_b_ots_right":
         if spk != "host_b":
             return None
-        cx, cy, max_w_frac, max_h_frac = 0.74, 0.54, 0.46, 0.66
+        cx, cy, max_w_frac, max_h_frac = 0.74, 0.55, 0.48, 0.68
     elif cam == "host_a_lower":
         if spk != "host_a":
             return None
@@ -610,11 +637,11 @@ def host_slot_rect(
     elif cam.startswith("host_a"):
         if spk != "host_a":
             return None
-        cx, cy, max_w_frac, max_h_frac = 0.50, 0.54, 0.68, (0.64 if not portrait else 0.48)
+        cx, cy, max_w_frac, max_h_frac = 0.50, 0.55, 0.68, (0.68 if not portrait else 0.48)
     elif cam.startswith("host_b"):
         if spk != "host_b":
             return None
-        cx, cy, max_w_frac, max_h_frac = 0.50, 0.54, 0.68, (0.64 if not portrait else 0.48)
+        cx, cy, max_w_frac, max_h_frac = 0.50, 0.55, 0.68, (0.68 if not portrait else 0.48)
     else:
         return None
 
@@ -634,22 +661,304 @@ def host_slot_rect(
     return {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
 
 
-def _desk_strip_image(size: tuple[int, int], theme: str = "warm_studio") -> Image.Image:
-    """Transparent full-frame desk foreground (shadow lip + dark front + accent edge)."""
+def _grade_host_for_dark_studio(host: Image.Image, *, side: str = "left", is_active: bool = False) -> Image.Image:
+    """Match a seated host cutout's exposure, contrast, and shadow edge to the unified dark studio."""
+    rgba = host.convert("RGBA")
+    rgb = rgba.convert("RGB")
+    alpha = rgba.getchannel("A")
+    # Gently bring bright studio-cutout exposure into the moody dark broadcast room
+    # so both left and right hosts share identical contrast and room tone.
+    rgb = ImageEnhance.Brightness(rgb).enhance(0.92 if is_active else 0.87)
+    rgb = ImageEnhance.Contrast(rgb).enhance(1.07 if is_active else 1.04)
+    rgb = ImageEnhance.Color(rgb).enhance(0.95)
+    out = rgb.convert("RGBA")
+    # Soft 1px alpha anti-aliasing along silhouette edge eliminates harsh white cutout halos.
+    soft_alpha = alpha.filter(ImageFilter.GaussianBlur(radius=0.8))
+    arr_a = np.asarray(alpha, dtype=np.float32)
+    arr_s = np.asarray(soft_alpha, dtype=np.float32)
+    clean_a = np.clip(np.minimum(arr_a, arr_s * 1.15), 0, 255).astype(np.uint8)
+    out.putalpha(Image.fromarray(clean_a, mode="L"))
+    return out
+
+
+def _draw_broadcast_mic(
+    draw: ImageDraw.ImageDraw,
+    *,
+    tip_x: float,
+    tip_y: float,
+    base_x: float,
+    base_y: float,
+    scale: float,
+    facing: str,
+    accent: tuple[int, int, int],
+) -> None:
+    """Draw a sleek Shure SM7B-style dark broadcast condenser mic + angled boom arm."""
+    direction = 1.0 if facing == "right" else -1.0
+    # Boom arm rising smoothly from desk to shock-mount elbow
+    elbow_x = base_x + direction * (28.0 * scale)
+    elbow_y = tip_y + (54.0 * scale)
+    arm_w = max(4, int(round(10 * scale)))
+    # Outer shadow & metallic dark graphite arm
+    draw.line([(base_x, base_y), (elbow_x, elbow_y), (tip_x - direction * 20 * scale, tip_y + 18 * scale)], fill=(8, 10, 14, 245), width=arm_w + 4)
+    draw.line([(base_x, base_y), (elbow_x, elbow_y), (tip_x - direction * 20 * scale, tip_y + 18 * scale)], fill=(34, 38, 46, 255), width=arm_w)
+    draw.line([(base_x + 2, base_y), (elbow_x + 2, elbow_y)], fill=(76, 84, 98, 115), width=max(1, arm_w // 4))
+
+    # Desk clamp / circular grommet mount
+    gr_r = max(6, int(round(15 * scale)))
+    draw.ellipse((base_x - gr_r, base_y - gr_r * 0.45, base_x + gr_r, base_y + gr_r * 0.45), fill=(26, 30, 38, 255), outline=(72, 78, 92, 160), width=max(1, int(scale)))
+
+    # Elbow hinge joint
+    j_r = max(4, int(round(9 * scale)))
+    draw.ellipse((elbow_x - j_r, elbow_y - j_r, elbow_x + j_r, elbow_y + j_r), fill=(48, 53, 64, 255), outline=(18, 20, 26, 255), width=max(1, int(scale)))
+
+    # Broadcast mic capsule (angled smoothly toward speaker's lower chin without occluding face)
+    body_len = 74.0 * scale
+    body_r = 19.0 * scale
+    ang = -0.34 if facing == "right" else math.pi + 0.34
+    dx, dy = math.cos(ang), math.sin(ang)
+    px, py = -dy, dx
+
+    rear_x = tip_x - dx * body_len
+    rear_y = tip_y - dy * body_len
+    poly = [
+        (rear_x + px * body_r, rear_y + py * body_r),
+        (tip_x + px * body_r, tip_y + py * body_r),
+        (tip_x - px * body_r, tip_y - py * body_r),
+        (rear_x - px * body_r, rear_y - py * body_r),
+    ]
+    draw.polygon(poly, fill=(22, 25, 32, 255))
+    # Matte foam windscreen tip
+    draw.ellipse((tip_x - body_r, tip_y - body_r, tip_x + body_r, tip_y + body_r), fill=(18, 20, 26, 255), outline=(56, 62, 74, 150), width=max(1, int(scale)))
+    # Subtle rear cap & brushed accent band
+    draw.ellipse((rear_x - body_r * 0.9, rear_y - body_r * 0.9, rear_x + body_r * 0.9, rear_y + body_r * 0.9), fill=(32, 36, 44, 255))
+    ring_x = rear_x + dx * (body_len * 0.34)
+    ring_y = rear_y + dy * (body_len * 0.34)
+    draw.line(
+        [(ring_x + px * (body_r * 0.96), ring_y + py * (body_r * 0.96)), (ring_x - px * (body_r * 0.96), ring_y - py * (body_r * 0.96))],
+        fill=(*accent, 210),
+        width=max(2, int(round(4 * scale))),
+    )
+    # Subtle studio rim highlight along upper capsule edge
+    draw.line(
+        [(rear_x + px * (body_r * 0.65), rear_y + py * (body_r * 0.65)), (tip_x + px * (body_r * 0.65), tip_y + py * (body_r * 0.65))],
+        fill=(255, 255, 255, 42),
+        width=max(1, int(round(2.5 * scale))),
+    )
+
+
+def _draw_studio_laptop(
+    draw: ImageDraw.ImageDraw,
+    *,
+    x: float,
+    y: float,
+    width_px: float,
+    height_px: float,
+    tilt: str,
+) -> None:
+    """Draw a sleek dark matte broadcast laptop resting on the shared studio table."""
+    slant = width_px * (0.14 if tilt == "right" else -0.14)
+    lid = [
+        (x + slant, y - height_px),
+        (x + width_px + slant * 0.45, y - height_px * 0.92),
+        (x + width_px, y),
+        (x, y + height_px * 0.05),
+    ]
+    # Matte anodized obsidian-aluminum lid
+    draw.polygon(lid, fill=(24, 28, 36, 250))
+    draw.line([lid[0], lid[1], lid[2], lid[3], lid[0]], fill=(82, 92, 110, 145), width=max(1, int(width_px // 95)))
+    # Subtle brushed top highlight
+    draw.line([lid[0], lid[1]], fill=(165, 180, 205, 120), width=max(1, int(width_px // 90)))
+    # Slim dark base resting on table surface
+    base_h = max(4, int(round(height_px * 0.11)))
+    draw.rounded_rectangle(
+        (min(x, x + width_px) - 6, y - 2, max(x, x + width_px) + 8, y + base_h),
+        radius=max(2, base_h // 2),
+        fill=(18, 21, 28, 255),
+        outline=(70, 78, 92, 120),
+        width=1,
+    )
+
+
+def _desk_strip_image(size: tuple[int, int], theme: str = "warm_studio", camera: str = "wide") -> Image.Image:
+    """Continuous dark broadcast podcast desk + dual broadcast mics + dark laptops foreground.
+
+    Rendered at 2x supersampling for silky antialiased hardware silhouettes. Physically
+    overlaps both hosts' lower torsos so they inhabit ONE continuous shared studio table
+    with ZERO striped panels and ZERO split-screen seams.
+    """
     width, height = size
     _, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
     portrait = height > width
-    desk_top = int(height * (0.72 if portrait else 0.76))
-    desk = Image.new("RGBA", size, (0, 0, 0, 0))
-    dd = ImageDraw.Draw(desk)
-    shadow_h = max(10, int(height * 0.018))
-    dd.rectangle((0, desk_top - shadow_h, width, desk_top + 2), fill=(0, 0, 0, 90))
-    dd.rectangle((0, desk_top, width, height), fill=(16, 18, 22, 246))
-    dd.rectangle((0, desk_top, width, desk_top + max(3, height // 220)), fill=(*accent, 200))
-    seam_step = max(140, width // 6)
-    for seam_x in range(seam_step, width, seam_step):
-        dd.line((seam_x, desk_top + max(6, height // 90), seam_x, height - max(8, height // 60)), fill=(255, 255, 255, 26), width=max(2, width // 900))
-    return desk
+    ss = 2
+    sw, sh = width * ss, height * ss
+    desk_top = int(sh * (0.71 if portrait else 0.725))
+    table_depth = max(24 * ss, int(sh * (0.055 if portrait else 0.072)))
+    front_edge = desk_top + table_depth
+
+    desk = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    dd = ImageDraw.Draw(desk, "RGBA")
+
+    # 1. Soft ambient occlusion drop shadow above the tabletop surface
+    shadow_band = max(14 * ss, int(sh * 0.022))
+    for i in range(shadow_band):
+        alpha = int(115 * ((i + 1) / shadow_band) ** 1.6)
+        dd.line((0, desk_top - shadow_band + i, sw, desk_top - shadow_band + i), fill=(0, 0, 0, alpha))
+
+    # 2. Continuous dark matte studio tabletop surface (smooth charcoal-walnut perspective gradient)
+    for row in range(table_depth):
+        t = row / max(1, table_depth - 1)
+        r = int(26 - 8 * t)
+        g = int(29 - 9 * t)
+        b = int(36 - 11 * t)
+        dd.line((0, desk_top + row, sw, desk_top + row), fill=(r, g, b, 252))
+
+    # Subtle key-light pool reflection across center of tabletop (unifies left & right sides!)
+    sheen = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sheen)
+    sd.ellipse((int(sw * 0.08), desk_top - int(table_depth * 0.3), int(sw * 0.48), front_edge + int(table_depth * 0.2)), fill=(*accent, 22))
+    sd.ellipse((int(sw * 0.52), desk_top - int(table_depth * 0.3), int(sw * 0.92), front_edge + int(table_depth * 0.2)), fill=(120, 165, 210, 18))
+    sheen = sheen.filter(ImageFilter.GaussianBlur(radius=max(16, sw // 60)))
+    # Clip sheen strictly to tabletop band
+    sheen_mask = Image.new("L", (sw, sh), 0)
+    ImageDraw.Draw(sheen_mask).rectangle((0, desk_top, sw, front_edge), fill=255)
+    sheen.putalpha(Image.composite(sheen.getchannel("A"), Image.new("L", (sw, sh), 0), sheen_mask))
+    desk.alpha_composite(sheen)
+
+    # Crisp thin top bevel rim + warm/metallic front lip of the shared podcast desk
+    dd.rectangle((0, desk_top, sw, desk_top + max(2, ss * 2)), fill=(255, 255, 255, 34))
+    dd.rectangle((0, front_edge - max(3, ss * 2), sw, front_edge + max(2, ss)), fill=(*accent, 115))
+
+    # 3. Clean obsidian desk front apron (zero stripes — pure high-contrast caption anchor zone)
+    apron_h = max(1, sh - front_edge)
+    for row in range(0, apron_h, 2):
+        t = row / max(1, apron_h - 1)
+        val = int(12 - 4 * t)
+        dd.rectangle((0, front_edge + row, sw, min(sh, front_edge + row + 2)), fill=(val, val + 1, val + 4, 255))
+
+    # 4. Shared studio desk hardware: sleek laptops & dual broadcast mics (kept below face zones!)
+    cam = str(camera or "wide")
+    hw_scale = (sw / 1920.0) * (0.76 if portrait else 0.96)
+    table_y = desk_top + int(table_depth * 0.56)
+
+    if cam in {"wide", "cutaway"}:
+        if not portrait:
+            _draw_studio_laptop(dd, x=sw * 0.055, y=table_y + 12 * hw_scale, width_px=210 * hw_scale, height_px=120 * hw_scale, tilt="right")
+            _draw_studio_laptop(dd, x=sw * 0.835, y=table_y + 12 * hw_scale, width_px=210 * hw_scale, height_px=120 * hw_scale, tilt="left")
+            _draw_broadcast_mic(
+                dd,
+                tip_x=sw * 0.375,
+                tip_y=desk_top - 48 * hw_scale,
+                base_x=sw * 0.445,
+                base_y=table_y,
+                scale=hw_scale,
+                facing="left",
+                accent=accent,
+            )
+            _draw_broadcast_mic(
+                dd,
+                tip_x=sw * 0.625,
+                tip_y=desk_top - 48 * hw_scale,
+                base_x=sw * 0.555,
+                base_y=table_y,
+                scale=hw_scale,
+                facing="right",
+                accent=accent,
+            )
+        else:
+            _draw_broadcast_mic(
+                dd,
+                tip_x=sw * 0.34,
+                tip_y=desk_top - 34 * hw_scale,
+                base_x=sw * 0.44,
+                base_y=table_y,
+                scale=hw_scale * 0.82,
+                facing="left",
+                accent=accent,
+            )
+            _draw_broadcast_mic(
+                dd,
+                tip_x=sw * 0.66,
+                tip_y=desk_top - 34 * hw_scale,
+                base_x=sw * 0.56,
+                base_y=table_y,
+                scale=hw_scale * 0.82,
+                facing="right",
+                accent=accent,
+            )
+    elif cam == "host_a_ots_left":
+        _draw_studio_laptop(dd, x=sw * 0.04, y=table_y + 10 * hw_scale, width_px=195 * hw_scale, height_px=112 * hw_scale, tilt="right")
+        _draw_broadcast_mic(
+            dd,
+            tip_x=sw * 0.365,
+            tip_y=desk_top - 48 * hw_scale,
+            base_x=sw * 0.435,
+            base_y=table_y,
+            scale=hw_scale,
+            facing="left",
+            accent=accent,
+        )
+    elif cam == "host_b_ots_right":
+        _draw_studio_laptop(dd, x=sw * 0.855, y=table_y + 10 * hw_scale, width_px=195 * hw_scale, height_px=112 * hw_scale, tilt="left")
+        _draw_broadcast_mic(
+            dd,
+            tip_x=sw * 0.635,
+            tip_y=desk_top - 48 * hw_scale,
+            base_x=sw * 0.565,
+            base_y=table_y,
+            scale=hw_scale,
+            facing="right",
+            accent=accent,
+        )
+    elif cam.startswith("host_a"):
+        if not portrait:
+            _draw_studio_laptop(dd, x=sw * 0.14, y=table_y + 12 * hw_scale, width_px=220 * hw_scale, height_px=122 * hw_scale, tilt="right")
+        _draw_broadcast_mic(
+            dd,
+            tip_x=sw * (0.61 if not portrait else 0.66),
+            tip_y=desk_top - 52 * hw_scale,
+            base_x=sw * (0.71 if not portrait else 0.78),
+            base_y=table_y,
+            scale=hw_scale * (1.05 if not portrait else 0.9),
+            facing="left",
+            accent=accent,
+        )
+    elif cam.startswith("host_b"):
+        if not portrait:
+            _draw_studio_laptop(dd, x=sw * 0.74, y=table_y + 12 * hw_scale, width_px=220 * hw_scale, height_px=122 * hw_scale, tilt="left")
+        _draw_broadcast_mic(
+            dd,
+            tip_x=sw * (0.39 if not portrait else 0.34),
+            tip_y=desk_top - 52 * hw_scale,
+            base_x=sw * (0.29 if not portrait else 0.22),
+            base_y=table_y,
+            scale=hw_scale * (1.05 if not portrait else 0.9),
+            facing="right",
+            accent=accent,
+        )
+
+    return desk.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _host_loop_feather_mask(width: int, height: int) -> Image.Image:
+    """Create a smooth elliptical/edge-feathered studio alpha matte so host loops melt invisibly into the dark room."""
+    mask = Image.new("L", (width, height), 0)
+    md = ImageDraw.Draw(mask)
+    pad_x = max(12, int(round(width * 0.14)))
+    pad_top = max(10, int(round(height * 0.08)))
+    # Keep bottom solid down into the desk occlusion zone; feather left, right, and top smoothly.
+    md.rounded_rectangle(
+        (pad_x, pad_top, max(pad_x + 4, width - pad_x), height + pad_top),
+        radius=max(24, min(width, height) // 3),
+        fill=255,
+    )
+    blur_r = max(16.0, min(width, height) * 0.095)
+    mask = mask.filter(ImageFilter.GaussianBlur(radius=blur_r))
+    # Force outer 4px left/right/top strictly 0 so ZERO rectangular seam pixel can ever exist.
+    arr = np.asarray(mask, dtype=np.uint8).copy()
+    arr[:4, :] = 0
+    arr[:, :4] = 0
+    arr[:, -4:] = 0
+    return Image.fromarray(arr, mode="L")
 
 
 def _plate(
@@ -669,61 +978,65 @@ def _plate(
     base, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
     image = Image.new("RGB", size, base)
     draw = ImageDraw.Draw(image, "RGBA")
-    # Cinematic dark studio backdrop: vertical charcoal gradient with a soft horizon
-    # glow, warm key light from the left and cool rim light from the right (no slats/dots).
-    bands = 48
-    horizon = int(height * 0.58)
+    # Unified dark cinematic broadcast studio backdrop: deep charcoal room with soft
+    # motivated key/rim studio lighting and gentle architectural depth (ZERO stripes/boxes).
+    bands = 64
+    horizon = int(height * 0.56)
     for band in range(bands):
         y0 = int(band * height / bands)
         y1 = int((band + 1) * height / bands) + 1
         t = band / max(1, bands - 1)
-        glow = max(0.0, 1.0 - abs(t - horizon / height) * 3.2)
-        top = tuple(int(base[c] * (0.72 + 0.10 * t)) for c in range(3))
-        col = tuple(int(top[c] + (accent[c] - top[c]) * glow * 0.10) for c in range(3))
+        glow = max(0.0, 1.0 - abs(t - horizon / height) * 2.8)
+        top = tuple(int(base[c] * (0.68 + 0.14 * t)) for c in range(3))
+        col = tuple(int(top[c] + (accent[c] - top[c]) * glow * 0.08) for c in range(3))
         draw.rectangle((0, y0, width, y1), fill=col)
     image = image.convert("RGBA")
     draw = ImageDraw.Draw(image, "RGBA")
     glow_layer = Image.new("RGBA", size, (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow_layer)
-    warm_r = max(60, int(width * 0.16))
-    gd.ellipse((int(width * .16) - warm_r, int(height * .34) - warm_r, int(width * .16) + warm_r, int(height * .34) + warm_r), fill=(*accent, 52))
-    cool = (120, 165, 205)
-    cool_r = max(60, int(width * 0.15))
-    gd.ellipse((int(width * .84) - cool_r, int(height * .30) - cool_r, int(width * .84) + cool_r, int(height * .30) + cool_r), fill=(*cool, 40))
-    gd.ellipse((int(width * .50) - int(width * .22), int(height * .46), int(width * .50) + int(width * .22), int(height * .62)), fill=(235, 220, 190, 22))
-    image.alpha_composite(glow_layer.filter(ImageFilter.GaussianBlur(radius=max(18, width // 42))))
+    # Subtle warm studio key-light falloff behind Host A (left) and cool rim behind Host B (right)
+    warm_r = max(80, int(width * 0.22))
+    gd.ellipse((int(width * .24) - warm_r, int(height * .40) - warm_r, int(width * .24) + warm_r, int(height * .40) + warm_r), fill=(*accent, 42))
+    cool = (108, 152, 198)
+    cool_r = max(80, int(width * 0.21))
+    gd.ellipse((int(width * .76) - cool_r, int(height * .38) - cool_r, int(width * .76) + cool_r, int(height * .38) + cool_r), fill=(*cool, 34))
+    # Unifying soft central room ambient glow connecting both sides into ONE studio wall
+    gd.ellipse((int(width * .24), int(height * .26), int(width * .76), int(height * .68)), fill=(220, 210, 195, 16))
+    image.alpha_composite(glow_layer.filter(ImageFilter.GaussianBlur(radius=max(26, width // 28))))
 
     portrait = height > width
     both = camera in {"wide", "cutaway"}
     if both:
-        targets = [(hosts[0], .30, .56, False, .37, .64 if not portrait else .48), (hosts[1], .70, .56, False, .37, .64 if not portrait else .48)]
+        targets = [
+            (hosts[0], "left", .28, .55, False, .43 if not portrait else .44, .67 if not portrait else .48),
+            (hosts[1], "right", .72, .55, False, .43 if not portrait else .44, .67 if not portrait else .48),
+        ]
     elif camera == "host_a_ots_left":
-        targets = [(hosts[0], .26, .54, True, .46, .66)]
+        targets = [(hosts[0], "left", .26, .55, True, .48, .68)]
     elif camera == "host_b_ots_right":
-        targets = [(hosts[1], .74, .54, True, .46, .66)]
+        targets = [(hosts[1], "right", .74, .55, True, .48, .68)]
     elif camera == "host_a_lower":
-        targets = [(hosts[0], .50, .61, True, .74, .36)]
+        targets = [(hosts[0], "left", .50, .61, True, .74, .36)]
     elif camera == "host_b_lower":
-        targets = [(hosts[1], .50, .61, True, .74, .36)]
+        targets = [(hosts[1], "right", .50, .61, True, .74, .36)]
     elif camera.startswith("host_a"):
-        targets = [(hosts[0], .50, .54, True, .68, .64 if not portrait else .48)]
+        targets = [(hosts[0], "left", .50, .55, True, .68, .68 if not portrait else .48)]
     else:
-        targets = [(hosts[1], .50, .54, True, .68, .64 if not portrait else .48)]
+        targets = [(hosts[1], "right", .50, .55, True, .68, .68 if not portrait else .48)]
 
     if not backdrop_only:
-        for host, cx, cy, is_active, max_w_frac, max_h_frac in targets:
-            scale = min(width * max_w_frac / host.width, height * max_h_frac / host.height)
+        for host, side, cx, cy, is_active, max_w_frac, max_h_frac in targets:
+            graded = _grade_host_for_dark_studio(host, side=side, is_active=is_active)
+            scale = min(width * max_w_frac / graded.width, height * max_h_frac / graded.height)
             if "tight" in camera:
-                scale *= 1.08
-            fitted = host.resize((max(2, round(host.width * scale)), max(2, round(host.height * scale))), Image.Resampling.LANCZOS)
-            if is_active:
-                fitted = ImageEnhance.Contrast(fitted).enhance(1.04)
-            image.paste(fitted, (round(width * cx - fitted.width / 2), round(height * cy - fitted.height / 2)), fitted)
+                scale *= 1.07
+            fitted = graded.resize((max(2, round(graded.width * scale)), max(2, round(graded.height * scale))), Image.Resampling.LANCZOS)
+            image.alpha_composite(fitted, (round(width * cx - fitted.width / 2), round(height * cy - fitted.height / 2)))
 
-    # Grounded broadcast desk: hosts sit BEHIND the desk edge (their lower frame is
-    # occluded by the desk front) instead of floating as mid-air torso cutouts.
+    # Shared continuous foreground podcast desk + dual broadcast mics + laptops
+    # overlapping both hosts' lower torsos so they physically inhabit ONE studio room.
     if not backdrop_only:
-        image.alpha_composite(_desk_strip_image(size, theme))
+        image.alpha_composite(_desk_strip_image(size, theme, camera=camera))
 
     if show_title_card:
         bar_top = int(height * (.86 if portrait else .82))
@@ -743,7 +1056,8 @@ def _plate(
 
     vignette = Image.new("RGBA", size, (0, 0, 0, 0))
     vd = ImageDraw.Draw(vignette)
-    vd.rectangle((0, 0, width, height), outline=(0, 0, 0, 105), width=max(8, width // 35))
+    vd.rectangle((0, 0, width, height), outline=(0, 0, 0, 115), width=max(10, width // 30))
+    vignette = vignette.filter(ImageFilter.GaussianBlur(radius=max(12, width // 55)))
     return Image.alpha_composite(image.convert("RGBA"), vignette).convert("RGB")
 
 
@@ -757,11 +1071,11 @@ def _build_loop_plate_videos(
     title: str = "Podcast Studio",
     studio_theme: str = "warm_studio",
 ) -> dict[str, Path]:
-    """Composite permanent R2 seated-host loops onto the dark backdrop per camera.
+    """Composite permanent R2 seated-host loops seamlessly into ONE unified dark studio room.
 
-    Loop crops land in the exact host_slot_rect geometry used by static plates, so
-    MuseTalk overlays, cutaway panels and captions keep their proven alignment while
-    both hosts genuinely move (listening nods/breathing, speaking gestures).
+    Each host loop is alpha-feathered along its perimeter with a smooth studio matte so
+    ZERO rectangular box borders or split-screen seams ever appear, then grounded behind
+    ONE shared continuous foreground dark desk + dual broadcast mics + dark laptops.
     """
     width, height = size
     loop_dir = Path(work_dir) / "host-loops"
@@ -769,8 +1083,6 @@ def _build_loop_plate_videos(
     backdrop = _plate(size, hosts, "wide", title, studio_theme, False, show_title_card=False, backdrop_only=True)
     backdrop_path = loop_dir / "backdrop.jpg"
     backdrop.save(backdrop_path, quality=93)
-    desk_path = loop_dir / "desk.png"
-    _desk_strip_image(size, studio_theme).save(desk_path, format="PNG")
 
     specs: dict[str, list[tuple[str, str]]] = {
         "wide": [("host_a", "listening"), ("host_b", "listening")],
@@ -786,15 +1098,24 @@ def _build_loop_plate_videos(
         "host_a_lower": [("host_a", "speaking")],
         "host_b_lower": [("host_b", "speaking")],
     }
+    mask_cache: dict[tuple[int, int], Path] = {}
+    desk_cache: dict[str, Path] = {}
     built: dict[str, Path] = {}
     for camera in dict.fromkeys(cameras_needed):
         spec = specs.get(camera)
         if not spec:
             continue
         rect_camera = "wide" if camera.startswith("wide") or camera == "cutaway" else camera
+        if rect_camera not in desk_cache:
+            dp = loop_dir / f"desk_{rect_camera}.png"
+            _desk_strip_image(size, studio_theme, camera=rect_camera).save(dp, format="PNG")
+            desk_cache[rect_camera] = dp
+        desk_path = desk_cache[rect_camera]
+
         inputs: list[str] = ["-loop", "1", "-framerate", str(FPS), "-i", str(backdrop_path)]
-        steps: list[str] = [f"[0:v]fps={FPS},format=yuv420p[bg]"]
+        steps: list[str] = [f"[0:v]fps={FPS},format=rgba[bg]"]
         current = "[bg]"
+        next_idx = 1
         ok = True
         for slot, (speaker, kind) in enumerate(spec):
             loop_path = host_loops.get(speaker, {}).get(kind) or host_loops.get(speaker, {}).get("speaking")
@@ -805,27 +1126,49 @@ def _build_loop_plate_videos(
             if rect is None:
                 ok = False
                 break
-            inputs += ["-stream_loop", "-1", "-i", str(loop_path)]
-            idx = slot + 1
+            dim_key = (rect["w"], rect["h"])
+            if dim_key not in mask_cache:
+                mp = loop_dir / f"mask_{rect['w']}x{rect['h']}.png"
+                _host_loop_feather_mask(rect["w"], rect["h"]).save(mp, format="PNG")
+                mask_cache[dim_key] = mp
+            mask_path = mask_cache[dim_key]
+
+            vid_idx = next_idx
+            mask_idx = next_idx + 1
+            next_idx += 2
+            inputs += [
+                "-stream_loop", "-1", "-i", str(loop_path),
+                "-loop", "1", "-framerate", str(FPS), "-i", str(mask_path),
+            ]
             steps.append(
-                f"[{idx}:v]fps={FPS},scale={rect['w']}:{rect['h']}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={rect['w']}:{rect['h']},setsar=1[hl{slot}]"
+                f"[{vid_idx}:v]fps={FPS},scale={rect['w']}:{rect['h']}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={rect['w']}:{rect['h']},setsar=1,eq=contrast=1.05:brightness=-0.03:saturation=0.96,format=rgba[hlv{slot}]"
             )
+            steps.append(f"[{mask_idx}:v]format=gray[hlm{slot}]")
+            steps.append(f"[hlv{slot}][hlm{slot}]alphamerge[hl{slot}]")
             out = f"[lp{slot}]"
             steps.append(f"{current}[hl{slot}]overlay=x={rect['x']}:y={rect['y']}:eof_action=pass:format=auto{out}")
             current = out
         if not ok:
             continue
-        desk_idx = len(spec) + 1
+        desk_idx = next_idx
         inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(desk_path)]
         steps.append(f"[{desk_idx}:v]format=rgba[desk]")
-        steps.append(f"{current}[desk]overlay=x=0:y=0:eof_action=pass:format=auto[vout]")
+        steps.append(f"{current}[desk]overlay=x=0:y=0:eof_action=pass:format=auto,format=yuv420p[vout]")
         out_path = loop_dir / f"{camera}.mp4"
+        # Match actual forward-reverse loop length (or default 5.0s for shorter synthetic clips)
+        first_loop = host_loops.get(spec[0][0], {}).get(spec[0][1]) or host_loops.get(spec[0][0], {}).get("speaking")
+        loop_dur = 5.0
+        if first_loop and Path(first_loop).is_file():
+            try:
+                loop_dur = max(2.0, min(10.0, _probe_seconds(Path(first_loop))))
+            except Exception:
+                loop_dur = 5.0
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(steps),
-             "-map", "[vout]", "-t", "5.0", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
+             "-map", "[vout]", "-t", f"{loop_dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
              "-pix_fmt", "yuv420p", "-an", str(out_path)],
-            check=True, timeout=300,
+            check=True, timeout=300, stdin=subprocess.DEVNULL,
         )
         built[camera] = out_path
     return built
@@ -946,46 +1289,197 @@ def _render_host_pip_png(
 
 
 def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], output_path: Path, *, theme: str = "warm_studio") -> Path:
-    """Programmatic dark-glass Concept Callout Card ($0) for beats with no cleared verified asset."""
+    """Render a sleek, minimalist broadcast editorial concept graphic (comparison, pathway, or bullets).
+
+    Zero raw transcript text, zero speaker prefixes, zero overflow. Floats cleanly in the
+    dark studio space above the shared podcast desk.
+    """
     import textwrap
+    from studio_podcast_engine import assert_zero_speaker_leak
 
     w, h = _even(card_size[0], 32), _even(card_size[1], 32)
     _, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
+    cool_accent = (122, 186, 232)
     pad = 16
+    inner_w = max(64, w - pad * 2)
+    inner_h = max(64, h - pad * 2)
+    radius = min(20, max(12, min(inner_w, inner_h) // 18))
+
     canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle((pad, pad + 5, w - pad, h - pad + 5), radius=18, fill=(4, 7, 12, 165))
-    canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(radius=8)))
-    card = Image.new("RGBA", (w - pad * 2, h - pad * 2), (13, 17, 24, 244))
+    ImageDraw.Draw(shadow).rounded_rectangle((pad, pad + 6, w - pad, h - pad + 6), radius=radius, fill=(2, 5, 10, 185))
+    canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(radius=10)))
+
+    card = Image.new("RGBA", (inner_w, inner_h), (0, 0, 0, 0))
     cd = ImageDraw.Draw(card, "RGBA")
-    inner_w, inner_h = card.size
-    cd.rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=18, fill=(13, 17, 24, 244))
-    cd.rectangle((0, 0, inner_w, max(5, inner_h // 48)), fill=(*accent, 230))
-    title = str(cut.get("concept_title") or cut.get("title") or "Key Concept").strip()[:80]
-    bullets = [str(b).strip() for b in (cut.get("concept_bullets") or []) if str(b).strip()][:3]
-    margin = max(18, inner_w // 16)
-    title_size = max(20, min(44, inner_h // 7))
+    # Deep frosted obsidian broadcast card with subtle thin rim
+    cd.rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=radius, fill=(13, 16, 23, 236))
+    # Subtle thin top accent line (minimalist editorial feel)
+    accent_h = max(3, min(5, inner_h // 80))
+    cd.rectangle((0, 0, inner_w, accent_h), fill=(*accent, 235))
+
+    layout = str(cut.get("concept_layout") or "bullets").strip().lower()
+    if layout not in {"comparison", "pathway", "bullets"}:
+        layout = "bullets"
+
+    kicker_map = {
+        "comparison": "EXAM CONTRAST",
+        "pathway": "MECHANISM PATHWAY",
+        "bullets": "HIGH-YIELD MECHANISM",
+    }
+    kicker = assert_zero_speaker_leak(str(cut.get("concept_kicker") or kicker_map[layout]), context="card_kicker", auto_clean=True).upper()[:28]
+    title = assert_zero_speaker_leak(str(cut.get("concept_title") or cut.get("title") or "Key Concept"), context="card_title", auto_clean=True).strip()[:52]
+
+    margin_x = max(24, int(inner_w * 0.055))
+    y = accent_h + max(16, int(inner_h * 0.055))
+
+    # Micro-kicker + clean modern sans headline
+    kicker_size = max(11, min(15, int(inner_h * 0.038)))
+    kicker_font = _font(kicker_size, True)
+    cd.text((margin_x, y), kicker, font=kicker_font, fill=(*accent, 235))
+    y += int(kicker_size * 1.55)
+
+    title_size = max(18, min(36, int(min(inner_h * 0.095, inner_w * 0.055))))
     title_font = _font(title_size, True)
-    chars = max(16, int((inner_w - margin * 2) / (title_size * 0.58)))
-    y = margin + 6
-    for line in textwrap.wrap(title, width=chars)[:2]:
-        cd.text((margin, y), line, font=title_font, fill=(248, 250, 252, 255))
-        y += int(title_size * 1.25)
-    body_size = max(15, min(30, inner_h // 12))
-    body_font = _font(body_size, False)
-    body_chars = max(18, int((inner_w - margin * 2 - body_size) / (body_size * 0.56)))
-    y += max(6, inner_h // 40)
-    for bullet in bullets:
-        for li, line in enumerate(textwrap.wrap(bullet, width=body_chars)[:3]):
-            prefix = "• " if li == 0 else "  "
-            cd.text((margin, y), prefix + line, font=body_font, fill=(226, 232, 240, 255))
-            y += int(body_size * 1.35)
-        y += int(body_size * 0.45)
-        if y > inner_h - margin - body_size:
-            break
+    title_chars = max(16, int((inner_w - margin_x * 2) / (title_size * 0.56)))
+    for line in textwrap.wrap(title, width=title_chars)[:2]:
+        cd.text((margin_x, y), line, font=title_font, fill=(248, 250, 252, 255))
+        y += int(title_size * 1.18)
+
+    y += max(8, int(inner_h * 0.025))
+    cd.line((margin_x, y, inner_w - margin_x, y), fill=(255, 255, 255, 26), width=1)
+    y += max(12, int(inner_h * 0.04))
+
+    avail_w = inner_w - margin_x * 2
+    avail_h = max(40, inner_h - y - max(16, int(inner_h * 0.05)))
+
+    if layout == "comparison" and cut.get("concept_left") and cut.get("concept_right"):
+        left_col = cut["concept_left"]
+        right_col = cut["concept_right"]
+        gap = max(16, int(avail_w * 0.04))
+        col_w = max(80, (avail_w - gap) // 2)
+        col_h = avail_h
+        col_specs = [
+            (margin_x, left_col, accent),
+            (margin_x + col_w + gap, right_col, cool_accent),
+        ]
+        head_size = max(14, min(23, int(min(col_h * 0.12, col_w * 0.075))))
+        head_font = _font(head_size, True)
+        item_size = max(13, min(20, int(min(col_h * 0.105, col_w * 0.064))))
+        item_font = _font(item_size, False)
+        item_chars = max(12, int((col_w - 28) / (item_size * 0.56)))
+        for cx, col_data, col_acc in col_specs:
+            cd.rounded_rectangle((cx, y, cx + col_w, y + col_h), radius=12, fill=(20, 25, 36, 220), outline=(*col_acc, 72), width=1)
+            cd.rectangle((cx + 12, y, cx + col_w - 12, y + 3), fill=(*col_acc, 220))
+            col_title = assert_zero_speaker_leak(str(col_data.get("header") or ""), context="card_col", auto_clean=True).strip()[:28]
+            cy = y + 14
+            cd.text((cx + 14, cy), col_title, font=head_font, fill=(*col_acc, 255))
+            cy += int(head_size * 1.45)
+            pts = [
+                assert_zero_speaker_leak(str(p), context="card_point", auto_clean=True).strip()
+                for p in (col_data.get("points") or [])
+                if str(p).strip()
+            ][:3]
+            for pt in pts:
+                wrapped_pt = textwrap.wrap(pt, width=item_chars)[:2]
+                if cy + item_size > y + col_h - 8:
+                    break
+                dot_r = max(2, item_size // 6)
+                dot_cy = cy + int(item_size * 0.56)
+                cd.ellipse((cx + 14, dot_cy - dot_r, cx + 14 + dot_r * 2, dot_cy + dot_r), fill=(*col_acc, 235))
+                for ln in wrapped_pt:
+                    if cy + item_size > y + col_h - 8:
+                        break
+                    cd.text((cx + 14 + dot_r * 2 + 8, cy), ln, font=item_font, fill=(228, 234, 242, 255))
+                    cy += int(item_size * 1.28)
+                cy += max(4, int(item_size * 0.30))
+    elif layout == "pathway" and cut.get("concept_steps"):
+        steps = [
+            assert_zero_speaker_leak(str(s), context="card_step", auto_clean=True).strip()[:36]
+            for s in (cut.get("concept_steps") or [])
+            if str(s).strip()
+        ][:4]
+        n = max(1, len(steps))
+        horizontal = inner_w >= inner_h * 1.25 and n <= 3
+        if horizontal:
+            arrow_w = max(22, int(avail_w * 0.06))
+            box_w = max(80, (avail_w - arrow_w * (n - 1)) // n)
+            box_h = min(max(68, int(avail_h * 0.62)), avail_h)
+            by = y + max(0, (avail_h - box_h) // 2)
+            step_size = max(13, min(21, int(min(box_h * 0.22, box_w * 0.09))))
+            step_font = _font(step_size, True)
+            step_chars = max(10, int((box_w - 20) / (step_size * 0.56)))
+            for idx, step_text in enumerate(steps):
+                bx = margin_x + idx * (box_w + arrow_w)
+                is_last = idx == n - 1
+                rim = (*accent, 190) if is_last else (255, 255, 255, 58)
+                fill_c = (28, 24, 20, 235) if is_last else (20, 25, 36, 230)
+                cd.rounded_rectangle((bx, by, bx + box_w, by + box_h), radius=12, fill=fill_c, outline=rim, width=2 if is_last else 1)
+                lines = textwrap.wrap(step_text, width=step_chars)[:3]
+                total_th = len(lines) * int(step_size * 1.26)
+                ty = by + max(8, (box_h - total_th) // 2)
+                for ln in lines:
+                    bbox = cd.textbbox((0, 0), ln, font=step_font)
+                    tw = bbox[2] - bbox[0]
+                    cd.text((bx + max(8, (box_w - tw) // 2), ty), ln, font=step_font, fill=(248, 250, 252, 255))
+                    ty += int(step_size * 1.26)
+                if not is_last:
+                    ax1 = bx + box_w + 5
+                    ax2 = bx + box_w + arrow_w - 6
+                    ay = by + box_h // 2
+                    cd.line([(ax1, ay), (ax2, ay)], fill=(*accent, 230), width=3)
+                    cd.polygon([(ax2, ay), (ax2 - 8, ay - 5), (ax2 - 8, ay + 5)], fill=(*accent, 230))
+        else:
+            arrow_h = max(18, int(avail_h * 0.08))
+            box_h = max(36, (avail_h - arrow_h * (n - 1)) // n)
+            step_size = max(14, min(22, int(box_h * 0.40)))
+            step_font = _font(step_size, True)
+            for idx, step_text in enumerate(steps):
+                by = y + idx * (box_h + arrow_h)
+                is_last = idx == n - 1
+                rim = (*accent, 190) if is_last else (255, 255, 255, 58)
+                fill_c = (28, 24, 20, 235) if is_last else (20, 25, 36, 230)
+                cd.rounded_rectangle((margin_x, by, margin_x + avail_w, by + box_h), radius=10, fill=fill_c, outline=rim, width=2 if is_last else 1)
+                cd.text((margin_x + 18, by + max(6, (box_h - step_size) // 2 - 2)), step_text[:44], font=step_font, fill=(248, 250, 252, 255))
+                if not is_last:
+                    ax = margin_x + avail_w // 2
+                    ay1 = by + box_h + 2
+                    ay2 = by + box_h + arrow_h - 3
+                    cd.line([(ax, ay1), (ax, ay2)], fill=(*accent, 230), width=3)
+                    cd.polygon([(ax, ay2), (ax - 5, ay2 - 7), (ax + 5, ay2 - 7)], fill=(*accent, 230))
+    else:
+        bullets = [
+            assert_zero_speaker_leak(str(b), context="card_bullet", auto_clean=True).strip()
+            for b in (cut.get("concept_bullets") or [])
+            if str(b).strip()
+        ][:3]
+        body_size = max(15, min(24, int(min(avail_h / max(4.2, len(bullets) * 2.1), inner_w * 0.036))))
+        body_font = _font(body_size, False)
+        body_chars = max(18, int((avail_w - 28) / (body_size * 0.56)))
+        cy = y
+        for bullet in bullets:
+            wrapped = textwrap.wrap(bullet, width=body_chars)[:2]
+            if cy + body_size > inner_h - 14:
+                break
+            # Minimalist accent dot marker
+            dot_r = max(3, body_size // 5)
+            dot_cy = cy + int(body_size * 0.55)
+            cd.ellipse((margin_x, dot_cy - dot_r, margin_x + dot_r * 2, dot_cy + dot_r), fill=(*accent, 235))
+            for ln in wrapped:
+                if cy + body_size > inner_h - 12:
+                    break
+                cd.text((margin_x + dot_r * 2 + 12, cy), ln, font=body_font, fill=(232, 238, 246, 255))
+                cy += int(body_size * 1.32)
+            cy += max(8, int(body_size * 0.55))
+
     mask = Image.new("L", card.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=18, fill=255)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=radius, fill=255)
     card.putalpha(Image.composite(card.getchannel("A"), Image.new("L", card.size, 0), mask))
+
+    border = Image.new("RGBA", card.size, (0, 0, 0, 0))
+    ImageDraw.Draw(border).rounded_rectangle((1, 1, inner_w - 2, inner_h - 2), radius=radius, outline=(255, 255, 255, 42), width=1)
+    card.alpha_composite(border)
+
     canvas.alpha_composite(card, (pad, pad))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output_path, format="PNG", optimize=True)
@@ -1304,15 +1798,8 @@ def _write_concat_video(
             captions_ass=captions_ass,
             lipsync_overlays=lipsync_overlays,
         )
-        # Subtle breathing/head-sway life on static plates: 5% push-in with a slow
-        # sinusoidal crop drift, scaled back to the exact broadcast frame size.
-        # MuseTalk clips (when rendered) overlay animated mouths on top of this.
-        motion_chain = (
-            f"scale='trunc(iw*1.05/2)*2':'trunc(ih*1.05/2)*2',"
-            f"crop='trunc(iw/1.05/2)*2':'trunc(ih/1.05/2)*2':"
-            f"x='(in_w-out_w)/2+3*sin(n*0.057)':y='(in_h-out_h)/2+2*sin(n*0.041)',"
-            f"scale={width}:{height}:flags=bicubic"
-        )
+        # Crisp, native-resolution studio frames ONLY: synthetic sinusoidal FFmpeg
+        # sway/crop-rescale is permanently deleted to eliminate artificial hazy waves.
         if loop_mode:
             seg_steps: list[str] = []
             seg_labels: list[str] = []
@@ -1326,9 +1813,9 @@ def _write_concat_video(
                 seg_steps.append("[fseg0]null[basecat]")
             else:
                 seg_steps.append("".join(seg_labels) + f"concat=n={len(seg_labels)}:v=1:a=0[basecat]")
-            base_steps = [*seg_steps, f"[basecat]fps={FPS},{motion_chain},{fade_chain},format=yuv420p[base]"]
+            base_steps = [*seg_steps, f"[basecat]fps={FPS},scale={width}:{height}:flags=lanczos,setsar=1,{fade_chain},format=yuv420p[base]"]
         else:
-            base_steps = [f"[0:v]fps={FPS},{motion_chain},{fade_chain},format=yuv420p[base]"]
+            base_steps = [f"[0:v]fps={FPS},scale={width}:{height}:flags=lanczos,setsar=1,{fade_chain},format=yuv420p[base]"]
         filter_complex = ";".join([*base_steps, *overlay_steps])
 
         subprocess.run(

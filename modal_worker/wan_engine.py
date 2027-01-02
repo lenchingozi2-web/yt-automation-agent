@@ -26,6 +26,7 @@ if _REPO_ROOT not in sys.path:
 from modal_worker.musetalk_engine import (  # noqa: E402
     ALLOWED_MUSETALK_GPUS,
     DEFAULT_MUSETALK_GPU,
+    MUSETALK_GPU_FALLBACK,
     MUSETALK_IMAGE,
     MUSETALK_MODELS_ROOT,
     MUSETALK_VOL,
@@ -456,15 +457,14 @@ class Wan22Engine:
 
 @app.cls(
     image=MUSETALK_IMAGE,
-    gpu=DEFAULT_MUSETALK_GPU if DEFAULT_MUSETALK_GPU in ALLOWED_MUSETALK_GPUS else "L4",
+    # Ordered GPU fallback pool: schedules immediately on L4, A10G, T4, or L40S instead of
+    # sitting in a 25-minute queue when a single GPU SKU is temporarily out of capacity.
+    gpu=MUSETALK_GPU_FALLBACK,
     volumes={str(MUSETALK_MODELS_ROOT): MUSETALK_VOL},
     cpu=4,
     memory=16384,
-    scaledown_window=20,
+    scaledown_window=30,
     max_containers=2,
-    # A batch of 8 turns (16 objects, VAE+UNet per frame) routinely needs
-    # >300s; the old timeout killed the function mid-batch and discarded
-    # every result. 1200s matches the client poll budget (max 1500s).
     timeout=1200,
     startup_timeout=600,
     retries=0,
@@ -528,13 +528,17 @@ def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None,
         if not bearer or not hmac.compare_digest(bearer, expected):
             raise HTTPException(status_code=401, detail={"stage": "auth", "error": "Unauthorized"})
 
-    def poll_call_status(call_id: str) -> dict[str, Any] | JSONResponse:
+    async def poll_call_status(call_id: str) -> dict[str, Any] | JSONResponse:
         if not re.fullmatch(r"fc-[A-Za-z0-9]+", call_id):
             return error_response(400, "validate_call_id", "call_id is invalid.")
         try:
             lookup = get_function_call if get_function_call is not None else modal.FunctionCall.from_id
             call = lookup(call_id)
-            results = call.get(timeout=0)
+            get_aio = getattr(getattr(call, "get", None), "aio", None)
+            if callable(get_aio):
+                results = await get_aio(timeout=0)
+            else:
+                results = call.get(timeout=0)
             return {"status": "completed", "results": results}
         except TimeoutError:
             return {"status": "running"}
@@ -554,7 +558,8 @@ def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None,
             return error_response(400, "validate_payload", str(error))
         try:
             spawner = spawn_render if spawn_render is not None else Wan22Engine().render_chunk.spawn
-            call = spawner(validated_jobs)
+            spawn_aio = getattr(spawner, "aio", None)
+            call = await spawn_aio(validated_jobs) if callable(spawn_aio) else spawner(validated_jobs)
         except Exception as error:
             return error_response(500, "spawn_render", _safe_error_message(error))
         return {"call_id": call.object_id}
@@ -562,7 +567,7 @@ def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None,
     @web.get("/status")
     async def status(request: Request, call_id: str = ""):
         authorize(request)
-        return poll_call_status(call_id)
+        return await poll_call_status(call_id)
 
     @web.post("/lipsync/submit")
     async def lipsync_submit(request: Request):
@@ -577,7 +582,8 @@ def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None,
             return error_response(400, "validate_payload", str(error))
         try:
             spawner = spawn_lipsync if spawn_lipsync is not None else MuseTalkEngine().render_batch.spawn
-            call = spawner(validated_jobs)
+            spawn_aio = getattr(spawner, "aio", None)
+            call = await spawn_aio(validated_jobs) if callable(spawn_aio) else spawner(validated_jobs)
         except Exception as error:
             return error_response(500, "spawn_lipsync", _safe_error_message(error))
         return {"call_id": call.object_id}
@@ -585,7 +591,7 @@ def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None,
     @web.get("/lipsync/status")
     async def lipsync_status(request: Request, call_id: str = ""):
         authorize(request)
-        return poll_call_status(call_id)
+        return await poll_call_status(call_id)
 
     return web
 

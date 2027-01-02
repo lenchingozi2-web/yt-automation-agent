@@ -413,6 +413,58 @@ test("create_podcast_job enforces daily MCP cap (LENXIQ_MCP_MAX_DAILY_JOBS) and 
   assert.equal(parsed[0].asset_cue, "abc");
   assert.equal(parsed[0].display_mode, "popup_callout");
   assert.equal(parsed[1].speaker, "host_b");
+
+  // Inline merged speaker cues & stage tags must split cleanly with ZERO speaker leaks
+  const merged = parsePodcastDialogueScript(
+    "HOST_A: Why does baby aspirin beat high doses? HOST_B: [interrupt] Wait, pause — shouldn't higher dose block harder? Host-A: [laughs] Because platelets have no nucleus! Host B: [backchannel] Mhm!",
+  );
+  assert.equal(merged.length, 4);
+  assert.deepEqual(merged.map((t) => t.speaker), ["host_a", "host_b", "host_a", "host_b"]);
+  assert.equal(merged[1].interrupt, true);
+  assert.equal(merged[1].overlap_mode, "interrupt");
+  assert.equal(merged[2].emotion, "laughs");
+  assert.equal(merged[3].overlap_mode, "backchannel");
+  for (const turn of merged) {
+    assert.doesNotMatch(turn.text, /HOST_A|HOST_B|Host-A|Host B|\[interrupt\]|\[backchannel\]|\[laughs\]/i);
+  }
+
+  // Verify create_podcast_job resolves owner user_id from auth.admin (never leaves user_id null)
+  const ownerUuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const { client: authDbClient } = makeMockDb();
+  const mockWithAuth = {
+    ...authDbClient,
+    auth: {
+      admin: {
+        listUsers: async () => ({
+          data: { users: [{ id: ownerUuid, email: "creator@lenxiq.test" }] },
+          error: null,
+        }),
+      },
+    },
+  } as unknown as typeof authDbClient;
+  let capturedUserId: string | undefined;
+  const withUserRes = await executeMcpTool(
+    "create_podcast_job",
+    {
+      title: "Aspirin Mechanism Rapid Review",
+      description: "High-yield pharmacology podcast unpacking low-dose aspirin selectivity.",
+      script: "HOST_A: Why 75 mg? HOST_B: [interrupt] Wait, tell me!",
+      lipsync_enabled: false,
+      aspect_ratio: "16:9",
+    },
+    "creator@lenxiq.test",
+    {
+      db: mockWithAuth,
+      now: () => new Date("2026-12-29T18:00:00.000Z"),
+      dispatchWorker: async () => ({ dispatched: true }),
+      insertVideo: async (_dbArg, draftArg, userIdArg) => {
+        capturedUserId = userIdArg;
+        return { id: "99999999-9999-4999-8999-999999999999", title: (draftArg as { title: string }).title, status: "pending", scenes: [] };
+      },
+    },
+  );
+  assert.equal(withUserRes.ok, true);
+  assert.equal(capturedUserId, ownerUuid);
 });
 
 test("stage_youtube_upload strictly enforces private + publishAt >= +60m and blocks immediate public", async () => {

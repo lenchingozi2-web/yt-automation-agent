@@ -51,25 +51,76 @@ _SPECIFIC_MEDICAL_RE = re.compile(
 
 # Generic tokens that alone can never justify a visual match (the classic "cell"/"blood" trap).
 _GENERIC_SUBJECT_TOKENS: frozenset[str] = frozenset({
-    "cell", "blood", "tissue", "level", "levels", "pathway", "patient", "body",
-    "work", "works", "block", "blocks", "blocked", "effect", "effects", "drug",
-    "dose", "high", "low", "important", "also", "first", "then", "really",
+    "cell", "cells", "blood", "tissue", "level", "levels", "pathway", "patient", "body",
+    "work", "works", "block", "blocks", "blocked", "effect", "effects", "drug", "drugs",
+    "dose", "doses", "high", "low", "important", "also", "first", "then", "really",
+    "vessel", "vessels", "protein", "enzyme", "receptor", "membrane", "acid", "organ",
+    "system", "factor", "mechanism", "process", "response", "change", "rate", "time",
+    "exam", "question", "trap", "student", "point", "thing", "way", "part", "type",
 })
 
 _ORGAN_SYSTEM_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "pharmacology": ("aspirin", "ibuprofen", "inhibitor", "antagonist", "agonist", "pharmacology", "cyclooxygenase", "cox", "thromboxane", "enzyme inhibitor"),
-    "cardiovascular": ("platelet", "cardiac", "coronary", "artery", "arterial", "endothelial", "myocardial", "heart failure", "hypertension", "atherosclerosis"),
-    "respiratory": ("alveol", "bronchi", "trachea", "pneumonia", "surfactant", "airway", "ventilation", "hypoxia"),
-    "renal": ("kidney", "renal", "nephron", "glomerul", "tubule", "loop of henle"),
-    "hepatic_gastrointestinal": ("liver", "hepatoc", "gastric", "intestinal", "bowel", "pancreatic", "portal"),
-    "endocrine": ("insulin", "thyroid", "adrenal", "diabetes", "hormone", "glucose"),
-    "nervous": ("neuron", "synap", "brain", "cranial", "spinal", "myelin", "schwann"),
-    "hematology": ("anemia", "anemic", "hemoglobin", "haemoglobin", "leukocyt", "leucocyt", "thrombocytopenia"),
+    "pharmacology": (
+        "aspirin", "ibuprofen", "nsaid", "inhibitor", "antagonist", "agonist",
+        "pharmacology", "cyclooxygenase", "cox 1", "cox 2", "cox1", "cox2",
+        "thromboxane", "txa2", "prostacyclin", "pgi2", "antiplatelet", "acetyl",
+        "salicyl", "acetylation", "irreversible", "reversible", "bioavailability",
+        "half life", "pharmacokinetic", "pharmacodynamic", "enzyme inhibitor",
+        "low dose", "baby aspirin", "high dose",
+    ),
+    "biochemistry": (
+        "glycolysis", "krebs", "citric acid", "oxidative phosphorylation", "atp",
+        "nadh", "michaelis", "enzyme kinetics", "allosteric", "gluconeogenesis",
+        "urea cycle", "beta oxidation", "pentose phosphate",
+    ),
+    "cardiovascular": (
+        "platelet", "cardiac", "coronary", "artery", "arterial", "endothelial",
+        "endothelium", "myocardial", "heart failure", "hypertension", "atherosclerosis",
+        "mitral", "tricuspid", "aortic", "ventricle", "atrium", "thrombus", "clot",
+    ),
+    "respiratory": ("alveol", "bronchi", "trachea", "pneumonia", "surfactant", "airway", "ventilation", "hypoxia", "cilia", "goblet"),
+    "renal": ("kidney", "renal", "nephron", "glomerul", "tubule", "loop of henle", "bowman", "podocyte"),
+    "hepatic_gastrointestinal": (
+        "liver", "hepatoc", "gastric", "intestinal", "bowel", "pancreatic", "portal",
+        "peyer", "m cell", "esophagus", "oesophagus", "duodenum", "jejunum", "ileum",
+        "colon", "villi", "mucosa", "crypt",
+    ),
+    "endocrine": ("insulin", "thyroid", "adrenal", "diabetes", "hormone", "glucose", "pituitary", "cortisol"),
+    "nervous": ("neuron", "synap", "brain", "cranial", "spinal", "myelin", "schwann", "axon", "dendrite"),
+    "hematology": ("anemia", "anemic", "hemoglobin", "haemoglobin", "leukocyt", "leucocyt", "thrombocytopenia", "erythrocyte"),
 }
 
 _BROAD_BEAT_RE = re.compile(
     r"\b(?:welcome|in this (?:episode|lesson|video)|let'?s (?:start|begin|explore|unpack)|"
-    r"today we|first,|finally,|in summary|to recap|wrap(?:ping)? up|next episode|coming up)\b",
+    r"today we|in summary|to recap|wrap(?:ping)? up|next episode|coming up)\b",
+    re.IGNORECASE,
+)
+
+# Mechanism / exam-teaching verbs & signals that warrant a distilled editorial graphic
+_MECHANISM_SIGNAL_RE = re.compile(
+    r"\b(?:irreversibl\w*|reversibl\w*|inhibit\w*|acetylat\w*|blocks?|prevents?|synthesiz\w*|"
+    r"synthes[ie]s\w*|nucleu\w*|enucleat\w*|cannot\s+make|regenerat\w*|recovers?|"
+    r"cox[\s-]?[12]|cyclooxygenase|thromboxane|txa2|prostacyclin|pgi2|"
+    r"platelet\w*|endotheli\w*|vasoconstrict\w*|vasodilat\w*|aggregat\w*|"
+    r"versus|vs\.?|whereas|unlike|compared\s+to|contrast|"
+    r"causes?|leads?\s+to|results?\s+in|converts?|activates?|suppresses?|"
+    r"receptor|enzyme|pathway|cascade|feedback|threshold|half[\s-]?life|"
+    r"high[\s-]?dose|low[\s-]?dose|75\s*mg|81\s*mg|325\s*mg|7\s*(?:to|[-–])\s*10\s*days?|"
+    r"epithelium|glomerul\w*|podocyt\w*|nephron|mitral\s+valve|chordae|papillary|"
+    r"stratified\s+squamous|pseudostratified|basement\s+membrane)\b",
+    re.IGNORECASE,
+)
+
+_BANTER_FILLER_RE = re.compile(
+    r"^(?:yes|yeah|yep|yup|mhm|mm-?hmm|uh-?huh|right|exactly|totally|wait|pause|hold on|"
+    r"oh+|whoa|wow|nah|no way|seriously|really|okay|ok|alright|well|so|hey|welcome|haha|lol)\b",
+    re.IGNORECASE,
+)
+
+_CONVERSATIONAL_CARD_REJECT_RE = re.compile(
+    r"(?:\bHOST[_\s-]?[AB]\b|\bHost[\s-][AB]\b|\[\s*(?:interrupt|backchannel|overlap|pause|laughs?)\s*\]|"
+    r"^(?:yes|yeah|mhm|wait|pause|hold on|right|exactly|oh+|wow|okay|so|well|hey|listen|look)\b[!,.\s]*$|"
+    r"\b(?:i\s+literally|you\s+know|let's\s+talk|i\s+got\s+burned|wait,\s*pause|hold\s+on)\b)",
     re.IGNORECASE,
 )
 
@@ -78,10 +129,35 @@ def _detect_organ_system(text: str) -> str | None:
     lowered = f" {normalize_phrase(text)} "
     best: tuple[str, int] | None = None
     for system, keywords in _ORGAN_SYSTEM_KEYWORDS.items():
-        hits = sum(1 for kw in keywords if kw in lowered)
+        hits = sum(1 for kw in keywords if f" {kw}" in lowered or kw in lowered)
         if hits and (best is None or hits > best[1]):
             best = (system, hits)
     return best[0] if best else None
+
+
+def _is_banter_or_question_beat(text: str, required_stems: Sequence[str]) -> bool:
+    """Return True when a turn is banter, a reaction, greeting, or question (must stay studio_only)."""
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not clean:
+        return True
+    words = clean.split()
+    specific_med = is_specific_medical_concept(clean)
+    # Short volleys, reactions, and backchannels NEVER get cards.
+    if len(words) < (8 if specific_med else 12):
+        return True
+    # Pure question beats without a substantive declarative explanation stay on studio hosts.
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean) if s.strip()]
+    declarative = [s for s in sentences if not s.endswith("?") and len(s.split()) >= 7]
+    if clean.endswith("?") and not declarative:
+        return True
+    # Must contain concrete medical teaching mechanism or specific anatomy/pathology concepts.
+    has_mech = bool(_MECHANISM_SIGNAL_RE.search(clean)) or is_specific_medical_concept(clean)
+    if not has_mech or len(required_stems) < 2:
+        return True
+    # If every declarative sentence is short conversational banter, keep studio_only.
+    if declarative and all(_BANTER_FILLER_RE.match(s) and len(s.split()) < 10 for s in declarative):
+        return True
+    return False
 
 
 def beat_visual_intent(text: str, *, cue: str = "") -> dict[str, Any]:
@@ -89,20 +165,21 @@ def beat_visual_intent(text: str, *, cue: str = "") -> dict[str, Any]:
     norm = normalize_phrase(text)
     stems = _meaningful_tokens(norm)
     required = [s for s in stems if s not in _GENERIC_SUBJECT_TOKENS]
-    specific = is_specific_medical_concept(text) or len(required) >= 2
+    specific_med = is_specific_medical_concept(text)
     organ = _detect_organ_system(text)
-    # Broad framing beats (welcome/intro/summary) may use Pixabay B-roll — but NEVER on
-    # specific clinical content; the specific-medical regex is the hard guard here.
-    broad = bool(_BROAD_BEAT_RE.search(text or "")) and not is_specific_medical_concept(text)
+    # Broad framing beats (welcome/intro/summary) may use Pixabay B-roll — NEVER on
+    # specific clinical mechanisms or anatomy/histology concepts.
+    broad = bool(_BROAD_BEAT_RE.search(text or "")) and not specific_med and not _MECHANISM_SIGNAL_RE.search(text or "")
+    banter = _is_banter_or_question_beat(text, required)
     if cue.strip():
         visual_mode = "verified_asset"
         concept = cue.strip()
     elif broad:
         visual_mode = "pixabay_broad"
         concept = ""
-    elif specific:
+    elif not banter and (specific_med or _MECHANISM_SIGNAL_RE.search(text or "")):
         visual_mode = "concept_card"
-        concept = " ".join(required[:3])
+        concept = " ".join(required[:4])
     else:
         visual_mode = "studio_only"
         concept = ""
@@ -113,32 +190,319 @@ def beat_visual_intent(text: str, *, cue: str = "") -> dict[str, Any]:
         "required_stems": required,
         "negative_tags": [],
         "visual_mode": visual_mode,
-        "is_specific_medical": specific,
+        "is_specific_medical": specific_med or bool(_MECHANISM_SIGNAL_RE.search(text or "")),
+        "is_banter": banter,
     }
 
 
-def _concept_card_content(text: str, intent: dict[str, Any]) -> tuple[str, list[str]]:
-    title = str(intent.get("exact_medical_concept") or "").strip()
-    if title:
-        # Prefer substantive medical stems for the card headline over filler words.
-        substantive = [s for s in intent.get("required_stems", []) if len(str(s)) >= 6]
-        if substantive:
-            title = " ".join(str(s).title() for s in substantive[:3])
-    if not title:
-        title = " ".join(str(s).title() for s in intent.get("required_stems", [])[:3])
-    title = title[:64] or "Key Concept"
-    stems = set(intent.get("required_stems") or [])
+def validate_editorial_card(card: dict[str, Any] | None) -> bool:
+    """Hard editorial quality gate: zero speaker tags, zero raw transcript filler, crisp medical brevity."""
+    if not isinstance(card, dict) or card.get("show_card") is False:
+        return False
+    title = str(card.get("concept_title") or card.get("title") or "").strip()
+    if not title or len(title.split()) > 6 or _CONVERSATIONAL_CARD_REJECT_RE.search(title) or "?" in title:
+        return False
+
+    layout = str(card.get("concept_layout") or card.get("layout") or "bullets").strip().lower()
+    if layout == "comparison":
+        left = card.get("concept_left") or {}
+        right = card.get("concept_right") or {}
+        l_pts = [str(x).strip() for x in (left.get("points") or []) if str(x).strip()]
+        r_pts = [str(x).strip() for x in (right.get("points") or []) if str(x).strip()]
+        if not left.get("header") or not right.get("header") or not l_pts or not r_pts:
+            return False
+        all_items = [str(left.get("header")), str(right.get("header")), *l_pts, *r_pts]
+    elif layout == "pathway":
+        steps = [str(x).strip() for x in (card.get("concept_steps") or []) if str(x).strip()]
+        if len(steps) < 2 or len(steps) > 4:
+            return False
+        all_items = steps
+    else:
+        bullets = [str(x).strip() for x in (card.get("concept_bullets") or []) if str(x).strip()]
+        if not bullets or len(bullets) > 3:
+            return False
+        all_items = bullets
+
+    for item in all_items:
+        if not item or len(item.split()) > 10 or "?" in item:
+            return False
+        if _CONVERSATIONAL_CARD_REJECT_RE.search(item):
+            return False
+        if _BANTER_FILLER_RE.match(item) and len(item.split()) <= 3:
+            return False
+    return True
+
+
+def _distill_editorial_card_deterministic(text: str, intent: dict[str, Any]) -> dict[str, Any] | None:
+    """Build a crisp structured editorial graphic (comparison / pathway / bullets) without raw dialogue."""
+    from studio_podcast_engine import sanitize_spoken_text
+
+    clean = sanitize_spoken_text(text)
+    if not clean or intent.get("is_banter"):
+        return None
+    low = clean.lower()
+
+    # 1. Domain-aware high-yield structured contrasts & pathways (crisp broadcast editorial quality)
+    # Aspirin / COX-1 / Platelet vs Endothelium contrast
+    if ("platelet" in low and ("endotheli" in low or "vessel" in low)) and any(
+        k in low for k in ("nucleu", "recov", "hours", "days", "prostacyclin", "pgi2", "txa2", "thromboxane", "cox")
+    ):
+        return {
+            "concept_layout": "comparison",
+            "concept_kicker": "EXAM CONTRAST",
+            "concept_title": "Platelet vs Endothelium Recovery",
+            "concept_left": {
+                "header": "Platelets (No Nucleus)",
+                "points": ["Cannot synthesize new COX-1", "TXA2 blocked 7-10 days"],
+            },
+            "concept_right": {
+                "header": "Endothelium (Has Nucleus)",
+                "points": ["Transcribes fresh COX-1/2", "PGI2 recovers in hours"],
+            },
+            "concept_bullets": ["Platelets lack nucleus: blocked 7-10 days", "Endothelium regenerates COX in hours"],
+        }
+
+    # Low-dose vs High-dose Aspirin contrast
+    if "aspirin" in low and any(k in low for k in ("low dose", "low-dose", "baby aspirin", "75", "81")) and any(
+        k in low for k in ("high dose", "high-dose", "prostacyclin", "pgi2", "both", "anti-inflammatory")
+    ):
+        return {
+            "concept_layout": "comparison",
+            "concept_kicker": "DOSE SELECTIVITY",
+            "concept_title": "Low-Dose vs High-Dose Aspirin",
+            "concept_left": {
+                "header": "Low Dose (75-81 mg)",
+                "points": ["Selectively blocks platelet TXA2", "Spares endothelial PGI2"],
+            },
+            "concept_right": {
+                "header": "High Dose (>325 mg)",
+                "points": ["Inhibits both TXA2 and PGI2", "Loses antithrombotic balance"],
+            },
+            "concept_bullets": ["75-81 mg spares vessel PGI2", "High doses suppress both pathways"],
+        }
+
+    # Platelets lacking a nucleus -> 7-10 day block
+    if "platelet" in low and "nucleu" in low and ("7" in low or "10" in low or "lifespan" in low or "new enzyme" in low):
+        return {
+            "concept_layout": "pathway",
+            "concept_kicker": "PLATELET BIOLOGY",
+            "concept_title": "Anucleate Platelet Block",
+            "concept_steps": ["No Nucleus in Platelets", "Zero New COX-1 Synthesis", "Inhibited 7-10 Days"],
+            "concept_bullets": ["Platelets lack nuclear DNA", "Blocked until new platelets form"],
+        }
+
+    # Endothelium having a nucleus -> recovers prostacyclin in hours
+    if "endotheli" in low and "nucleu" in low and any(k in low for k in ("hour", "recov", "transcrib", "fresh", "prostacyclin", "pgi2")):
+        return {
+            "concept_layout": "pathway",
+            "concept_kicker": "ENDOTHELIAL RECOVERY",
+            "concept_title": "Nucleated Vessel Recovery",
+            "concept_steps": ["Endothelium Has Nucleus", "Transcribes Fresh COX-1/2", "Restores PGI2 in Hours"],
+            "concept_bullets": ["Endothelial cells regenerate COX rapidly", "Vascular PGI2 protection resumes"],
+        }
+
+    # Aspirin irreversible COX-1 / TXA2 pathway
+    if any(k in low for k in ("aspirin", "salicyl")) and any(k in low for k in ("cox-1", "cox 1", "cyclooxygenase", "irreversibl", "acetylat", "txa2", "thromboxane")):
+        steps = ["Low-Dose Aspirin", "Irreversible COX-1 Acetylation", "No Platelet TXA2"]
+        if "aggregat" in low or "clot" in low:
+            steps = ["Aspirin 75-81 mg", "Irreversible COX-1 Block", "Decreased TXA2 Clotting"]
+        return {
+            "concept_layout": "pathway",
+            "concept_kicker": "MECHANISM PATHWAY",
+            "concept_title": "Aspirin COX-1 Mechanism",
+            "concept_steps": steps,
+            "concept_bullets": ["Irreversibly acetylates COX-1 serine", "Halts platelet TXA2 synthesis"],
+        }
+
+    # TXA2 vs PGI2 balance
+    if ("thromboxane" in low or "txa2" in low) and ("prostacyclin" in low or "pgi2" in low):
+        return {
+            "concept_layout": "comparison",
+            "concept_kicker": "VASCULAR BALANCE",
+            "concept_title": "TXA2 vs Prostacyclin (PGI2)",
+            "concept_left": {
+                "header": "Thromboxane A2 (TXA2)",
+                "points": ["Made by platelets via COX-1", "Drives aggregation + vasoconstriction"],
+            },
+            "concept_right": {
+                "header": "Prostacyclin (PGI2)",
+                "points": ["Made by vascular endothelium", "Inhibits clotting + vasodilates"],
+            },
+            "concept_bullets": ["TXA2 promotes platelet aggregation", "PGI2 protects vessel patency"],
+        }
+
+    # Stratified squamous vs Pseudostratified / Histology contrasts
+    if "stratified squamous" in low and ("esophag" in low or "oesophag" in low or "trachea" in low or "respiratory" in low):
+        return {
+            "concept_layout": "comparison",
+            "concept_kicker": "HISTOLOGY CONTRAST",
+            "concept_title": "Esophagus vs Trachea Lining",
+            "concept_left": {
+                "header": "Esophagus",
+                "points": ["Non-keratinized stratified squamous", "Protects against friction"],
+            },
+            "concept_right": {
+                "header": "Trachea",
+                "points": ["Pseudostratified ciliated columnar", "Goblet cells + mucociliary clearance"],
+            },
+            "concept_bullets": ["Esophagus: non-keratinized stratified squamous", "Trachea: pseudostratified ciliated columnar"],
+        }
+
+    # Renal glomerulus / Bowman's capsule / podocytes
+    if any(k in low for k in ("glomerul", "podocyte", "bowman")):
+        return {
+            "concept_layout": "pathway",
+            "concept_kicker": "RENAL FILTRATION",
+            "concept_title": "Glomerular Filtration Barrier",
+            "concept_steps": ["Fenestrated Endothelium", "Glomerular Basement Membrane", "Podocyte Slit Diaphragm"],
+            "concept_bullets": ["PAS highlights glomerular basement membrane", "Podocyte foot processes form slit diaphragms"],
+        }
+
+    # Mitral valve / chordae tendineae
+    if "mitral valve" in low or ("chordae" in low and "papillary" in low):
+        return {
+            "concept_layout": "pathway",
+            "concept_kicker": "CARDIAC ANATOMY",
+            "concept_title": "Mitral Valve Apparatus",
+            "concept_steps": ["Papillary Muscles Contract", "Chordae Tendineae Tense", "Prevents Leaflet Prolapse"],
+            "concept_bullets": ["Bicuspid valve guards left AV orifice", "Chordae anchor cusps during systole"],
+        }
+
+    # 2. General structured medical extraction (NEVER raw spoken dialogue!)
+    # Extract crisp noun-phrase medical concepts from substantive terms only.
+    stems = [str(s) for s in (intent.get("required_stems") or []) if len(str(s)) >= 4 and str(s) not in _GENERIC_SUBJECT_TOKENS]
+    if len(stems) < 2:
+        return None
+
+    # Build concise 2-4 word title from top domain terms
+    title_words = [w.upper() if w in {"cox", "txa2", "pgi2", "atp", "pas", "dna", "rna", "nsaid", "ace"} else w.title() for w in stems[:3]]
+    title = " ".join(title_words)[:42]
+
+    # Distill crisp <=7-word medical facts by stripping conversational clauses & pronouns
     bullets: list[str] = []
-    for sentence in re.split(r"(?<=[.!?])\s+", str(text or "")):
-        clean = re.sub(r"\s+", " ", sentence).strip()
-        if not clean:
+    for raw_clause in re.split(r"[.!?;—–]+", clean):
+        clause = re.sub(r"\s+", " ", raw_clause).strip()
+        if not clause or "?" in clause:
             continue
-        sent_stems = set(_meaningful_tokens(normalize_phrase(clean)))
-        if stems & sent_stems:
-            bullets.append(clean[:118])
+        # Strip leading conversational fillers repeatedly
+        clause = re.sub(
+            r"^(?:and|but|so|because|that's why|which means|remember|notice|look at|compare that to|next|finally|"
+            r"yes|yeah|right|exactly|wait|pause|hold on|basically|literally|actually|well)\b[\s,:-]*",
+            "",
+            clause,
+            flags=re.IGNORECASE,
+        ).strip()
+        if not clause or re.search(r"\b(?:i|i'm|i've|we|we're|you|you're|your|my|our)\b", clause, re.IGNORECASE):
+            continue
+        words = clause.split()
+        if 3 <= len(words) <= 8 and (_MECHANISM_SIGNAL_RE.search(clause) or is_specific_medical_concept(clause)):
+            formatted = clause[0].upper() + clause[1:]
+            if formatted not in bullets:
+                bullets.append(formatted)
         if len(bullets) >= 3:
             break
-    return title, bullets
+
+    if not bullets:
+        return None
+
+    card = {
+        "concept_layout": "bullets",
+        "concept_kicker": "HIGH-YIELD MECHANISM",
+        "concept_title": title,
+        "concept_bullets": bullets,
+    }
+    return card if validate_editorial_card(card) else None
+
+
+def distill_cards_with_llm(beats: Sequence[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """Batch-distill candidate mechanism beats into minimalist broadcast graphics in ONE fast LLM call.
+
+    Uses GEMINI_API_KEY or GROQ_API_KEY when present; silently returns {} if unavailable so
+    offline/CI runs remain fast and deterministic. Never logs API keys.
+    """
+    import json as _json
+    import os as _os
+    import urllib.request as _urlreq
+
+    if not beats:
+        return {}
+    gemini_key = _os.getenv("GEMINI_API_KEY", "").strip()
+    groq_key = _os.getenv("GROQ_API_KEY", "").strip()
+    if not gemini_key and not groq_key:
+        return {}
+
+    payload_items = [
+        {"turn_index": int(b["turn_index"]), "text": str(b["text"])[:450]}
+        for b in beats[:18]
+    ]
+    system_prompt = (
+        "You are a broadcast medical graphics director. For each podcast beat, decide whether it teaches "
+        "a concrete medical mechanism, pathway, or exam contrast. Banter, greetings, questions, reactions, "
+        "or short comments MUST return show_card: false. For genuine teaching beats, distill the concept "
+        "into a minimalist broadcast graphic (NEVER copy conversational sentences, filler words, or pronouns). "
+        "Return ONLY valid JSON: {\"cards\": [{\"turn_index\": int, \"show_card\": bool, "
+        "\"concept_layout\": \"comparison\"|\"pathway\"|\"bullets\", \"concept_kicker\": \"2-3 WORDS\", "
+        "\"concept_title\": \"2-4 word crisp medical header\", "
+        "\"concept_left\": {\"header\": \"...\", \"points\": [\"<=7 words\", \"<=7 words\"]}, "
+        "\"concept_right\": {\"header\": \"...\", \"points\": [\"<=7 words\", \"<=7 words\"]}, "
+        "\"concept_steps\": [\"<=4 words\", \"<=4 words\", \"<=4 words\"], "
+        "\"concept_bullets\": [\"<=7 words\", \"<=7 words\"]}]}"
+    )
+    user_prompt = _json.dumps({"beats": payload_items}, ensure_ascii=False)
+    raw_text = ""
+
+    if gemini_key:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
+            req = _urlreq.Request(
+                url,
+                data=_json.dumps({
+                    "contents": [{"role": "user", "parts": [{"text": system_prompt + "\n\n" + user_prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _urlreq.urlopen(req, timeout=20) as resp:
+                body = _json.loads(resp.read().decode("utf-8"))
+            raw_text = str(body.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text") or "")
+        except Exception:
+            raw_text = ""
+
+    if not raw_text and groq_key:
+        try:
+            req = _urlreq.Request(
+                "https://api.groq.com/openai/v1/chat/completions",
+                data=_json.dumps({
+                    "model": "llama-3.3-70b-versatile",
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.2,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {groq_key}"},
+                method="POST",
+            )
+            with _urlreq.urlopen(req, timeout=20) as resp:
+                body = _json.loads(resp.read().decode("utf-8"))
+            raw_text = str(body.get("choices", [{}])[0].get("message", {}).get("content") or "")
+        except Exception:
+            raw_text = ""
+
+    if not raw_text:
+        return {}
+    try:
+        parsed = _json.loads(raw_text)
+        cards = parsed.get("cards") if isinstance(parsed, dict) else []
+        out: dict[int, dict[str, Any]] = {}
+        for item in cards or []:
+            if isinstance(item, dict) and item.get("turn_index") is not None:
+                out[int(item["turn_index"])] = item
+        return out
+    except Exception:
+        return {}
 
 
 def normalize_cutaway_mode(value: Any) -> str:
@@ -207,8 +571,16 @@ def _term_overlap_strength(normalized_query: str, query_stems: set[str], raw_ter
         return "none"
     if _contains_exact_phrase(normalized_query, term):
         return "exact"
+    raw_words = [w for w in term.split(" ") if w]
+    # Single-letter medical qualifiers (e.g. "M cells", "T cells", "B cells", "A band") MUST match
+    # as an exact phrase — never drop the single letter and match on generic "cell" alone!
+    if any(len(w) == 1 for w in raw_words):
+        return "none"
     tokens = _meaningful_tokens(term)
     if not tokens:
+        return "none"
+    # A single generic word ("cell", "blood", "tissue", "vessel") can NEVER qualify as a match.
+    if all(tok in _GENERIC_SUBJECT_TOKENS for tok in tokens):
         return "none"
     hits = sum(1 for tok in tokens if tok in query_stems)
     if hits == len(tokens):
@@ -379,16 +751,34 @@ def evaluate_podcast_asset_match(
             "matched_terms": matched_terms,
             "matched_fields": matched_fields,
         }
-    asset_organ = _detect_organ_system(str(asset.get("organ_system") or ""))
+    asset_organ = _detect_organ_system(
+        " ".join(str(asset.get(f) or "") for f in ("organ_system", "title", "caption_label"))
+    )
     if beat_organ_system and asset_organ and beat_organ_system != asset_organ:
-        return {
-            "asset": asset,
-            "eligible": False,
-            "score": score,
-            "rejected_reason": "organ_system_mismatch",
-            "matched_terms": matched_terms,
-            "matched_fields": matched_fields,
-        }
+        # Allow tightly coupled pharmacology <-> cardiovascular drug-target slides only when
+        # the asset explicitly depicts the drug/pathway concepts, never unrelated anatomy/histology.
+        coupled = {beat_organ_system, asset_organ} == {"pharmacology", "cardiovascular"}
+        if not coupled or str(asset.get("category") or "") == "histology_slide":
+            return {
+                "asset": asset,
+                "eligible": False,
+                "score": score,
+                "rejected_reason": "organ_system_mismatch",
+                "matched_terms": matched_terms,
+                "matched_fields": matched_fields,
+            }
+    # Never show a histology/anatomy slide on a pure pharmacology/biochemistry beat unless the
+    # slide explicitly depicts the exact drug/pathway concept in its primary concepts.
+    if beat_organ_system in {"pharmacology", "biochemistry"} and str(asset.get("category") or "") in {"histology_slide", "anatomy_model"}:
+        if "primary_concepts" not in matched_fields or score < 55:
+            return {
+                "asset": asset,
+                "eligible": False,
+                "score": score,
+                "rejected_reason": "domain_category_mismatch",
+                "matched_terms": matched_terms,
+                "matched_fields": matched_fields,
+            }
     required = [s for s in (required_stems or []) if s not in _GENERIC_SUBJECT_TOKENS]
     if len(required) >= 2:
         depict_text = " ".join(
@@ -448,15 +838,16 @@ def resolve_podcast_cutaways(
     cutaway_mode: str = "verified_and_pixabay",
     default_display_mode: str = "showcase_panel",
     exclude_restricted: bool = True,
-    min_score: int = 32,
+    min_score: int = 38,
     pixabay_resolver: Callable[[str], dict[str, Any] | None] | None = None,
+    editorial_distiller: Callable[[Sequence[dict[str, Any]]], dict[int, dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Resolve strict 3-tier broadcast cutaways for every podcast turn.
 
     Returns:
       - `cutaways`: list of scheduled cutaway dicts ready for `studio_podcast.py`
       - `used_asset_ids`: deduplicated list of verified `podcast_visual_assets.id` used
-      - `decisions`: per-turn trace (`tier_1_verified`, `tier_2_pixabay`, `tier_3_studio`)
+      - `decisions`: per-turn trace (`tier_1_verified`, `tier_2_pixabay`, `concept_card`, `tier_3_studio`)
     """
     mode = normalize_cutaway_mode(cutaway_mode)
     base_display = normalize_display_mode(default_display_mode, "showcase_panel")
@@ -466,15 +857,33 @@ def resolve_podcast_cutaways(
             "cutaways": [],
             "used_asset_ids": [],
             "decisions": [
-                {"turn_index": t.get("index", i + 1), "tier": "tier_3_studio", "reason": "hosts_only mode"}
+                {"turn_index": t.get("index", i + 1), "tier": "tier_3_studio", "fallback_mode": "studio_only", "reason": "hosts_only mode"}
                 for i, t in enumerate(turns)
             ],
         }
+
+    # Optional single batched LLM pass to distill true mechanism beats into sleek editorial cards.
+    llm_cards_by_turn: dict[int, dict[str, Any]] = {}
+    if editorial_distiller is not None:
+        candidate_beats = []
+        for idx, t in enumerate(turns):
+            t_idx = int(t.get("index") or (idx + 1))
+            t_text = str(t.get("text") or "").strip()
+            t_dur = max(0.0, float(t.get("end_sec", 0.0)) - float(t.get("start_sec", 0.0)))
+            t_intent = beat_visual_intent(t_text, cue=str(t.get("asset_cue") or "").strip())
+            if t_dur >= 3.0 and t_intent["visual_mode"] == "concept_card":
+                candidate_beats.append({"turn_index": t_idx, "text": t_text})
+        if candidate_beats:
+            try:
+                llm_cards_by_turn = editorial_distiller(candidate_beats) or {}
+            except Exception:
+                llm_cards_by_turn = {}
 
     cutaways: list[dict[str, Any]] = []
     used_asset_ids: list[str] = []
     decisions: list[dict[str, Any]] = []
     last_asset_id: str | None = None
+    last_card_title: str | None = None
     last_pixabay_end = -999.0
 
     for idx, turn in enumerate(turns):
@@ -495,7 +904,14 @@ def resolve_podcast_cutaways(
         }
 
         if duration < 1.8:
-            decisions.append({"turn_index": turn_index, "tier": "tier_3_studio", "reason": "turn too short for cutaway"})
+            decisions.append({
+                "turn_index": turn_index,
+                "tier": "tier_3_studio",
+                "fallback_mode": "studio_only",
+                "asset_id": None,
+                "reason": "turn too short for cutaway — staying cleanly on studio_only",
+                "intent": intent_summary,
+            })
             continue
 
         # Tier 1A: Explicit [ASSET: <uuid-or-title>] cue (strictly requires verified & non-restricted)
@@ -637,47 +1053,73 @@ def resolve_podcast_cutaways(
                     })
                     continue
 
-        # Zero-mismatch fallback: specific concept with no cleared verified asset ->
-        # programmatic Concept Callout Card (never a low-score asset, never random Pixabay).
-        if mode != "hosts_only" and duration >= 3.5 and intent["visual_mode"] == "concept_card":
-            concept_title, concept_bullets = _concept_card_content(text, intent)
-            cut_start = round(start_sec + min(0.25, duration * 0.08), 3)
-            cut_end = round(min(end_sec, max(cut_start + 1.6, end_sec - 0.15)), 3)
-            if cut_end - cut_start >= 1.6:
-                cutaways.append({
-                    "tier": 3,
-                    "source": "concept_card",
-                    "asset_id": None,
-                    "r2_key": None,
-                    "local_path": None,
-                    "title": concept_title,
-                    "caption_label": concept_title,
-                    "concept_title": concept_title,
-                    "concept_bullets": concept_bullets,
-                    "display_mode": turn_display,
-                    "speaker": speaker,
-                    "turn_index": turn_index,
-                    "start": cut_start,
-                    "end": cut_end,
-                    "score": 0,
-                })
-                decisions.append({
-                    "turn_index": turn_index,
-                    "tier": "concept_card",
-                    "fallback_mode": "concept_card",
-                    "asset_id": None,
-                    "display_mode": turn_display,
-                    "score": 0,
-                    "reason": "no verified asset cleared the strict gate — programmatic concept card (zero-mismatch rule)",
-                    "intent": intent_summary,
-                })
-                continue
+        # Minimalist Editorial Concept Callout Card ONLY on genuine mechanism/exam beats
+        # (NEVER raw transcript text; banter, reactions & questions stay cleanly on studio_only).
+        if mode != "hosts_only" and duration >= 3.0 and intent["visual_mode"] == "concept_card":
+            llm_candidate = llm_cards_by_turn.get(turn_index)
+            card: dict[str, Any] | None = None
+            if llm_candidate is not None:
+                if llm_candidate.get("show_card") is False:
+                    card = None
+                elif validate_editorial_card(llm_candidate):
+                    card = llm_candidate
+                else:
+                    card = _distill_editorial_card_deterministic(text, intent)
+            else:
+                card = _distill_editorial_card_deterministic(text, intent)
 
-        # Tier 3: Live Studio Anchor (no overlay; stay on dynamic studio cameras)
+            if card is not None and validate_editorial_card(card):
+                concept_title = str(card.get("concept_title") or card.get("title") or "").strip()[:52]
+                # Don't repeat the exact same concept card on consecutive turns.
+                if concept_title and concept_title != last_card_title:
+                    cut_start = round(start_sec + min(0.25, duration * 0.08), 3)
+                    cut_end = round(min(end_sec, max(cut_start + 1.8, end_sec - 0.15)), 3)
+                    if cut_end - cut_start >= 1.8:
+                        card_display = "popup_callout" if turn_display == "showcase_panel" else turn_display
+                        cutaways.append({
+                            "tier": 3,
+                            "source": "concept_card",
+                            "asset_id": None,
+                            "r2_key": None,
+                            "local_path": None,
+                            "title": concept_title,
+                            "caption_label": concept_title,
+                            "concept_layout": str(card.get("concept_layout") or "bullets"),
+                            "concept_kicker": str(card.get("concept_kicker") or "HIGH-YIELD MECHANISM"),
+                            "concept_title": concept_title,
+                            "concept_left": card.get("concept_left"),
+                            "concept_right": card.get("concept_right"),
+                            "concept_steps": card.get("concept_steps"),
+                            "concept_bullets": list(card.get("concept_bullets") or []),
+                            "display_mode": card_display,
+                            "speaker": speaker,
+                            "turn_index": turn_index,
+                            "start": cut_start,
+                            "end": cut_end,
+                            "score": 0,
+                        })
+                        last_card_title = concept_title
+                        decisions.append({
+                            "turn_index": turn_index,
+                            "tier": "concept_card",
+                            "fallback_mode": "concept_card",
+                            "asset_id": None,
+                            "display_mode": card_display,
+                            "card_title": concept_title,
+                            "card_layout": str(card.get("concept_layout") or "bullets"),
+                            "card_bullets": list(card.get("concept_bullets") or []),
+                            "card_steps": list(card.get("concept_steps") or []),
+                            "score": 0,
+                            "reason": f"distilled editorial {card.get('concept_layout') or 'bullets'} graphic: {concept_title}",
+                            "intent": intent_summary,
+                        })
+                        continue
+
+        # Tier 3: Live Studio Anchor (no overlay; stay cleanly in the unified dark 2-host studio)
         reason = (
-            "specific medical concept with no verified asset — staying in live studio (no Pixabay substitution)"
-            if is_specific_medical_concept(text)
-            else "no strict visual match — live studio anchor"
+            "banter/reaction/question beat — staying cleanly on studio_only"
+            if intent.get("is_banter")
+            else "no verified asset or distilled card — live studio anchor"
         )
         decisions.append({"turn_index": turn_index, "tier": "tier_3_studio", "fallback_mode": "studio_only", "asset_id": None, "reason": reason, "intent": intent_summary})
 

@@ -14,6 +14,75 @@ function duration(s: string): number {
   m = /(\d+(?:\.\d+)?)\s*(seconds?|secs?|sec\b)/i.exec(s);
   return m ? Math.round(+m[1]) : 0;
 }
+const DIALOGUE_CUE_SPLIT_RE = /(?<!\w)(?:\*\*|__)?(?:HOST[_\s-]?[AB]|Host[\s-][AB]|Speaker[\s_-]?[AB12])(?:\*\*|__)?\s*:/gi;
+const DIALOGUE_LINE_RE = /^\s*(?:\*\*|__)?(HOST[_\s-]?[AB]|Host[\s-][AB]|Speaker[\s_-]?[AB12])(?:\*\*|__)?\s*[:\-–—]\s*(.*)$/i;
+
+function normalizeDialoguePrefix(label: string): "HOST_A" | "HOST_B" {
+  const norm = label.toLowerCase().replace(/[\s_-]+/g, "");
+  return norm.endsWith("b") || norm.endsWith("2") ? "HOST_B" : "HOST_A";
+}
+
+function splitDialogueTurns(lines: string[]): string[] | null {
+  const rawJoined = lines.filter((l) => l.trim().length > 0).join("\n");
+  if (!DIALOGUE_CUE_SPLIT_RE.test(rawJoined)) return null;
+  DIALOGUE_CUE_SPLIT_RE.lastIndex = 0;
+
+  const splitLines: string[] = [];
+  for (const rawLine of rawJoined.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const matches = [...line.matchAll(DIALOGUE_CUE_SPLIT_RE)];
+    if (matches.length === 0) {
+      splitLines.push(line);
+      continue;
+    }
+    for (let i = 0; i < matches.length; i += 1) {
+      const m = matches[i];
+      const start = m.index ?? 0;
+      if (i === 0 && start > 0) {
+        const prefix = line.slice(0, start).trim();
+        if (prefix) splitLines.push(prefix);
+      }
+      const end = i + 1 < matches.length ? (matches[i + 1].index ?? line.length) : line.length;
+      const piece = line.slice(start, end).trim();
+      if (piece) splitLines.push(piece);
+    }
+  }
+
+  const turns: string[] = [];
+  for (const item of splitLines) {
+    const m = DIALOGUE_LINE_RE.exec(item);
+    if (m) {
+      const speaker = normalizeDialoguePrefix(m[1]);
+      const body = m[2].replace(/\s+/g, " ").trim();
+      if (body) turns.push(`${speaker}: ${body}`);
+    } else if (turns.length) {
+      turns[turns.length - 1] = `${turns[turns.length - 1]} ${item.replace(/\s+/g, " ").trim()}`.trim();
+    } else {
+      turns.push(`HOST_A: ${item.replace(/\s+/g, " ").trim()}`);
+    }
+  }
+  return turns.length ? turns : null;
+}
+
+function chunkDialogueTurns(turns: string[]): string[] {
+  const out: string[] = [];
+  let batch: string[] = [];
+  let words = 0;
+  for (const turn of turns) {
+    const turnWords = count(turn);
+    if (batch.length >= 4 || (batch.length >= 2 && words + turnWords > 95)) {
+      out.push(batch.join("\n"));
+      batch = [];
+      words = 0;
+    }
+    batch.push(turn);
+    words += turnWords;
+  }
+  if (batch.length) out.push(batch.join("\n"));
+  return out;
+}
+
 function chunk(text: string): string[] {
   const words=text.replace(/\s+/g," ").trim().split(" ").filter(Boolean), out:string[]=[];
   for(let i=0;i<words.length;){
@@ -122,11 +191,15 @@ function readContent(content:string): {draft:Draft; seconds:number; notes:string
   }
   flush();
   const scenes:Scene[]=[];
-  for(const b of blocks)for(const [i,part] of chunk(b.lines.join(" ")).entries())scenes.push({
-    scene_number:scenes.length+1,narration:part,search_queries:keywords(part,b.visuals,[b.heading,title].filter(Boolean).join(" ")),
-    ...(i===0&&b.heading?{chapter_title:b.heading}:{}),
-    ...(b.visuals.length?{visual_notes:b.visuals.join("\n")}:{})
-  });
+  for(const b of blocks){
+    const dialogueTurns = splitDialogueTurns(b.lines);
+    const parts = dialogueTurns ? chunkDialogueTurns(dialogueTurns) : chunk(b.lines.join(" "));
+    for(const [i,part] of parts.entries())scenes.push({
+      scene_number:scenes.length+1,narration:part,search_queries:keywords(part,b.visuals,[b.heading,title].filter(Boolean).join(" ")),
+      ...(i===0&&b.heading?{chapter_title:b.heading}:{}),
+      ...(b.visuals.length?{visual_notes:b.visuals.join("\n")}:{})
+    });
+  }
   if(!scenes.length)throw Error("No narration detected. Paste your full script, optionally using Narration: and Visuals: labels.");
   const notes:string[]=[];
   if(foundCode)notes.push("Code blocks were excluded from spoken narration; check the scene directions.");
