@@ -385,6 +385,93 @@ class BroadcastPolishPassTests(unittest.TestCase):
         self.assertNotIn("EXAM CONTRAST", card_src)
         self.assertNotIn("HIGH-YIELD MECHANISM", card_src)
 
+        # 4. Pixel-measured card header auto-fit guarantees "Endothelium (Has Nucleus)" fits inside its column with zero clipping
+        from PIL import ImageDraw
+        from studio_podcast import _fit_text_lines, _text_width_px
+
+        probe_im = Image.new("RGBA", (1114, 666), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(probe_im)
+        col_text_w = 450
+        font, size, lines = _fit_text_lines(
+            draw,
+            "Endothelium (Has Nucleus)",
+            start_size=34,
+            min_size=18,
+            max_width_px=col_text_w,
+            max_lines=2,
+            bold=True,
+            prefer_single_line=True,
+        )
+        self.assertEqual(" ".join(lines), "Endothelium (Has Nucleus)")
+        for ln in lines:
+            self.assertLessEqual(_text_width_px(draw, ln, font), col_text_w)
+
+        # 5. Default studio plate strips bottom title bar / HOST A / horizontal progress line / waveform chrome
+        host_a = _cutout(ROOT / "public/assets/avatars/user_host_avatar.jpg")
+        host_b = _cutout(ROOT / "public/assets/avatars/female_co_presenter.jpg")
+        default_plate = _plate((1920, 1080), (host_a, host_b), "host_a_ots_left", "Why Low-Dose Aspirin Protects the Heart", "warm_studio")
+        bottom_band = np.asarray(default_plate, dtype=np.float32)[880:1040, 120:1800, :]
+        # Solid obsidian bottom caption zone has zero bright title text or gold progress bar crossing it
+        self.assertLess(float(bottom_band.max()), 35.0, f"Unexpected bottom chrome pixels in caption band: max={bottom_band.max()}")
+
+    def test_ditto_talkinghead_worker_and_idle_listener_contracts(self) -> None:
+        from studio_lipsync import compute_lipsync_cache_key, generate_ambient_idle_wav
+        import importlib, sys, types
+        from unittest.mock import patch
+
+        fake_modal = types.ModuleType("modal")
+        for attr in ("App", "Image", "Volume", "Secret", "FunctionCall"):
+            setattr(
+                fake_modal,
+                attr,
+                type(
+                    attr,
+                    (),
+                    {
+                        "__init__": lambda s, *a, **k: None,
+                        "debian_slim": classmethod(lambda c, **k: c()),
+                        "apt_install": lambda s, *a, **k: s,
+                        "pip_install": lambda s, *a, **k: s,
+                        "from_name": classmethod(lambda c, *a, **k: c()),
+                        "cls": lambda s, **k: (lambda f: f),
+                        "function": lambda s, **k: (lambda f: f),
+                    },
+                ),
+            )
+        fake_modal.enter = lambda **k: (lambda f: f)
+        fake_modal.method = lambda **k: (lambda f: f)
+        fake_modal.asgi_app = lambda **k: (lambda f: f)
+        with patch.dict(sys.modules, {"modal": fake_modal}):
+            dt = importlib.import_module("modal_worker.ditto_engine")
+            wan = importlib.import_module("modal_worker.wan_engine")
+            self.assertEqual(wan.DittoEngine.__qualname__, "DittoEngine")
+            self.assertIn("speaking", dt.DITTO_PRESETS)
+            self.assertIn("idle", dt.DITTO_PRESETS)
+            self.assertTrue(dt.DITTO_PRESETS["speaking"]["drive_eye"])
+            self.assertTrue(dt.DITTO_PRESETS["idle"]["drive_eye"])
+            parsed = dt.parse_ditto_submit_payload({
+                "jobs": [{
+                    "turn_id": "t1",
+                    "source_url": "https://r2.example/host.png",
+                    "audio_url": "https://r2.example/turn.wav",
+                    "r2_put_url": "https://r2.example/out.mp4",
+                    "motion_preset": "idle",
+                }]
+            })
+            self.assertEqual(parsed[0]["motion_preset"], "idle")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            img = work / "h.png"
+            img.write_bytes(b"pngdata")
+            wav = generate_ambient_idle_wav(work / "idle.wav", duration_sec=6.0)
+            self.assertTrue(wav.is_file())
+            k_mt = compute_lipsync_cache_key(img, wav, engine="musetalk")
+            k_dt = compute_lipsync_cache_key(img, wav, engine="ditto", motion_preset="speaking")
+            k_id = compute_lipsync_cache_key(img, wav, engine="ditto", motion_preset="idle")
+            self.assertNotEqual(k_mt, k_dt)
+            self.assertNotEqual(k_dt, k_id)
+
     def test_fix4_global_posh_voices_and_zero_clipping_2pass_broadcast_master(self) -> None:
         from studio_audio_master import broadcast_voice_polish_filters, master_audio_two_pass, measure_audio_mastering_metrics
         from studio_kokoro import DEFAULT_SPEED, DEFAULT_VOICE, MODEL_FILENAME, MODEL_PRECISION, VOICE_ALLOWLIST

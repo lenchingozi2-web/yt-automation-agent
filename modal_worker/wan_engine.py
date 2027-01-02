@@ -23,6 +23,14 @@ _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from modal_worker.ditto_engine import (  # noqa: E402
+    DITTO_GPU_FALLBACK,
+    DITTO_IMAGE,
+    DITTO_MODELS_ROOT,
+    DITTO_VOL,
+    DittoRuntime,
+    parse_ditto_submit_payload,
+)
 from modal_worker.musetalk_engine import (  # noqa: E402
     ALLOWED_MUSETALK_GPUS,
     DEFAULT_MUSETALK_GPU,
@@ -489,7 +497,44 @@ class MuseTalkEngine:
         return self._runtime.render_batch(jobs)
 
 
-def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None, spawn_lipsync: Any = None):
+@app.cls(
+    image=DITTO_IMAGE,
+    gpu=DITTO_GPU_FALLBACK,
+    volumes={str(DITTO_MODELS_ROOT): DITTO_VOL},
+    cpu=4,
+    memory=16384,
+    scaledown_window=30,
+    max_containers=2,
+    timeout=1200,
+    startup_timeout=600,
+    retries=0,
+    enable_memory_snapshot=True,
+)
+class DittoEngine:
+    """One warm Ditto TalkingHead (PyTorch / LivePortrait) worker for natural head/eye/body speech animation."""
+
+    @modal.enter(snap=True)
+    def prepare_cpu_snapshot(self) -> None:
+        self._runtime = DittoRuntime()
+        self._runtime.prepare_cpu_snapshot()
+
+    @modal.enter(snap=False)
+    def load_models(self) -> None:
+        if getattr(self, "_runtime", None) is None:
+            self._runtime = DittoRuntime()
+        self._runtime.load_models()
+
+    @modal.method()
+    def render_batch(self, jobs: list[dict]) -> list[dict]:
+        return self._runtime.render_batch(jobs)
+
+
+def _create_fastapi_app(
+    spawn_render: Any = None,
+    get_function_call: Any = None,
+    spawn_lipsync: Any = None,
+    spawn_ditto: Any = None,
+):
     from fastapi import FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse
 
@@ -590,6 +635,30 @@ def _create_fastapi_app(spawn_render: Any = None, get_function_call: Any = None,
 
     @web.get("/lipsync/status")
     async def lipsync_status(request: Request, call_id: str = ""):
+        authorize(request)
+        return await poll_call_status(call_id)
+
+    @web.post("/ditto/submit")
+    async def ditto_submit(request: Request):
+        authorize(request)
+        try:
+            body = await request.json()
+        except Exception:
+            return error_response(400, "parse_json", "Expected a JSON body.")
+        try:
+            validated_jobs = parse_ditto_submit_payload(body)
+        except ValueError as error:
+            return error_response(400, "validate_payload", str(error))
+        try:
+            spawner = spawn_ditto if spawn_ditto is not None else DittoEngine().render_batch.spawn
+            spawn_aio = getattr(spawner, "aio", None)
+            call = await spawn_aio(validated_jobs) if callable(spawn_aio) else spawner(validated_jobs)
+        except Exception as error:
+            return error_response(500, "spawn_ditto", _safe_error_message(error))
+        return {"call_id": call.object_id}
+
+    @web.get("/ditto/status")
+    async def ditto_status(request: Request, call_id: str = ""):
         authorize(request)
         return await poll_call_status(call_id)
 

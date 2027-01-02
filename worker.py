@@ -2037,8 +2037,8 @@ def checkpoint_fingerprint(scenes, ratio, details):
               "studio_wide_asset_key": details.get("studio_wide_asset_key"), "host_a_talk_asset_key": details.get("host_a_talk_asset_key"),
               "host_b_talk_asset_key": details.get("host_b_talk_asset_key"), "studio_theme": details.get("studio_theme", "warm_studio"),
               "cutaway_r2_keys": details.get("cutaway_r2_keys", []), "auto_cutaways": details.get("auto_cutaways", True),
-              "show_waveform": details.get("show_waveform", True), "show_captions": details.get("show_captions", False),
-              "show_title_card": details.get("show_title_card", True), "studio_grade": details.get("studio_grade", True),
+              "show_waveform": details.get("show_waveform") is True, "show_captions": details.get("show_captions", False),
+              "show_title_card": details.get("show_title_card") is True, "studio_grade": details.get("studio_grade", True),
               "listener_reactions": details.get("listener_reactions", True), "audio_mastering": details.get("audio_mastering", True)}
     return hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -2554,9 +2554,9 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
         speaker_layout=str(details.get("speaker_layout") or "dynamic_studio"),
         host_a_name=host_a_name,
         host_b_name=host_b_name,
-        show_title_card=details.get("show_title_card") is True,
+        show_title_card=details.get("legacy_bottom_chrome") is True,
         studio_theme=str(details.get("studio_theme") or "warm_studio"),
-        show_waveform=details.get("show_waveform") is True,
+        show_waveform=details.get("legacy_bottom_chrome") is True,
         audio_mastering=details.get("audio_mastering") is not False,
         studio_grade=details.get("studio_grade") is not False,
         listener_reactions=details.get("listener_reactions") is not False,

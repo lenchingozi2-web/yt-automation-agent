@@ -33,6 +33,11 @@ MUSETALK_CODE_ARCHIVE_URL = "https://github.com/TMElyralab/MuseTalk/archive/refs
 GFPGAN_V14_URL = "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/GFPGANv1.4.pth"
 GFPGAN_V14_MIN_BYTES = 300_000_000
 
+DITTO_VOLUME_NAME = "lenxiq-ditto-weights"
+DITTO_MODELS_ROOT = Path("/ditto-models")
+DITTO_HF_REPO = "digital-avatar/ditto-talkinghead"
+DITTO_CODE_ARCHIVE_URL = "https://github.com/antgroup/ditto-talkinghead/archive/refs/heads/main.tar.gz"
+
 REQUIRED_FILES = (
     "model_index.json",
     "scheduler/scheduler_config.json",
@@ -48,6 +53,7 @@ REQUIRED_FILES = (
 app = modal.App(APP_NAME)
 model_volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 musetalk_volume = modal.Volume.from_name(MUSETALK_VOLUME_NAME, create_if_missing=True)
+ditto_volume = modal.Volume.from_name(DITTO_VOLUME_NAME, create_if_missing=True)
 
 # A missing HF_TOKEN is omitted. The public, pinned repositories need no token.
 hf_secret = modal.Secret.from_dict({"HF_TOKEN": os.environ.get("HF_TOKEN") or None})
@@ -237,6 +243,95 @@ def download_musetalk_weights() -> dict[str, object]:
     }
 
 
+@app.function(
+    image=download_image,
+    volumes={str(DITTO_MODELS_ROOT): ditto_volume},
+    secrets=[hf_secret],
+    timeout=2 * 60 * 60,
+    retries=0,
+)
+def download_ditto_weights() -> dict[str, object]:
+    """Pre-cache antgroup/ditto-talkinghead code & PyTorch checkpoints onto lenxiq-ditto-weights."""
+    import httpx
+    from huggingface_hub import snapshot_download
+
+    ditto_volume.reload()
+    DITTO_MODELS_ROOT.mkdir(parents=True, exist_ok=True)
+    ckpt_dir = DITTO_MODELS_ROOT / "checkpoints"
+    repo_dir = DITTO_MODELS_ROOT / "repo"
+    token = os.environ.get("HF_TOKEN") or None
+
+    print("[ditto-weights] Downloading digital-avatar/ditto-talkinghead (ditto_cfg + ditto_pytorch)...", flush=True)
+    snapshot_download(
+        repo_id=DITTO_HF_REPO,
+        local_dir=str(ckpt_dir),
+        allow_patterns=[
+            "ditto_cfg/v0.4_hubert_cfg_pytorch.pkl",
+            "ditto_pytorch/models/*",
+            "ditto_pytorch/aux_models/*",
+        ],
+        token=token,
+    )
+
+    print("[ditto-weights] Downloading antgroup/ditto-talkinghead source archive...", flush=True)
+    archive_path = DITTO_MODELS_ROOT / "ditto-repo.tar.gz"
+    with httpx.stream("GET", DITTO_CODE_ARCHIVE_URL, timeout=180.0, follow_redirects=True) as resp:
+        resp.raise_for_status()
+        with archive_path.open("wb") as fh:
+            for chunk in resp.iter_bytes(65536):
+                fh.write(chunk)
+    extract_dir = DITTO_MODELS_ROOT / "_extract"
+    if extract_dir.exists():
+        shutil.rmtree(extract_dir, ignore_errors=True)
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive_path, "r:gz") as tar:
+        members = tar.getmembers()
+        top_prefix = members[0].name.split("/")[0] if members else "ditto-talkinghead-main"
+        tar.extractall(path=extract_dir, filter="data")
+    extracted_root = extract_dir / top_prefix
+    if (extracted_root / "stream_pipeline_offline.py").is_file():
+        if repo_dir.exists():
+            shutil.rmtree(repo_dir, ignore_errors=True)
+        extracted_root.rename(repo_dir)
+    shutil.rmtree(extract_dir, ignore_errors=True)
+    archive_path.unlink(missing_ok=True)
+
+    required = [
+        ckpt_dir / "ditto_cfg" / "v0.4_hubert_cfg_pytorch.pkl",
+        ckpt_dir / "ditto_pytorch" / "models" / "appearance_extractor.pth",
+        ckpt_dir / "ditto_pytorch" / "models" / "motion_extractor.pth",
+        ckpt_dir / "ditto_pytorch" / "models" / "lmdm_v0.4_hubert.pth",
+        ckpt_dir / "ditto_pytorch" / "models" / "stitch_network.pth",
+        ckpt_dir / "ditto_pytorch" / "models" / "warp_network.pth",
+        ckpt_dir / "ditto_pytorch" / "models" / "decoder.pth",
+        ckpt_dir / "ditto_pytorch" / "aux_models" / "hubert_streaming_fix_kv.onnx",
+        ckpt_dir / "ditto_pytorch" / "aux_models" / "det_10g.onnx",
+        ckpt_dir / "ditto_pytorch" / "aux_models" / "face_landmarker.task",
+        repo_dir / "stream_pipeline_offline.py",
+    ]
+    missing = [str(p) for p in required if not p.is_file()]
+    if missing:
+        raise RuntimeError("Ditto TalkingHead volume snapshot incomplete: " + ", ".join(missing))
+
+    total_bytes = sum(p.stat().st_size for p in required if p.is_file())
+    marker = DITTO_MODELS_ROOT / ".lenxiq-ditto-pytorch.json"
+    marker.write_text(
+        json.dumps({
+            "version": "v0.4-pytorch",
+            "hf_repo": DITTO_HF_REPO,
+            "verified_bytes": total_bytes,
+            "files": len(required),
+        }, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    ditto_volume.commit()
+    return {
+        "volume": DITTO_VOLUME_NAME,
+        "verified_bytes": total_bytes,
+        "files": len(required),
+    }
+
+
 @app.local_entrypoint()
 def main(target: str = "wan") -> None:
     choice = (target or "wan").strip().lower()
@@ -253,4 +348,10 @@ def main(target: str = "wan") -> None:
             "Verified MuseTalk v1.5 + GFPGAN v1.4 weights in Modal Volume "
             f"{mt['volume']}: unet={mt['unet_bytes']} bytes, gfpgan={mt['gfpgan_bytes']} bytes, "
             f"dwpose={mt['has_dwpose']}, face_parse={mt['has_face_parse']}, repo={mt['has_repo']}."
+        )
+    if choice in {"ditto", "all"}:
+        dt = download_ditto_weights.remote()
+        print(
+            "Verified Ditto TalkingHead PyTorch weights in Modal Volume "
+            f"{dt['volume']}: {dt['verified_bytes']} bytes across {dt['files']} required files."
         )

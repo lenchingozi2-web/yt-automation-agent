@@ -1021,11 +1021,11 @@ def _plate(
     camera: str,
     title: str,
     theme: str,
-    show_waveform: bool = True,
+    show_waveform: bool = False,
     *,
     host_a_name: str = "Host A",
     host_b_name: str = "Host B",
-    show_title_card: bool = True,
+    show_title_card: bool = False,
     backdrop_only: bool = False,
 ) -> Image.Image:
     width, height = size
@@ -1342,14 +1342,116 @@ def _render_host_pip_png(
     return output_path
 
 
+def _text_width_px(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> float:
+    """Measure exact rendered pixel width of a single line using PIL font metrics."""
+    if not text:
+        return 0.0
+    try:
+        return float(draw.textlength(text, font=font))
+    except Exception:
+        bbox = draw.textbbox((0, 0), text, font=font)
+        return float(max(0, bbox[2] - bbox[0]))
+
+
+def _wrap_text_to_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.ImageFont,
+    max_width_px: float,
+    *,
+    max_lines: int = 2,
+) -> list[str]:
+    """Wrap text strictly by measured pixel width so NO character ever clips past a border."""
+    words = str(text or "").split()
+    if not words:
+        return []
+    budget = max(24.0, float(max_width_px))
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        candidate = f"{current} {word}".strip() if current else word
+        if _text_width_px(draw, candidate, font) <= budget:
+            current = candidate
+            continue
+        if current:
+            lines.append(current)
+            current = word
+        else:
+            # Single token wider than budget: keep it for font-size step-down or safe split
+            lines.append(word)
+            current = ""
+    if current:
+        lines.append(current)
+    return lines[:max_lines]
+
+
+def _fit_text_lines(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    *,
+    start_size: int,
+    min_size: int,
+    max_width_px: float,
+    max_lines: int = 2,
+    bold: bool = True,
+    prefer_single_line: bool = False,
+) -> tuple[ImageFont.ImageFont, int, list[str]]:
+    """Auto-fit text by exact pixel measurement: steps font down or wraps cleanly with ZERO clipping."""
+    clean = str(text or "").strip()
+    budget = max(24.0, float(max_width_px))
+    if not clean:
+        return _font(start_size, bold), start_size, []
+
+    if prefer_single_line:
+        for size in range(start_size, min_size - 1, -1):
+            font = _font(size, bold)
+            if _text_width_px(draw, clean, font) <= budget:
+                return font, size, [clean]
+
+    # Try wrapping across [start_size .. min_size], requiring EVERY word to fit inside max_lines AND budget
+    words = clean.split()
+    for size in range(start_size, min_size - 1, -1):
+        font = _font(size, bold)
+        lines: list[str] = []
+        current = ""
+        overflowed = False
+        for word in words:
+            candidate = f"{current} {word}".strip() if current else word
+            if _text_width_px(draw, candidate, font) <= budget:
+                current = candidate
+            elif current:
+                lines.append(current)
+                current = word
+                if len(lines) >= max_lines or _text_width_px(draw, current, font) > budget:
+                    overflowed = True
+                    break
+            else:
+                overflowed = True
+                break
+        if not overflowed and current:
+            lines.append(current)
+        if not overflowed and len(lines) <= max_lines and all(_text_width_px(draw, ln, font) <= budget for ln in lines):
+            return font, size, lines
+
+    # Guaranteed fallback at min_size: wrap and strictly bound every line within pixel budget
+    font = _font(min_size, bold)
+    lines = _wrap_text_to_width(draw, clean, font, budget, max_lines=max_lines)
+    safe_lines: list[str] = []
+    for ln in lines:
+        trimmed = ln
+        while len(trimmed) > 3 and _text_width_px(draw, trimmed, font) > budget:
+            trimmed = trimmed[:-1].rstrip()
+        safe_lines.append(trimmed)
+    return font, min_size, safe_lines
+
+
 def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], output_path: Path, *, theme: str = "warm_studio") -> Path:
     """Render a bold, minimalist, mobile-readable broadcast editorial graphic (comparison, pathway, or bullets).
 
     Zero top micro-kicker (nothing ever clips against the gold top bar), generous 32px top/bottom
-    padding below the gold bar, zero raw transcript text, zero speaker prefixes, and phone-legible
-    typography sized for either the upper-center floating card or the 58% Speaker + Slide panel.
+    padding below the gold bar, strict pixel-measured auto-fit & wrapping with >=26px inner padding
+    so NO character ever clips against a border.
     """
-    import textwrap
     from studio_podcast_engine import assert_zero_speaker_leak
 
     w, h = _even(card_size[0], 32), _even(card_size[1], 32)
@@ -1376,21 +1478,24 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
     if layout not in {"comparison", "pathway", "bullets"}:
         layout = "bullets"
 
-    title = assert_zero_speaker_leak(str(cut.get("concept_title") or cut.get("title") or "Key Concept"), context="card_title", auto_clean=True).strip()[:52]
+    title = assert_zero_speaker_leak(str(cut.get("concept_title") or cut.get("title") or "Key Concept"), context="card_title", auto_clean=True).strip()[:64]
 
-    margin_x = max(28, int(inner_w * 0.048))
-    # Generous 32px top/bottom padding below the gold bar (proportionally scaled on smaller cards)
+    margin_x = max(30, int(inner_w * 0.048))
     pad_top = max(22, min(36, int(round(32 * min(1.0, inner_h / 260.0)))))
     pad_bottom = pad_top
 
-    # NO top micro-kicker line — headline starts cleanly with generous padding below gold bar.
-    if is_large_panel:
-        title_size = max(36, min(44, int(inner_w * 0.039)))
-    else:
-        title_size = max(28, min(38, int(min(inner_h * 0.145, inner_w * 0.046))))
-    title_font = _font(title_size, True)
-    title_chars = max(18, int((inner_w - margin_x * 2) / (title_size * 0.56)))
-    title_lines = textwrap.wrap(title, width=title_chars)[:2]
+    # NO top micro-kicker line — pixel-measured headline auto-fits cleanly within inner_w - 2*margin_x.
+    title_start = max(36, min(44, int(inner_w * 0.039))) if is_large_panel else max(28, min(38, int(min(inner_h * 0.145, inner_w * 0.046))))
+    title_font, title_size, title_lines = _fit_text_lines(
+        cd,
+        title,
+        start_size=title_start,
+        min_size=max(20, title_start - 10),
+        max_width_px=inner_w - margin_x * 2,
+        max_lines=2,
+        bold=True,
+        prefer_single_line=True,
+    )
 
     y = accent_h + pad_top
     for line in title_lines:
@@ -1408,49 +1513,90 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
     if layout == "comparison" and cut.get("concept_left") and cut.get("concept_right"):
         left_col = cut["concept_left"]
         right_col = cut["concept_right"]
-        gap = max(24, int(avail_w * 0.036))
-        col_w = max(120, (avail_w - gap) // 2)
+        gap = max(24, int(avail_w * 0.034))
+        col_w = max(140, (avail_w - gap) // 2)
+        col_pad_x = max(26, int(col_w * 0.058))  # >=26px left & right inner column padding
+        col_text_w = max(80, col_w - col_pad_x * 2)
         col_specs = [
             (margin_x, left_col, accent),
             (margin_x + col_w + gap, right_col, cool_accent),
         ]
-        # Large, crystal-clear phone-readable typography (30-34px body inside 58% Speaker+Slide panel)
-        head_size = max(30, min(38, int(min(avail_h * 0.11, col_w * 0.072)))) if is_large_panel else max(18, min(24, int(col_w * 0.064)))
-        head_font = _font(head_size, True)
-        item_size = max(28, min(32, int(min(avail_h * 0.092, col_w * 0.064)))) if is_large_panel else max(16, min(22, int(col_w * 0.056)))
-        item_font = _font(item_size, False)
-        item_chars = max(14, int((col_w - 58) / (item_size * 0.56)))
-        # Keep comparison columns cleanly proportioned so 2-3 bullets fill the card with balanced whitespace
-        col_h = min(avail_h, max(int(avail_h * 0.72), int(head_size * 2.2 + 3 * item_size * 3.1))) if is_large_panel else avail_h
+        head_start = max(28, min(34, int(min(avail_h * 0.105, col_w * 0.068)))) if is_large_panel else max(18, min(24, int(col_w * 0.064)))
+        item_start = max(26, min(31, int(min(avail_h * 0.09, col_w * 0.062)))) if is_large_panel else max(16, min(22, int(col_w * 0.056)))
+        col_h = min(avail_h, max(int(avail_h * 0.78), int(head_start * 2.6 + 3 * item_start * 3.1))) if is_large_panel else avail_h
         col_y = y + max(0, (avail_h - col_h) // 2)
-        for cx, col_data, col_acc in col_specs:
+
+        # Pick ONE harmonized column-header font size so both columns look visually balanced AND never clip!
+        col_titles = [
+            assert_zero_speaker_leak(str(col_data.get("header") or ""), context="card_col", auto_clean=True).strip()[:40]
+            for _, col_data, _ in col_specs
+        ]
+        fitted_heads = [
+            _fit_text_lines(
+                cd,
+                ct,
+                start_size=head_start,
+                min_size=max(18, head_start - 10),
+                max_width_px=col_text_w,
+                max_lines=2,
+                bold=True,
+                prefer_single_line=True,
+            )
+            for ct in col_titles
+        ]
+        shared_head_size = min(fh[1] for fh in fitted_heads)
+        shared_head_font = _font(shared_head_size, True)
+
+        for idx_col, (cx, col_data, col_acc) in enumerate(col_specs):
             cd.rounded_rectangle((cx, col_y, cx + col_w, col_y + col_h), radius=18, fill=(20, 25, 36, 235), outline=(*col_acc, 105), width=2)
             cd.rectangle((cx + 18, col_y, cx + col_w - 18, col_y + 5), fill=(*col_acc, 240))
-            col_title = assert_zero_speaker_leak(str(col_data.get("header") or ""), context="card_col", auto_clean=True).strip()[:30]
-            cy = col_y + max(28, int(col_h * 0.09))
-            cd.text((cx + 26, cy), col_title, font=head_font, fill=(*col_acc, 255))
-            cy += int(head_size * 1.85)
+            col_title = col_titles[idx_col]
+            _, _, head_lines = _fit_text_lines(
+                cd,
+                col_title,
+                start_size=shared_head_size,
+                min_size=max(16, shared_head_size - 4),
+                max_width_px=col_text_w,
+                max_lines=2,
+                bold=True,
+                prefer_single_line=True,
+            )
+            cy = col_y + max(28, int(col_h * 0.085))
+            for h_ln in head_lines:
+                cd.text((cx + col_pad_x, cy), h_ln, font=shared_head_font, fill=(*col_acc, 255))
+                cy += int(shared_head_size * 1.24)
+            cy += max(18, int(shared_head_size * 0.55))
+
             pts = [
                 assert_zero_speaker_leak(str(p), context="card_point", auto_clean=True).strip()
                 for p in (col_data.get("points") or [])
                 if str(p).strip()
             ][:3]
             for pt in pts:
-                wrapped_pt = textwrap.wrap(pt, width=item_chars)[:2]
-                if cy + item_size > col_y + col_h - 16:
+                dot_r = max(5, item_start // 6)
+                indent = dot_r * 2 + 14
+                item_font, item_size, wrapped_pt = _fit_text_lines(
+                    cd,
+                    pt,
+                    start_size=item_start,
+                    min_size=max(16, item_start - 6),
+                    max_width_px=col_text_w - indent,
+                    max_lines=2,
+                    bold=False,
+                )
+                if cy + item_size > col_y + col_h - 18:
                     break
-                dot_r = max(5, item_size // 6)
                 dot_cy = cy + int(item_size * 0.58)
-                cd.ellipse((cx + 26, dot_cy - dot_r, cx + 26 + dot_r * 2, dot_cy + dot_r), fill=(*col_acc, 242))
+                cd.ellipse((cx + col_pad_x, dot_cy - dot_r, cx + col_pad_x + dot_r * 2, dot_cy + dot_r), fill=(*col_acc, 242))
                 for ln in wrapped_pt:
                     if cy + item_size > col_y + col_h - 14:
                         break
-                    cd.text((cx + 26 + dot_r * 2 + 14, cy), ln, font=item_font, fill=(238, 242, 249, 255))
-                    cy += int(item_size * 1.42)
-                cy += max(20, int(item_size * 0.72))
+                    cd.text((cx + col_pad_x + indent, cy), ln, font=item_font, fill=(238, 242, 249, 255))
+                    cy += int(item_size * 1.40)
+                cy += max(18, int(item_size * 0.65))
     elif layout == "pathway" and cut.get("concept_steps"):
         steps = [
-            assert_zero_speaker_leak(str(s), context="card_step", auto_clean=True).strip()[:32]
+            assert_zero_speaker_leak(str(s), context="card_step", auto_clean=True).strip()[:36]
             for s in (cut.get("concept_steps") or [])
             if str(s).strip()
         ][:3]
@@ -1461,22 +1607,28 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
             box_w = max(100, (avail_w - arrow_w * (n - 1)) // n)
             box_h = min(max(86, int(avail_h * 0.84)), avail_h)
             by = y + max(0, (avail_h - box_h) // 2)
-            step_size = max(24, min(28, int(min(box_h * 0.25, box_w * 0.095)))) if not is_large_panel else max(26, min(32, int(box_w * 0.095)))
-            step_font = _font(step_size, True)
-            step_chars = max(10, int((box_w - 28) / (step_size * 0.56)))
+            box_pad_x = max(16, int(box_w * 0.07))
+            step_start = max(24, min(28, int(min(box_h * 0.25, box_w * 0.095)))) if not is_large_panel else max(26, min(32, int(box_w * 0.095)))
             for idx, step_text in enumerate(steps):
                 bx = margin_x + idx * (box_w + arrow_w)
                 is_last = idx == n - 1
                 rim = (*accent, 210) if is_last else (255, 255, 255, 72)
                 fill_c = (30, 25, 20, 240) if is_last else (20, 25, 36, 236)
                 cd.rounded_rectangle((bx, by, bx + box_w, by + box_h), radius=14, fill=fill_c, outline=rim, width=2 if is_last else 1)
-                lines = textwrap.wrap(step_text, width=step_chars)[:2]
+                step_font, step_size, lines = _fit_text_lines(
+                    cd,
+                    step_text,
+                    start_size=step_start,
+                    min_size=max(16, step_start - 8),
+                    max_width_px=box_w - box_pad_x * 2,
+                    max_lines=2,
+                    bold=True,
+                )
                 total_th = len(lines) * int(step_size * 1.25)
                 ty = by + max(8, (box_h - total_th) // 2)
                 for ln in lines:
-                    bbox = cd.textbbox((0, 0), ln, font=step_font)
-                    tw = bbox[2] - bbox[0]
-                    cd.text((bx + max(10, (box_w - tw) // 2), ty), ln, font=step_font, fill=(248, 250, 252, 255))
+                    tw = _text_width_px(cd, ln, step_font)
+                    cd.text((bx + max(box_pad_x, int((box_w - tw) / 2)), ty), ln, font=step_font, fill=(248, 250, 252, 255))
                     ty += int(step_size * 1.25)
                 if not is_last:
                     ax1 = bx + box_w + 6
@@ -1487,15 +1639,24 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
         else:
             arrow_h = max(20, int(avail_h * 0.08))
             box_h = max(44, (avail_h - arrow_h * (n - 1)) // n)
-            step_size = max(22, min(28, int(box_h * 0.44)))
-            step_font = _font(step_size, True)
+            step_start = max(22, min(28, int(box_h * 0.44)))
             for idx, step_text in enumerate(steps):
                 by = y + idx * (box_h + arrow_h)
                 is_last = idx == n - 1
                 rim = (*accent, 210) if is_last else (255, 255, 255, 72)
                 fill_c = (30, 25, 20, 240) if is_last else (20, 25, 36, 236)
                 cd.rounded_rectangle((margin_x, by, margin_x + avail_w, by + box_h), radius=12, fill=fill_c, outline=rim, width=2 if is_last else 1)
-                cd.text((margin_x + 20, by + max(6, (box_h - step_size) // 2 - 2)), step_text[:40], font=step_font, fill=(248, 250, 252, 255))
+                step_font, step_size, lines = _fit_text_lines(
+                    cd,
+                    step_text,
+                    start_size=step_start,
+                    min_size=16,
+                    max_width_px=avail_w - 48,
+                    max_lines=1,
+                    bold=True,
+                    prefer_single_line=True,
+                )
+                cd.text((margin_x + 24, by + max(6, (box_h - step_size) // 2 - 2)), lines[0] if lines else step_text[:40], font=step_font, fill=(248, 250, 252, 255))
                 if not is_last:
                     ax = margin_x + avail_w // 2
                     ay1 = by + box_h + 2
@@ -1508,34 +1669,41 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
             for b in (cut.get("concept_bullets") or [])
             if str(b).strip()
         ][:3]
-        # Keep floating upper cards ultra-short (<= 6 words per punchy bullet line)
         bullets: list[str] = []
         for b in raw_bullets:
             words = b.split()
             bullets.append(" ".join(words[:6]).rstrip(",;:-") if (not is_large_panel and len(words) > 6) else b)
         n_bul = max(1, len(bullets))
-        if is_large_panel:
-            body_size = max(28, min(34, int(avail_h / max(3.6, n_bul * 1.9))))
-        else:
-            body_size = max(24, min(28, int(avail_h / max(2.8, n_bul * 1.55))))
-        body_font = _font(body_size, False)
-        body_chars = max(22, int((avail_w - 36) / (body_size * 0.55)))
-        line_h = int(body_size * 1.32)
-        gap_b = max(10, int(body_size * 0.42))
-        total_h = sum(len(textwrap.wrap(b, width=body_chars)[:1 if not is_large_panel else 2]) * line_h for b in bullets) + gap_b * max(0, n_bul - 1)
+        body_start = max(28, min(34, int(avail_h / max(3.6, n_bul * 1.9)))) if is_large_panel else max(24, min(28, int(avail_h / max(2.8, n_bul * 1.55))))
+        dot_r = max(4, body_start // 5)
+        indent = dot_r * 2 + 14
+        fitted_bullets = [
+            _fit_text_lines(
+                cd,
+                b,
+                start_size=body_start,
+                min_size=max(18, body_start - 6),
+                max_width_px=avail_w - indent,
+                max_lines=1 if not is_large_panel else 2,
+                bold=False,
+                prefer_single_line=not is_large_panel,
+            )
+            for b in bullets
+        ]
+        line_h = int(body_start * 1.32)
+        gap_b = max(10, int(body_start * 0.42))
+        total_h = sum(len(fb[2]) * line_h for fb in fitted_bullets) + gap_b * max(0, n_bul - 1)
         cy = y + max(0, (avail_h - total_h) // 2)
-        for bullet in bullets:
-            wrapped = textwrap.wrap(bullet, width=body_chars)[:1 if not is_large_panel else 2]
+        for body_font, body_size, wrapped in fitted_bullets:
             if cy + body_size > inner_h - pad_bottom + 6:
                 break
-            dot_r = max(4, body_size // 5)
             dot_cy = cy + int(body_size * 0.56)
             cd.ellipse((margin_x, dot_cy - dot_r, margin_x + dot_r * 2, dot_cy + dot_r), fill=(*accent, 240))
             for ln in wrapped:
                 if cy + body_size > inner_h - pad_bottom + 6:
                     break
-                cd.text((margin_x + dot_r * 2 + 14, cy), ln, font=body_font, fill=(238, 242, 249, 255))
-                cy += line_h
+                cd.text((margin_x + indent, cy), ln, font=body_font, fill=(238, 242, 249, 255))
+                cy += int(body_size * 1.32)
             cy += gap_b
 
     mask = Image.new("L", card.size, 0)
@@ -1565,17 +1733,35 @@ def build_podcast_overlay_filtergraph(
     *,
     captions_ass: Path | None = None,
     lipsync_overlays: Sequence[dict[str, Any]] | None = None,
+    idle_overlays: Sequence[dict[str, Any]] | None = None,
 ) -> tuple[list[str], str]:
-    """Build deterministic FFmpeg filtergraph compositing lip-synced hosts, broadcast cutaways, PiP, captions, and watermark.
+    """Build deterministic FFmpeg filtergraph compositing calm idle listeners, Ditto/MuseTalk speakers, cutaways, captions, and watermark.
 
-    Active-speaker lip-sync clips are composited onto ``base_label`` first at exact millisecond
-    PTS timestamps (zero drift) before broadcast cutaway panels, captions, and the top-right
-    LenxiQ watermark are applied.
+    Calm idle listener clips loop underneath wide two-shot windows first; active-speaker
+    Ditto/MuseTalk clips composite on top at exact millisecond PTS timestamps (zero drift)
+    before broadcast cutaway panels, captions, and the top-right LenxiQ watermark are applied.
     """
     from studio_watermark import watermark_overlay_filter
 
     steps: list[str] = []
     current = base_label
+
+    # 0. Calm idle listener loops on wide two-shot windows (keeps non-speaking co-host alive & grounded).
+    for iidx, ispec in enumerate(idle_overlays or []):
+        in_idx = int(ispec["input_index"])
+        rect = ispec["rect"]
+        enable_expr = str(ispec.get("enable_expr") or "1")
+        w, h = _even(rect["w"], 32), _even(rect["h"], 32)
+        x, y = int(rect["x"]), int(rect["y"])
+        id_lbl = f"[idle_{iidx}]"
+        id_out = f"[stage_idle_{iidx}]"
+        steps.append(
+            f"[{in_idx}:v]fps={FPS},scale={w}:{h}:flags=lanczos,setsar=1,format=yuv420p{id_lbl}"
+        )
+        steps.append(
+            f"{current}{id_lbl}overlay=x={x}:y={y}:enable='{enable_expr}':eof_action=pass:shortest=0{id_out}"
+        )
+        current = id_out
 
     # 1. Lip-sync active-speaker host slots BEFORE broadcast cutaways so panels/watermark stay on top.
     for lidx, lspec in enumerate(lipsync_overlays or []):
@@ -1700,6 +1886,7 @@ def _write_concat_video(
     captions_ass: Path | None = None,
     lipsync_plate_clips: Sequence[dict[str, Any]] | None = None,
     lipsync_pip_clips: dict[int, dict[str, Any]] | None = None,
+    lipsync_idle_clips: Sequence[dict[str, Any]] | None = None,
     loop_plates: dict[str, Path] | None = None,
 ) -> None:
     from studio_watermark import resolve_watermark_asset
@@ -1748,7 +1935,29 @@ def _write_concat_video(
             ffmpeg_inputs = ["-f", "concat", "-safe", "0", "-i", str(concat)]
             next_input = 1
         lipsync_overlays: list[dict[str, Any]] = []
+        idle_overlays: list[dict[str, Any]] = []
         overlay_specs: list[dict[str, Any]] = []
+
+        # Register calm looping Ditto idle listener clips across all 'wide' two-shot segments.
+        wide_ranges = [
+            f"between(t,{max(0.0, float(seg['start'])):.4f},{min(duration, float(seg['end'])):.4f})"
+            for seg in timeline
+            if str(seg.get("camera") or "wide") == "wide" and float(seg.get("end", 0.0)) > float(seg.get("start", 0.0)) + 0.05
+        ]
+        if wide_ranges and lipsync_idle_clips:
+            wide_enable = "+".join(wide_ranges)
+            for item in lipsync_idle_clips:
+                clip_path = Path(str(item.get("clip_path") or ""))
+                rect = item.get("rect")
+                if not clip_path.is_file() or not isinstance(rect, dict):
+                    continue
+                ffmpeg_inputs += ["-stream_loop", "-1", "-i", str(clip_path)]
+                idle_overlays.append({
+                    "input_index": next_input,
+                    "rect": rect,
+                    "enable_expr": wide_enable,
+                })
+                next_input += 1
 
         # Register selective lip-synced active-speaker host clips on base plate.
         for item in lipsync_plate_clips or []:
@@ -1863,6 +2072,7 @@ def _write_concat_video(
             height,
             captions_ass=captions_ass,
             lipsync_overlays=lipsync_overlays,
+            idle_overlays=idle_overlays,
         )
         # Crisp, native-resolution studio frames ONLY: synthetic sinusoidal FFmpeg
         # sway/crop-rescale is permanently deleted to eliminate artificial hazy waves.
@@ -1918,10 +2128,12 @@ def _prepare_podcast_lipsync_clips(
     lipsync_runner: Callable[..., dict[str, Any]] | None = None,
     host_loops: dict[str, dict[str, Path]] | None = None,
     loop_plates: dict[str, Path] | None = None,
-) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], dict[str, Any]]:
-    """Select active on-camera speaking windows, crop single-host regions, run MuseTalk, and map back."""
+    speaker_count: int = 2,
+) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Select active on-camera speaking windows, crop single-host regions, run Ditto (MuseTalk fallback), and map back."""
     from studio_lipsync import (
         DEFAULT_LIPSYNC_FPS,
+        generate_ambient_idle_wav,
         lipsync_turn_windows,
         select_podcast_lipsync_windows,
         slice_audio_window,
@@ -1929,9 +2141,11 @@ def _prepare_podcast_lipsync_clips(
 
     selected, skipped = select_podcast_lipsync_windows(turns_timeline, director, cutaways)
     meta: dict[str, Any] = {
+        "engine": "ditto",
         "selected_windows": len(selected),
         "skipped_windows": len(skipped),
         "rendered": 0,
+        "idle_rendered": 0,
         "cache_hits": 0,
         "fallback_count": 0,
         "total_gpu_seconds": 0.0,
@@ -1939,7 +2153,7 @@ def _prepare_podcast_lipsync_clips(
         "warnings": [],
     }
     if not selected:
-        return [], {}, meta
+        return [], {}, [], meta
 
     width, height = size
     ls_dir = work_dir / "lipsync"
@@ -2161,20 +2375,60 @@ def _prepare_podcast_lipsync_clips(
             })
             window_lookup[wid] = {**win, "rect": rect}
 
-    print(f"[podcast:lipsync] prep done: {len(runner_windows)} runner window(s), calling MuseTalk runner", flush=True)
-    if not runner_windows:
-        return [], {}, meta
+    # Add reusable 6-second calm Ditto idle listener clips for both hosts on 'wide' shots
+    # so the listening co-host breathes & blinks naturally instead of looking frozen.
+    idle_lookup: dict[str, dict[str, Any]] = {}
+    has_wide_shots = any(str(seg.get("camera") or "wide") == "wide" for seg in director)
+    if lipsync_runner is None and loop_plates is None and speaker_count == 2 and has_wide_shots and plates.get("wide") and Path(plates["wide"]).is_file():
+        idle_wav = generate_ambient_idle_wav(ls_dir / "idle_ambient_6s.wav", duration_sec=6.0)
+        for spk_idx, spk in enumerate(("host_a", "host_b")):
+            idle_rect = host_slot_rect(size, hosts[spk_idx].size, "wide", spk)
+            if idle_rect is None:
+                continue
+            cache_pair = ("wide", spk)
+            if cache_pair not in crop_cache:
+                crop_png = ls_dir / f"crop_wide_{spk}.png"
+                with Image.open(plates["wide"]) as plate_im:
+                    plate_im.crop((idle_rect["x"], idle_rect["y"], idle_rect["x"] + idle_rect["w"], idle_rect["y"] + idle_rect["h"])).save(crop_png, format="PNG")
+                crop_cache[cache_pair] = (crop_png, idle_rect)
+            idle_crop_png, idle_rect = crop_cache[cache_pair]
+            idle_wid = f"idle_wide_{spk}"
+            runner_windows.append({
+                "window_id": idle_wid,
+                "source_path": idle_crop_png,
+                "source_kind": "image",
+                "audio_path": idle_wav,
+                "duration_sec": 6.0,
+                "motion_preset": "idle",
+            })
+            idle_lookup[idle_wid] = {"speaker": spk, "rect": idle_rect}
 
-    runner = lipsync_runner or lipsync_turn_windows
-    report = runner(
-        video_id,
-        runner_windows,
-        work_dir=ls_dir,
-        cache_dir=cache_dir,
-        fps=DEFAULT_LIPSYNC_FPS,
-        db=db,
-    )
+    print(f"[podcast:lipsync] prep done: {len(runner_windows)} runner window(s) (incl. {len(idle_lookup)} calm idle clips), calling Ditto runner", flush=True)
+    if not runner_windows:
+        return [], {}, [], meta
+
+    if lipsync_runner is not None:
+        report = lipsync_runner(
+            video_id,
+            runner_windows,
+            work_dir=ls_dir,
+            cache_dir=cache_dir,
+            fps=DEFAULT_LIPSYNC_FPS,
+            db=db,
+        )
+    else:
+        report = lipsync_turn_windows(
+            video_id,
+            runner_windows,
+            work_dir=ls_dir,
+            cache_dir=cache_dir,
+            fps=DEFAULT_LIPSYNC_FPS,
+            engine="ditto",
+            fallback_engine="musetalk",
+            db=db,
+        )
     meta.update({
+        "engine": str(report.get("engine") or "ditto"),
         "rendered": int(report.get("rendered", 0)),
         "cache_hits": int(report.get("cache_hits", 0)),
         "fallback_count": int(report.get("fallback_count", 0)),
@@ -2188,10 +2442,20 @@ def _prepare_podcast_lipsync_clips(
 
     plate_clips: list[dict[str, Any]] = []
     pip_clips: dict[int, dict[str, Any]] = {}
+    idle_clips: list[dict[str, Any]] = []
     returned_clips = report.get("clips") or {}
     for wid, clip_path in returned_clips.items():
+        if not Path(str(clip_path)).is_file():
+            continue
+        if wid in idle_lookup:
+            idle_clips.append({
+                "speaker": idle_lookup[wid]["speaker"],
+                "clip_path": Path(str(clip_path)),
+                "rect": idle_lookup[wid]["rect"],
+            })
+            continue
         info = window_lookup.get(wid)
-        if not info or not Path(str(clip_path)).is_file():
+        if not info:
             continue
         if info.get("placement") == "detail_pip" and info.get("cutaway_index") is not None:
             pip_clips[int(info["cutaway_index"])] = {
@@ -2206,7 +2470,8 @@ def _prepare_podcast_lipsync_clips(
                 "start": float(info["start"]),
                 "end": float(info["end"]),
             })
-    return plate_clips, pip_clips, meta
+    meta["idle_rendered"] = len(idle_clips)
+    return plate_clips, pip_clips, idle_clips, meta
 
 
 def render_podcast_studio(
@@ -2227,9 +2492,9 @@ def render_podcast_studio(
     speaker_layout: str = "dynamic_studio",
     host_a_name: str = "Host A",
     host_b_name: str = "Host B",
-    show_title_card: bool = True,
+    show_title_card: bool = False,
     listener_reactions: bool = True,
-    show_waveform: bool = True,
+    show_waveform: bool = False,
     audio_mastering: bool = True,
     studio_grade: bool = True,
     lipsync_enabled: bool = False,
@@ -2303,6 +2568,10 @@ def render_podcast_studio(
     with tempfile.TemporaryDirectory(prefix="podcast-studio-") as tmp:
         root = Path(tmp)
         hosts = (_cutout(male_source), _cutout(female_source))
+        # Never allow bottom title/waveform/progress-line chrome to collide with captions.
+        effective_title_card = bool(show_title_card) and not bool(captions_ass and Path(captions_ass).is_file())
+        effective_waveform = bool(show_waveform) and effective_title_card
+
         plates: dict[str, Path] = {}
         for camera in plate_cameras:
             path = root / f"{camera}.png"
@@ -2312,10 +2581,10 @@ def render_podcast_studio(
                 camera,
                 title,
                 studio_theme,
-                show_waveform,
+                effective_waveform,
                 host_a_name=host_a_name,
                 host_b_name=host_b_name,
-                show_title_card=show_title_card,
+                show_title_card=effective_title_card,
             ).save(path, format="PNG")
             plates[camera] = path
         _stage("plates")
@@ -2344,9 +2613,10 @@ def render_podcast_studio(
 
         lipsync_plate_clips: list[dict[str, Any]] = []
         lipsync_pip_clips: dict[int, dict[str, Any]] = {}
+        lipsync_idle_clips: list[dict[str, Any]] = []
         if lipsync_enabled and turns_timeline and turns_timeline.get("turns"):
             try:
-                lipsync_plate_clips, lipsync_pip_clips, ls_meta = _prepare_podcast_lipsync_clips(
+                lipsync_plate_clips, lipsync_pip_clips, lipsync_idle_clips, ls_meta = _prepare_podcast_lipsync_clips(
                     video_id=str(lipsync_video_id or output.stem or "podcast"),
                     turns_timeline=turns_timeline,
                     director=director,
@@ -2363,23 +2633,27 @@ def render_podcast_studio(
                     lipsync_runner=lipsync_runner,
                     host_loops=host_loops,
                     loop_plates=loop_plates,
+                    speaker_count=speaker_count,
                 )
+                eng_name = "Ditto TalkingHead" if ls_meta.get("engine") == "ditto" else "MuseTalk v1.5"
                 print(
-                    f"[podcast:lipsync] selected={ls_meta['selected_windows']} skipped={ls_meta['skipped_windows']} "
-                    f"rendered={ls_meta['rendered']} cached={ls_meta['cache_hits']} fallback={ls_meta['fallback_count']} "
-                    f"gpu_s={ls_meta['total_gpu_seconds']:.2f} cost=${ls_meta['total_cost_usd']:.4f}",
+                    f"[podcast:lipsync] engine={ls_meta.get('engine')} selected={ls_meta['selected_windows']} "
+                    f"skipped={ls_meta['skipped_windows']} rendered={ls_meta['rendered']} "
+                    f"idle_listeners={ls_meta.get('idle_rendered', 0)} cached={ls_meta['cache_hits']} "
+                    f"fallback={ls_meta['fallback_count']} gpu_s={ls_meta['total_gpu_seconds']:.2f} "
+                    f"cost=${ls_meta['total_cost_usd']:.4f}",
                     flush=True,
                 )
                 if lipsync_status_callback is not None:
                     first_warning = str((ls_meta.get("warnings") or [""])[0])[:180]
                     if int(ls_meta.get("rendered", 0)) == 0 and int(ls_meta.get("fallback_count", 0)) > 0:
                         status_msg = (
-                            f"MuseTalk lip-sync did not apply: {ls_meta['fallback_count']} turn(s) fell back to studio visuals "
+                            f"{eng_name} lip-sync did not apply: {ls_meta['fallback_count']} turn(s) fell back to studio visuals "
                             f"(cost $0.00). {first_warning}".strip()
                         )
                     else:
                         status_msg = (
-                            f"MuseTalk lip-sync applied to {ls_meta['rendered']} turn(s) "
+                            f"{eng_name} applied to {ls_meta['rendered']} clip(s) "
                             f"(${ls_meta['total_cost_usd']:.4f})."
                         )
                     try:
@@ -2390,7 +2664,7 @@ def render_podcast_studio(
                 print(f"[podcast:lipsync] non-fatal lip-sync error ({ls_err}); falling back to Phase 2 studio visuals.", flush=True)
                 if lipsync_status_callback is not None:
                     try:
-                        lipsync_status_callback(f"MuseTalk lip-sync unavailable ({str(ls_err)[:160]}); using studio visuals.")
+                        lipsync_status_callback(f"Lip-sync unavailable ({str(ls_err)[:160]}); using studio visuals.")
                     except Exception:
                         pass
 
@@ -2410,6 +2684,7 @@ def render_podcast_studio(
             captions_ass=captions_ass,
             lipsync_plate_clips=lipsync_plate_clips,
             lipsync_pip_clips=lipsync_pip_clips,
+            lipsync_idle_clips=lipsync_idle_clips,
             loop_plates=loop_plates,
         )
         _stage("picture_encode")

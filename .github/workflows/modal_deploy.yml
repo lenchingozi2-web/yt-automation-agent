@@ -11,9 +11,12 @@ on:
           - setup_secret
           - download_weights
           - download_musetalk_weights
+          - download_ditto_weights
           - deploy
           - diagnose_musetalk
+          - diagnose_ditto
           - smoke_musetalk
+          - smoke_ditto
           - benchmark
           - benchmark_h100
 
@@ -68,6 +71,10 @@ jobs:
         if: inputs.action == 'download_musetalk_weights'
         run: modal run modal_worker/download_weights.py --target musetalk
 
+      - name: Download and verify Ditto TalkingHead PyTorch weights
+        if: inputs.action == 'download_ditto_weights'
+        run: modal run modal_worker/download_weights.py --target ditto
+
       - name: Deploy Modal HTTP and GPU app
         if: inputs.action == 'deploy'
         run: modal deploy modal_worker/wan_engine.py
@@ -119,6 +126,46 @@ jobs:
         with:
           name: musetalk-smoke-visual-check
           path: smoke_musetalk_compare.png
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Diagnose Modal Ditto TalkingHead state and logs
+        if: inputs.action == 'diagnose_ditto'
+        run: |
+          set +x
+          modal volume ls lenxiq-ditto-weights / || true
+          modal volume ls lenxiq-ditto-weights /checkpoints/ditto_pytorch/models || true
+          modal volume ls lenxiq-ditto-weights /checkpoints/ditto_pytorch/aux_models || true
+          timeout 20 modal app logs lenxiq-wan22-engine 2>&1 | tail -n 200 || true
+
+      - name: Restore verified FP32 Kokoro model for Ditto smoke test
+        if: inputs.action == 'smoke_ditto'
+        uses: actions/cache@v4
+        with:
+          path: .kokoro-models
+          key: studio-kokoro-v1-fp32-signed-20270102
+
+      - name: Run 1-clip live Ditto TalkingHead smoke test
+        if: inputs.action == 'smoke_ditto'
+        env:
+          MODAL_ENDPOINT_URL: ${{ secrets.MODAL_ENDPOINT_URL }}
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET_NAME: ${{ secrets.CLOUDFLARE_R2_BUCKET_NAME }}
+        run: |
+          set +x
+          command -v ffmpeg >/dev/null || (sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg >/dev/null)
+          python -m pip install --disable-pip-version-check -q boto3 requests pillow numpy -r requirements-kokoro.txt
+          python studio_kokoro.py --prepare
+          python scripts/smoke-ditto.py --save-compare smoke_ditto_compare.png
+
+      - name: Upload Ditto TalkingHead smoke visual check frame
+        if: always() && inputs.action == 'smoke_ditto'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ditto-smoke-visual-check
+          path: smoke_ditto_compare.png
           if-no-files-found: ignore
           retention-days: 3
 

@@ -94,7 +94,7 @@ def _extract_upstream_error(response: Any) -> str:
 
 def _normalize_lipsync_endpoint(endpoint: str) -> str:
     normalized = str(endpoint or "").strip().rstrip("/")
-    for suffix in ("/lipsync/submit", "/lipsync/status", "/submit", "/status"):
+    for suffix in ("/lipsync/submit", "/lipsync/status", "/ditto/submit", "/ditto/status", "/submit", "/status"):
         if normalized.endswith(suffix):
             normalized = normalized[: -len(suffix)].rstrip("/")
     return normalized
@@ -154,11 +154,37 @@ def compute_lipsync_cache_key(
     *,
     fps: int = DEFAULT_LIPSYNC_FPS,
     bbox_shift: int = 0,
+    engine: str = "musetalk",
+    motion_preset: str = "speaking",
 ) -> str:
-    """Deterministic cache key from (host_visual_hash, audio_turn_hash, fps, bbox_shift)."""
+    """Deterministic cache key from (host_visual_hash, audio_turn_hash, fps, bbox_shift, engine, preset)."""
     v_hash = compute_file_sha256(visual_path)[:16]
     a_hash = compute_file_sha256(audio_path)[:16]
-    return f"{v_hash}_{a_hash}_fps{int(fps)}_b{int(bbox_shift)}"
+    base = f"{v_hash}_{a_hash}_fps{int(fps)}_b{int(bbox_shift)}"
+    eng = str(engine or "musetalk").strip().lower()
+    preset = str(motion_preset or "speaking").strip().lower()
+    if eng == "musetalk" and preset == "speaking":
+        return base
+    return f"{base}_{eng}_{preset}"
+
+
+def generate_ambient_idle_wav(output_wav: Path, *, duration_sec: float = 6.0, rate: int = 16000) -> Path:
+    """Generate a deterministic near-silent ambient room-tone WAV for calm Ditto idle listener clips."""
+    import wave as _wave
+    import numpy as np
+
+    n = max(1600, int(round(float(duration_sec) * int(rate))))
+    rng = np.random.default_rng(20270102)
+    # Ultra-low -68 dBFS floor so HuBERT produces calm resting posture + natural blinks (no speech mouthing)
+    noise = rng.normal(0.0, 0.00035, size=n).astype(np.float32)
+    pcm = (np.clip(noise, -0.01, 0.01) * 32767.0).astype("<i2")
+    output_wav.parent.mkdir(parents=True, exist_ok=True)
+    with _wave.open(str(output_wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(rate))
+        wf.writeframes(pcm.tobytes())
+    return output_wav
 
 
 def validate_lipsync_clip(
@@ -339,7 +365,7 @@ def slice_audio_window(source_audio: Path, output_wav: Path, *, offset_sec: floa
 
 
 class ModalLipsyncClient:
-    """Authenticated HTTP client for Modal MuseTalk v1.5 (/lipsync/submit & /lipsync/status)."""
+    """Authenticated HTTP client for Modal Ditto TalkingHead (/ditto/*) & MuseTalk v1.5 (/lipsync/*)."""
 
     def __init__(
         self,
@@ -348,12 +374,15 @@ class ModalLipsyncClient:
         *,
         session: Any = requests,
         retry_backoff: float = 1.5,
+        route_prefix: str = "lipsync",
     ) -> None:
         raw_endpoint = endpoint or os.getenv("MODAL_LIPSYNC_ENDPOINT_URL") or os.getenv("MODAL_ENDPOINT_URL", "")
         self.endpoint = _normalize_lipsync_endpoint(raw_endpoint)
         self.token = (token or os.getenv("LENXIQ_MODAL_AUTH_TOKEN", "")).strip()
         self.session = session
         self.retry_backoff = max(0.0, float(retry_backoff))
+        self.route_prefix = str(route_prefix or "lipsync").strip().strip("/")
+        self.engine_label = "Ditto" if self.route_prefix == "ditto" else "MuseTalk"
         if not self.endpoint or not self.token:
             raise LipsyncError("Modal lip-sync HTTP configuration is missing (MODAL_ENDPOINT_URL / LENXIQ_MODAL_AUTH_TOKEN).")
 
@@ -364,7 +393,7 @@ class ModalLipsyncClient:
         status_code = getattr(response, "status_code", None)
         if isinstance(status_code, int) and status_code >= 400:
             detail = _extract_upstream_error(response)
-            raise LipsyncError(f"MuseTalk Modal /{route} returned HTTP {status_code}: {detail}")
+            raise LipsyncError(f"{self.engine_label} Modal /{route} returned HTTP {status_code}: {detail}")
         try:
             response.raise_for_status()
         except Exception as error:
@@ -372,8 +401,8 @@ class ModalLipsyncClient:
             code = getattr(upstream, "status_code", None)
             detail = _extract_upstream_error(upstream)
             if isinstance(code, int):
-                raise LipsyncError(f"MuseTalk Modal /{route} returned HTTP {code}: {detail}") from error
-            raise LipsyncError(f"MuseTalk Modal /{route} failed: {_sanitize_error_detail(str(error))}") from error
+                raise LipsyncError(f"{self.engine_label} Modal /{route} returned HTTP {code}: {detail}") from error
+            raise LipsyncError(f"{self.engine_label} Modal /{route} failed: {_sanitize_error_detail(str(error))}") from error
 
     def _request_with_retry(self, route: str, call: Callable[[], Any]) -> Any:
         for attempt in range(MAX_HTTP_RETRIES):
@@ -390,16 +419,17 @@ class ModalLipsyncClient:
                 raise
             except (requests.RequestException, TimeoutError, ConnectionError, OSError) as error:
                 if attempt + 1 >= MAX_HTTP_RETRIES:
-                    raise LipsyncError(f"MuseTalk Modal /{route} failed after retries: {_sanitize_error_detail(str(error))}") from error
+                    raise LipsyncError(f"{self.engine_label} Modal /{route} failed after retries: {_sanitize_error_detail(str(error))}") from error
                 if self.retry_backoff > 0:
                     time.sleep(self.retry_backoff * (2 ** attempt))
-        raise LipsyncError(f"MuseTalk Modal /{route} failed.")
+        raise LipsyncError(f"{self.engine_label} Modal /{route} failed.")
 
     def submit(self, jobs: list[dict[str, Any]]) -> str:
+        route = f"{self.route_prefix}/submit"
         response = self._request_with_retry(
-            "lipsync/submit",
+            route,
             lambda: self.session.post(
-                self.endpoint + "/lipsync/submit",
+                f"{self.endpoint}/{route}",
                 headers=self._headers(),
                 json={"jobs": jobs},
                 timeout=30,
@@ -407,14 +437,15 @@ class ModalLipsyncClient:
         )
         call_id = response.json().get("call_id")
         if not isinstance(call_id, str) or not call_id.startswith("fc-"):
-            raise LipsyncError("MuseTalk Modal returned an invalid call_id.")
+            raise LipsyncError(f"{self.engine_label} Modal returned an invalid call_id.")
         return call_id
 
     def status(self, call_id: str) -> list[dict[str, Any]]:
+        route = f"{self.route_prefix}/status"
         response = self._request_with_retry(
-            "lipsync/status",
+            route,
             lambda: self.session.get(
-                self.endpoint + "/lipsync/status",
+                f"{self.endpoint}/{route}",
                 headers=self._headers(),
                 params={"call_id": call_id},
                 timeout=30,
@@ -423,12 +454,12 @@ class ModalLipsyncClient:
         body = response.json()
         state = body.get("status")
         if state == "running":
-            raise TimeoutError("MuseTalk Modal render is still running")
+            raise TimeoutError(f"{self.engine_label} Modal render is still running")
         if state != "completed":
             stage = str(body.get("stage") or "").strip()
             detail = _sanitize_error_detail(str(body.get("error") or body.get("detail") or "Unknown lip-sync failure"))
             prefix = f"[{stage}] " if stage else ""
-            raise LipsyncError(f"MuseTalk Modal render failed: {prefix}{detail}")
+            raise LipsyncError(f"{self.engine_label} Modal render failed: {prefix}{detail}")
         return body.get("results") if isinstance(body.get("results"), list) else []
 
 
@@ -542,6 +573,8 @@ def lipsync_turn_windows(
     fps: int = DEFAULT_LIPSYNC_FPS,
     bbox_shift: int = 0,
     batch_size: int = 8,
+    engine: str = "musetalk",
+    fallback_engine: str | None = None,
     modal: ModalLipsyncClient | None = None,
     db: Any = None,
     s3: Any = None,
@@ -586,26 +619,34 @@ def lipsync_turn_windows(
     total_gpu_seconds = 0.0
     total_cost_usd = 0.0
 
+    active_engine = "ditto" if str(engine or "musetalk").strip().lower() == "ditto" else "musetalk"
+    route_prefix = "ditto" if active_engine == "ditto" else "lipsync"
+    engine_label = "Ditto" if active_engine == "ditto" else "MuseTalk"
+
     pending: list[dict[str, Any]] = []
     for item in windows:
         wid = str(item["window_id"])
         src_path = Path(str(item["source_path"]))
         aud_path = Path(str(item["audio_path"]))
+        preset = str(item.get("motion_preset") or "speaking").strip().lower()
         if not src_path.is_file() or not aud_path.is_file():
             fallback_count += 1
             warnings.append(f"Lip-sync skipped for {wid}: missing source or audio file.")
             continue
-        cache_key = compute_lipsync_cache_key(src_path, aud_path, fps=fps, bbox_shift=bbox_shift)
+        cache_key = compute_lipsync_cache_key(
+            src_path, aud_path, fps=fps, bbox_shift=bbox_shift, engine=active_engine, motion_preset=preset,
+        )
         cached_mp4 = effective_cache / f"lipsync_{cache_key}.mp4"
         if validate_lipsync_clip(cached_mp4, ffprobe=ffprobe):
             clips[wid] = cached_mp4
             cache_hits += 1
             continue
-        pending.append({**item, "_cache_key": cache_key, "_cache_path": cached_mp4})
+        pending.append({**item, "_cache_key": cache_key, "_cache_path": cached_mp4, "_motion_preset": preset})
 
     if not pending:
         return {
             "clips": clips,
+            "engine": active_engine,
             "cache_hits": cache_hits,
             "rendered": rendered,
             "no_face": no_face,
@@ -617,15 +658,16 @@ def lipsync_turn_windows(
         }
 
     try:
-        client = modal or ModalLipsyncClient()
+        client = modal or ModalLipsyncClient(route_prefix=route_prefix)
         if s3 is None:
             s3, bucket = _r2_client()
         if not bucket:
             raise LipsyncError("R2 bucket is missing for lip-sync staging.")
     except Exception as error:
-        warnings.append(f"MuseTalk lip-sync unavailable ({_sanitize_error_detail(str(error))}); using Phase 2 fallback visuals.")
+        warnings.append(f"{engine_label} lip-sync unavailable ({_sanitize_error_detail(str(error))}); using Phase 2 fallback visuals.")
         return {
             "clips": clips,
+            "engine": active_engine,
             "cache_hits": cache_hits,
             "rendered": 0,
             "no_face": 0,
@@ -661,20 +703,21 @@ def lipsync_turn_windows(
             Params={"Bucket": bucket, "Key": out_key, "ContentType": "video/mp4"},
             ExpiresIn=3600,
         )
-        return (
-            {
-                "turn_id": f"{safe_vid}-{wid}",
-                "source_url": src_url,
-                "source_kind": entry.get("source_kind") or ("image" if src_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} else "video"),
-                "audio_url": aud_url,
-                "r2_put_url": put_url,
-                "r2_put_headers": {"Content-Type": "video/mp4"},
-                "fps": int(fps),
-                "bbox_shift": int(bbox_shift),
-                "batch_size": int(batch_size),
-            },
-            out_key,
-        )
+        payload = {
+            "turn_id": f"{safe_vid}-{wid}",
+            "source_url": src_url,
+            "source_kind": entry.get("source_kind") or ("image" if src_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"} else "video"),
+            "audio_url": aud_url,
+            "r2_put_url": put_url,
+            "r2_put_headers": {"Content-Type": "video/mp4"},
+            "fps": int(fps),
+        }
+        if active_engine == "ditto":
+            payload["motion_preset"] = str(entry.get("_motion_preset") or "speaking")
+        else:
+            payload["bbox_shift"] = int(bbox_shift)
+            payload["batch_size"] = int(batch_size)
+        return (payload, out_key)
 
     def _dispatch_batch(job_payloads: list[dict[str, Any]], budget_cap: float = 0.0) -> list[dict[str, Any]]:
         # Poll budget scales with batch size: cold start + per-clip render/download time.
@@ -847,8 +890,43 @@ def lipsync_turn_windows(
                 except Exception:
                     pass
 
+    # Automatic fallback: if Ditto TalkingHead failed completely (e.g. cold endpoint / unavailable),
+    # fall back cleanly to MuseTalk v1.5 for speaking windows without failing the podcast render.
+    if (
+        active_engine == "ditto"
+        and fallback_engine == "musetalk"
+        and rendered == 0
+        and cache_hits == 0
+        and not budget_cap_reached
+        and modal is None
+    ):
+        speaking_only = [w for w in windows if str(w.get("motion_preset") or "speaking") == "speaking"]
+        if speaking_only:
+            print("[podcast:lipsync] Ditto TalkingHead unavailable; automatically falling back to MuseTalk v1.5.", flush=True)
+            fb = lipsync_turn_windows(
+                video_id,
+                speaking_only,
+                work_dir=work_dir / "musetalk_fallback",
+                cache_dir=effective_cache,
+                fps=fps,
+                bbox_shift=bbox_shift,
+                batch_size=batch_size,
+                engine="musetalk",
+                fallback_engine=None,
+                modal=None,
+                db=db,
+                s3=s3,
+                bucket=bucket,
+                ffprobe=ffprobe,
+                poll_seconds=poll_seconds,
+                max_poll_seconds=max_poll_seconds,
+            )
+            fb["warnings"] = [*warnings, "Ditto unavailable; fell back to MuseTalk v1.5.", *(fb.get("warnings") or [])]
+            return fb
+
     return {
         "clips": clips,
+        "engine": active_engine,
         "cache_hits": cache_hits,
         "rendered": rendered,
         "no_face": no_face,
