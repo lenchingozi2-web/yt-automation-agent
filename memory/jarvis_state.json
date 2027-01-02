@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-02T15:08:00+00:00",
+  "updated_at": "2027-01-02T15:13:52.514733+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -60,11 +60,11 @@
       "17:00",
       "21:00"
     ],
-    "last_run_at": "2027-01-02T12:04:28.205818+01:00",
-    "next_run_at": "2027-01-02T13:00:00+01:00",
-    "last_slot": "2027-01-02T09:00+0100",
+    "last_run_at": "2027-01-02T16:13:52.514733+01:00",
+    "next_run_at": "2027-01-02T17:00:00+01:00",
+    "last_slot": "2027-01-02T13:00+0100",
     "last_status": "success",
-    "last_run_id": "53288405943",
+    "last_run_id": "53315834750",
     "slots": {
       "2027-01-01T13:00": {
         "status": "completed",
@@ -96,6 +96,15 @@
         "status": "completed",
         "finished_at": "2027-01-02T12:04:28.205818+01:00",
         "run_id": "53288405943"
+      },
+      "2027-01-02T09:00": {
+        "status": "completed",
+        "finished_at": "2027-01-02T16:13:52.447372+01:00"
+      },
+      "2027-01-02T13:00+0100": {
+        "status": "completed",
+        "finished_at": "2027-01-02T16:13:52.514733+01:00",
+        "run_id": "53315834750"
       }
     },
     "worker": "jarvis.orchestrator (Python/Gemini)",
@@ -253,6 +262,18 @@
       "at": "2027-01-02T15:08:00+00:00",
       "type": "ai_cinema_2stage_keyframe_i2v_verbatim_and_live_proof",
       "summary": "Fixed AI Cinema end-to-end on main (commits 337695e, 4ec24dd, 49bdf65, 20cd0fc; Studio checks 53313144294, Cloudflare preview 53313144304, integration probe 53313144362 all green; Cloudflare live sw.js studio-v10) with 0 bytes changed across all 4 approved audio files (studio_kokoro.py, studio_audio_master.py, studio_podcast_engine.py, studio_audio.py) and Podcast Studio/Ditto/host-loops-v2 untouched. Forensic root causes of corrupted NETosis job 1484275b (run 53287038887, 9:16 eco_480p): (1) Wan2.2-TI2V-5B-Turbo is 720p-native (1280x704/704x1280, 16x VAE + 2x patchify) and eco_480p portrait sent 480x832 (15x26 DiT tokens, 2.25x below training grid); (2) _flow_shift_for(480,832) overrode flow_shift 5.0->3.0 off the 4-step distilled trajectory; (3) commit d5f0f0f enabled vae.enable_tiling()/slicing() on AutoencoderKLWan mid-run causing color/seam corruption; (4) worker.py applied aggressive cas=0.35 + saturation boost; (5) /api/generate ran researchedDraft() rewriting pasted narration into textbook prose while studio-ai-director.ts biased Scene 1 toward human scientist-at-microscope clichés. Phase 3 Gate #1 (53310626088, $0.0596) proved Fixed Native 720p T2V fixed Clip A (lap=160.06) but STILL failed Clip B human doctor (lap=15.99, wireframe grid overlay) -> self-rejected. Upgraded to 2-Stage Keyframe-Anchored AI Cinema: Stage A SG161222/RealVisXL_V5.0_Lightning (~6.5GB cached on lenxiq-wan22-weights, run 53311406200, bfloat16, 6 steps DPM++ SDE Karras, CFG=2.0 with full anti-artifact negative prompt & subject-first CLIP condenser, ~0.7-1.5s/frame) -> Stage B 720p Wan2.2-TI2V-5B-Turbo I2V (flow_shift=5.0, 4 steps, untiled FP32 VAE, single-pipeline CPU offload). Phase 3 Gate #2 (53312379277, $0.0566) PASSED BOTH clips visually: Clip A 9:16 NETosis macro lap=414.87 oversat=0.84%; Clip B 16:9 doctor lap=67.97 (+325%) oversat=0.0%, zero wireframe/haze, crisp eyes/skin. Shipped honest native-720p tiers (eco/balanced/cinema), 15s-600s AI Cinema durations, 100% verbatim pasted narration + explicit visual_notes pass-through + anti-cliché director, default full_cinema with fallback_used warning badge. Phase 4 live 30s NETosis proof job 4e3dac65-8f5c-450d-9b67-14c325ddb916 (eco tier, 9:16, run 53313147086, $0.3044 actual Modal; total session Modal spend $0.4206 <= $0.60) COMPLETED ready in Queue -> Review: 31.5s 1080x1920 CFR yuv420p bt709 (36.18 MB full-bitrate master = review proxy), avg_lap=362.24, oversat=0.93%, verbatim_exact_match=true, 11/11 AI clips (0 Pixabay fallback), FP32 Kokoro -16.0 LUFS, clipped=0. production_paused stays true; nightly_research.yml untouched."
+    },
+    {
+      "at": "2027-01-02T15:13:52.447372+00:00",
+      "day": "2027-01-02",
+      "course": "Pharmacology",
+      "mode": "scheduled",
+      "slot_wat": "09:00",
+      "notes": [
+        "Day (Africa/Lagos): 2027-01-02 | Active MB course: Pharmacology | Mode: scheduled",
+        "WAT slot 09:00: podcast_2",
+        "Production paused: Boss Lenchi paused automated production renders until Podcast Studio is broadcast-grade (host-loop upgrade in progress). — Phase 0 sweep only; no new podcasts/Auto-Long/Auto-Short queued."
+      ]
     }
   ],
   "production_paused": true,
