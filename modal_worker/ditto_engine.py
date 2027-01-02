@@ -52,17 +52,18 @@ MAX_SOURCE_BYTES = 120 * 1024 * 1024
 MAX_AUDIO_BYTES = 32 * 1024 * 1024
 
 DITTO_PRESETS: dict[str, dict[str, Any]] = {
-    # Grounded broadcast podcast speaker: 100% crisp audio-driven lip/jaw articulation +
-    # moderate natural head nods/tilts/gaze + smooth fade-in/out to exact studio portrait.
+    # Grounded broadcast podcast speaker: 100% crisp audio-driven lip/jaw/eye articulation
+    # (exp=1.0 untouched) with heavily damped & temporally low-pass smoothed head pose
+    # (zero repetitive vertical "agama lizard" pitch nodding).
     "speaking": {
-        "use_d_keys": {"exp": 1.0, "pitch": 0.62, "yaw": 0.58, "roll": 0.50, "t": 0.45},
+        "use_d_keys": {"exp": 1.0, "t": 1.0},
         "emo": 4,  # Neutral/engaged broadcast demeanor
         "drive_eye": True,
         "flag_stitching": True,
         "fade_in": 8,
         "fade_out": 8,
         "fade_type": "s",
-        "fade_out_keys": ("exp", "pitch", "yaw", "roll", "t"),
+        "fade_out_keys": ("exp", "t"),
         "sampling_timesteps": 25,
         "overlap_v2": 10,
         "smo_k_d": 5,
@@ -70,18 +71,28 @@ DITTO_PRESETS: dict[str, dict[str, Any]] = {
         "crop_scale": 2.3,
         "crop_vx_ratio": 0.0,
         "crop_vy_ratio": -0.125,
+        "pose_damping": {
+            "pitch_scale": 0.24,
+            "pitch_clamp_deg": 2.5,
+            "yaw_scale": 0.40,
+            "yaw_clamp_deg": 4.0,
+            "roll_scale": 0.30,
+            "roll_clamp_deg": 2.5,
+            "t_scale": 0.20,
+            "smooth_window_frames": 19,
+        },
     },
-    # Calm, attentive non-speaking co-host listener: subtle relaxed breath + 1-2 natural
-    # eye blinks, smooth neutral boundary for seamless looping (zero restless fidgeting).
+    # Ultra-calm attentive non-speaking co-host listener: subtle breathing & 1-2 natural
+    # eye blinks with ultra-gentle damped pose (zero repetitive nodding while listening).
     "idle": {
-        "use_d_keys": {"exp": 0.16, "pitch": 0.20, "yaw": 0.18, "roll": 0.15, "t": 0.10},
+        "use_d_keys": {"exp": 0.16, "t": 1.0},
         "emo": 4,
         "drive_eye": True,
         "flag_stitching": True,
         "fade_in": 15,
         "fade_out": 15,
         "fade_type": "s",
-        "fade_out_keys": ("exp", "pitch", "yaw", "roll", "t"),
+        "fade_out_keys": ("exp", "t"),
         "sampling_timesteps": 20,
         "overlap_v2": 10,
         "smo_k_d": 7,
@@ -89,6 +100,16 @@ DITTO_PRESETS: dict[str, dict[str, Any]] = {
         "crop_scale": 2.3,
         "crop_vx_ratio": 0.0,
         "crop_vy_ratio": -0.125,
+        "pose_damping": {
+            "pitch_scale": 0.10,
+            "pitch_clamp_deg": 1.0,
+            "yaw_scale": 0.15,
+            "yaw_clamp_deg": 1.8,
+            "roll_scale": 0.15,
+            "roll_clamp_deg": 1.2,
+            "t_scale": 0.10,
+            "smooth_window_frames": 25,
+        },
     },
 }
 
@@ -227,6 +248,159 @@ def parse_ditto_submit_payload(body: object) -> list[dict[str, Any]]:
     if not isinstance(jobs, list) or not jobs or len(jobs) > MAX_DITTO_JOBS_PER_BATCH:
         raise ValueError(f"jobs must contain 1-{MAX_DITTO_JOBS_PER_BATCH} Ditto turns.")
     return [validate_ditto_job(job) for job in jobs]
+
+
+def _bin66_to_deg(pred: Any) -> float:
+    """Convert Ditto's (1, 66) head-pose bin logits (or scalar degree array) to exact degrees."""
+    import numpy as np
+
+    arr = np.asarray(pred, dtype=np.float32)
+    if arr.ndim >= 2 and arr.shape[-1] == 66:
+        logits = arr.reshape(-1, 66)[0]
+        shifted = logits - float(np.max(logits))
+        probs = np.exp(shifted)
+        probs /= max(1e-8, float(np.sum(probs)))
+        idx = np.arange(66, dtype=np.float32)
+        return float(np.sum(probs * idx) * 3.0 - 97.5)
+    return float(arr.reshape(-1)[0])
+
+
+def _zero_phase_gaussian_smooth(values: Any, window_frames: int) -> Any:
+    """Apply zero-phase reflective 1D Gaussian low-pass smoothing to a pose trajectory."""
+    import numpy as np
+
+    arr = np.asarray(values, dtype=np.float32)
+    n = arr.shape[0]
+    win = max(3, int(window_frames))
+    if win % 2 == 0:
+        win += 1
+    if n <= 2 or win <= 1:
+        return arr.copy()
+    radius = win // 2
+    sigma = max(1.0, (win - 1) / 4.2)
+    x = np.arange(-radius, radius + 1, dtype=np.float32)
+    kernel = np.exp(-0.5 * (x / sigma) ** 2)
+    kernel /= float(np.sum(kernel))
+    pad_mode = "edge" if n <= radius else "reflect"
+    padded = np.pad(arr, (radius, radius), mode=pad_mode)
+    return np.convolve(padded, kernel, mode="valid").astype(np.float32)
+
+
+def damp_and_smooth_pose_trajectory(
+    x_d_info_list: list[dict[str, Any]],
+    pose_cfg: dict[str, Any],
+    *,
+    fade_in: int = 0,
+    fade_out: int = 0,
+    fps: int = DEFAULT_DITTO_FPS,
+) -> tuple[dict[int, dict[str, float]], dict[str, Any]]:
+    """Damp, low-pass smooth, and clamp Ditto pose (pitch/yaw/roll/t) ONLY; NEVER touches `exp`.
+
+    Returns ``(pose_ctrl_by_frame, pose_telemetry)`` and updates ``x_d_info['t']`` in place
+    so head translation stays gently seated on the neck/collar while ``x_d_info['exp']``
+    (lips, jaw, teeth, eyes, eyebrows) remains 100% full-fidelity.
+    """
+    import numpy as np
+
+    n = len(x_d_info_list)
+    if n == 0:
+        return {}, {
+            "frames": 0,
+            "raw_pitch_range_deg": 0.0,
+            "damped_pitch_range_deg": 0.0,
+            "damped_pitch_min_deg": 0.0,
+            "damped_pitch_max_deg": 0.0,
+            "raw_pitch_vel_p95": 0.0,
+            "damped_pitch_vel_p95": 0.0,
+            "raw_yaw_range_deg": 0.0,
+            "damped_yaw_range_deg": 0.0,
+            "raw_roll_range_deg": 0.0,
+            "damped_roll_range_deg": 0.0,
+        }
+
+    raw_pitch = np.array([_bin66_to_deg(item["pitch"]) for item in x_d_info_list], dtype=np.float32)
+    raw_yaw = np.array([_bin66_to_deg(item["yaw"]) for item in x_d_info_list], dtype=np.float32)
+    raw_roll = np.array([_bin66_to_deg(item["roll"]) for item in x_d_info_list], dtype=np.float32)
+    raw_t = np.stack([np.asarray(item["t"], dtype=np.float32).reshape(3) for item in x_d_info_list], axis=0)
+
+    win = int(pose_cfg.get("smooth_window_frames", 19))
+    pitch_scale = float(pose_cfg.get("pitch_scale", 0.24))
+    yaw_scale = float(pose_cfg.get("yaw_scale", 0.40))
+    roll_scale = float(pose_cfg.get("roll_scale", 0.30))
+    t_scale = float(pose_cfg.get("t_scale", 0.20))
+    pitch_clamp = abs(float(pose_cfg.get("pitch_clamp_deg", 2.5)))
+    yaw_clamp = abs(float(pose_cfg.get("yaw_clamp_deg", 4.0)))
+    roll_clamp = abs(float(pose_cfg.get("roll_clamp_deg", 2.5)))
+
+    # Center relative to median driving pose so there is zero static lean bias.
+    d_pitch = _zero_phase_gaussian_smooth((raw_pitch - float(np.median(raw_pitch))) * pitch_scale, win)
+    d_yaw = _zero_phase_gaussian_smooth((raw_yaw - float(np.median(raw_yaw))) * yaw_scale, win)
+    d_roll = _zero_phase_gaussian_smooth((raw_roll - float(np.median(raw_roll))) * roll_scale, win)
+
+    d_pitch = np.clip(d_pitch, -pitch_clamp, pitch_clamp)
+    d_yaw = np.clip(d_yaw, -yaw_clamp, yaw_clamp)
+    d_roll = np.clip(d_roll, -roll_clamp, roll_clamp)
+
+    t_med = np.median(raw_t, axis=0)
+    d_t = np.stack(
+        [_zero_phase_gaussian_smooth((raw_t[:, c] - float(t_med[c])) * t_scale, win) for c in range(3)],
+        axis=1,
+    )
+
+    # Smooth boundary fade-in / fade-out envelope so frame 0 and frame N-1 land at 0.0 deg
+    # (matching the neutral studio portrait with zero entry/exit snap).
+    env = np.ones(n, dtype=np.float32)
+    fi = min(max(0, int(fade_in)), max(0, n // 2))
+    fo = min(max(0, int(fade_out)), max(0, n // 2))
+    if fi > 0:
+        env[:fi] = np.minimum(env[:fi], np.linspace(0.0, 1.0, fi, endpoint=False, dtype=np.float32))
+    if fo > 0:
+        env[n - fo:] = np.minimum(env[n - fo:], np.linspace(1.0, 0.0, fo, dtype=np.float32))
+
+    d_pitch = d_pitch * env
+    d_yaw = d_yaw * env
+    d_roll = d_roll * env
+    d_t = d_t * env[:, None]
+
+    # Update `t` in place anchored at frame-0 reference `t0` (MotionStitch relative_d subtracts d0['t']).
+    t0 = raw_t[0].copy()
+    for i, item in enumerate(x_d_info_list):
+        t_orig_shape = np.asarray(item["t"]).shape
+        item["t"] = (t0 + d_t[i]).astype(np.float32).reshape(t_orig_shape)
+
+    pose_ctrl: dict[int, dict[str, float]] = {
+        i: {
+            "delta_pitch": float(d_pitch[i]),
+            "delta_yaw": float(d_yaw[i]),
+            "delta_roll": float(d_roll[i]),
+        }
+        for i in range(n)
+    }
+
+    def _vel_p95(series: Any) -> float:
+        if len(series) < 2:
+            return 0.0
+        return float(np.percentile(np.abs(np.diff(series)) * float(fps), 95))
+
+    telemetry = {
+        "frames": n,
+        "smooth_window_frames": win,
+        "pitch_scale": pitch_scale,
+        "yaw_scale": yaw_scale,
+        "roll_scale": roll_scale,
+        "t_scale": t_scale,
+        "raw_pitch_range_deg": round(float(np.ptp(raw_pitch)), 3),
+        "damped_pitch_range_deg": round(float(np.ptp(d_pitch)), 3),
+        "damped_pitch_min_deg": round(float(np.min(d_pitch)), 3),
+        "damped_pitch_max_deg": round(float(np.max(d_pitch)), 3),
+        "raw_pitch_vel_p95": round(_vel_p95(raw_pitch), 3),
+        "damped_pitch_vel_p95": round(_vel_p95(d_pitch), 3),
+        "raw_yaw_range_deg": round(float(np.ptp(raw_yaw)), 3),
+        "damped_yaw_range_deg": round(float(np.ptp(d_yaw)), 3),
+        "raw_roll_range_deg": round(float(np.ptp(raw_roll)), 3),
+        "damped_roll_range_deg": round(float(np.ptp(d_roll)), 3),
+    }
+    return pose_ctrl, telemetry
 
 
 def _preload_nvidia_shared_libs() -> None:
@@ -451,7 +625,9 @@ class DittoRuntime:
 
                     fade_in = min(int(preset.pop("fade_in")), max(1, num_f // 3))
                     fade_out = min(int(preset.pop("fade_out")), max(1, num_f // 3))
+                    pose_cfg = dict(preset.pop("pose_damping", {}))
                     raw_out = work / "ditto_raw.mp4"
+                    pose_telemetry: dict[str, Any] = {}
 
                     started = time.perf_counter()
                     if self.device.type == "cuda":
@@ -461,9 +637,33 @@ class DittoRuntime:
 
                     self.sdk.setup(str(clean_src), str(raw_out), **preset)
                     self.sdk.setup_Nd(N_d=num_f, fade_in=fade_in, fade_out=fade_out, ctrl_info={})
-                    aud_feat = self.sdk.wav2feat.wav2feat(audio_np)
-                    self.sdk.audio2motion_queue.put(aud_feat)
-                    self.sdk.close()
+
+                    orig_cvt_fmt = self.sdk.audio2motion.cvt_fmt
+
+                    def _damped_cvt_fmt(res_kp_seq: Any) -> list[dict[str, Any]]:
+                        x_d_list = orig_cvt_fmt(res_kp_seq)
+                        if pose_cfg and x_d_list:
+                            pose_ctrl, tel = damp_and_smooth_pose_trajectory(
+                                x_d_list,
+                                pose_cfg,
+                                fade_in=fade_in,
+                                fade_out=fade_out,
+                                fps=DEFAULT_DITTO_FPS,
+                            )
+                            pose_telemetry.update(tel)
+                            for fid, p_kw in pose_ctrl.items():
+                                cur = self.sdk.ctrl_info.get(fid, {})
+                                cur.update(p_kw)
+                                self.sdk.ctrl_info[fid] = cur
+                        return x_d_list
+
+                    self.sdk.audio2motion.cvt_fmt = _damped_cvt_fmt
+                    try:
+                        aud_feat = self.sdk.wav2feat.wav2feat(audio_np)
+                        self.sdk.audio2motion_queue.put(aud_feat)
+                        self.sdk.close()
+                    finally:
+                        self.sdk.audio2motion.cvt_fmt = orig_cvt_fmt
 
                     if self.device.type == "cuda":
                         self.torch.cuda.synchronize()
@@ -487,7 +687,9 @@ class DittoRuntime:
 
                     print(
                         f"[ditto:turn] id={job['turn_id']} preset={preset_name} frames={frame_count} "
-                        f"dur={out_dur:.2f}s gpu_s={gpu_seconds:.2f} cost=${estimate_ditto_cost_usd(gpu_seconds, gpu_type):.5f}",
+                        f"dur={out_dur:.2f}s gpu_s={gpu_seconds:.2f} cost=${estimate_ditto_cost_usd(gpu_seconds, gpu_type):.5f} "
+                        f"pitch_deg={pose_telemetry.get('raw_pitch_range_deg', 0):.2f}->{pose_telemetry.get('damped_pitch_range_deg', 0):.2f} "
+                        f"pitch_vel_p95={pose_telemetry.get('raw_pitch_vel_p95', 0):.2f}->{pose_telemetry.get('damped_pitch_vel_p95', 0):.2f}",
                         flush=True,
                     )
                     results.append({
@@ -504,6 +706,7 @@ class DittoRuntime:
                         "fps": int(job["fps"]),
                         "duration_sec": round(out_dur or duration_sec, 3),
                         "face_detected": True,
+                        "pose_telemetry": pose_telemetry,
                         "error": None,
                     })
                 except Exception as error:

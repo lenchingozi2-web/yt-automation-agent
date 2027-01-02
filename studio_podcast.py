@@ -114,17 +114,22 @@ def broadcast_layout_geometry(
                 "host_plate": f"{speaker}_lower",
                 "safe_zones": zones,
             }
-        # 16:9 Broadcast Speaker + Slide Layout: active speaker occupies the left third
-        # (or right third for Host B) with ZERO co-host behind the graphic; the verified
-        # medical diagram renders cleanly in the remaining ~60% dark showcase panel.
-        panel_w = _even(width * 0.58)
-        panel_h = _even(min(avail_h, height * 0.62))
+        # 16:9 Dedicated Full-Canvas Broadcast Presentation Slide:
+        # Zoomed-in medium close-up active-speaker camera card docked cleanly on the left (~24.4%)
+        # (or right for Host B), with the crisp 2-column comparison or verified diagram occupying
+        # the main 69.6% presentation zone on a clean deep-charcoal Keynote backdrop (ZERO wide
+        # studio room/desk behind the slide, ZERO covering/erasing the co-host).
+        pres_margin_x = _even(max(36, width * 0.023))
+        card_w = _even(width * 0.244)
+        gap_x = _even(max(22, width * 0.015))
+        panel_w = _even(width - pres_margin_x * 2 - card_w - gap_x)
+        panel_h = _even(min(avail_h, height * 0.63))
         panel_y = int(top_safe + max(0, (avail_h - panel_h) // 2))
         if speaker == "host_a":
-            panel_x = int(width - margin_x - panel_w)
+            panel_x = int(pres_margin_x + card_w + gap_x)
             host_plate = "host_a_ots_left"
         else:
-            panel_x = int(margin_x)
+            panel_x = int(pres_margin_x)
             host_plate = "host_b_ots_right"
         panel = {"x": panel_x, "y": panel_y, "w": panel_w, "h": panel_h}
         return {
@@ -567,12 +572,14 @@ def direct_cameras_from_turns(
     merged[0]["start"] = 0.0
     merged[-1]["end"] = total
     # Final safety pass: ensure EVERY showcase_panel cutaway window is strictly backed by its
-    # single-host Speaker+Slide plate (never wide 2-host shot), even across overlapping turn boundaries.
+    # Dedicated Presentation Slide plate with a 1.5-frame (0.05s) guard band on both edges so
+    # ZERO 1-frame boundary bleed can ever overlay a slide onto the 2-host wide studio shot.
+    guard_sec = 0.05
     for cut in cutaway_list:
         if str(cut.get("display_mode") or "showcase_panel") != "showcase_panel":
             continue
-        cs = max(0.0, float(cut.get("start", 0.0)))
-        ce = min(total, float(cut.get("end", 0.0)))
+        cs = max(0.0, float(cut.get("start", 0.0)) - guard_sec)
+        ce = min(total, float(cut.get("end", 0.0)) + guard_sec)
         if ce <= cs:
             continue
         cut_spk = "host_b" if (cut.get("speaker") == "host_b" and speaker_count == 2 and speaker_layout != "solo_host") else "host_a"
@@ -646,6 +653,124 @@ def _cutout(source: Path) -> Image.Image:
         return image.convert("RGBA")
 
 
+def _presentation_speaker_card_rect(size: tuple[int, int], camera: str) -> dict[str, int] | None:
+    """Return the exact even-aligned speaker camera card rect on 16:9 Dedicated Presentation Slides."""
+    width, height = size
+    if height >= width:
+        return None
+    if camera not in {"host_a_ots_left", "host_b_ots_right"}:
+        return None
+    zones = safe_zones(width, height)
+    wm = zones["watermark"]
+    cap = zones["captions"]
+    top_safe = wm["y"] + wm["h"] + max(20, int(round(height * 0.022)))
+    bottom_safe = cap["y"] - max(18, int(round(height * 0.02)))
+    avail_h = max(120, bottom_safe - top_safe)
+    pres_margin_x = _even(max(36, width * 0.023))
+    card_w = _even(width * 0.244)
+    card_h = _even(min(avail_h - 8, height * 0.622))
+    card_y = _even(top_safe + max(0, (avail_h - card_h) // 2))
+    card_x = pres_margin_x if camera == "host_a_ots_left" else _even(width - pres_margin_x - card_w)
+    return {"x": int(card_x), "y": int(card_y), "w": int(card_w), "h": int(card_h)}
+
+
+def _render_presentation_speaker_crop(
+    host: Image.Image,
+    card_size: tuple[int, int],
+    *,
+    side: str = "left",
+    theme: str = "warm_studio",
+) -> Image.Image:
+    """Render a crisp, zoomed-in waist/chest-up speaker portrait crop for the Presentation Slide camera card."""
+    w, h = _even(card_size[0], 64), _even(card_size[1], 64)
+    _, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
+    cool = (108, 152, 198)
+    card_bg = Image.new("RGBA", (w, h), (18, 22, 31, 255))
+    cd = ImageDraw.Draw(card_bg, "RGBA")
+    for row in range(0, h, 2):
+        t = row / max(1, h - 1)
+        r = int(21 - 7 * t)
+        g = int(25 - 8 * t)
+        b = int(34 - 9 * t)
+        cd.rectangle((0, row, w, min(h, row + 2)), fill=(r, g, b, 255))
+    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    key_col = accent if side == "left" else cool
+    gd.ellipse((-int(w * 0.12), -int(h * 0.08), int(w * 1.12), int(h * 0.62)), fill=(*key_col, 34))
+    card_bg.alpha_composite(glow.filter(ImageFilter.GaussianBlur(radius=max(18, w // 7))))
+
+    graded = _grade_host_for_dark_studio(host, side=side, is_active=True)
+    # Trim empty transparent margins so head/shoulders scale consistently into a medium close-up.
+    bbox = graded.getbbox()
+    cropped = graded.crop(bbox) if bbox else graded
+    cw, ch = max(2, cropped.width), max(2, cropped.height)
+    # Zoom waist/chest-up: fill card height ~1.28x (shows head, shoulders, collar/tie cleanly; trims lower torso).
+    scale = max((w * 1.16) / cw, (h * 1.24) / ch)
+    fw = max(2, round(cw * scale))
+    fh = max(2, round(ch * scale))
+    fitted = cropped.resize((fw, fh), Image.Resampling.LANCZOS)
+    paste_x = (w - fw) // 2
+    paste_y = int(round(h * 0.055))
+    card_bg.alpha_composite(fitted, (paste_x, paste_y))
+
+    # Subtle radial edge vignette so the speaker sits naturally inside the studio camera lens.
+    vig = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    vd = ImageDraw.Draw(vig)
+    vd.rectangle((0, 0, w, h), outline=(6, 9, 14, 150), width=max(14, w // 14))
+    vig = vig.filter(ImageFilter.GaussianBlur(radius=max(14, w // 16)))
+    card_bg.alpha_composite(vig)
+    return card_bg.convert("RGB")
+
+
+def _render_presentation_card_mask_png(card_size: tuple[int, int], output_path: Path, *, radius: int = 24) -> Path:
+    """Create a silky antialiased rounded-rect grayscale mask for live Ditto Presentation Slide camera cards."""
+    w, h = _even(card_size[0], 64), _even(card_size[1], 64)
+    ss = 2
+    mask = Image.new("L", (w * ss, h * ss), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * ss - 1, h * ss - 1), radius=radius * ss, fill=255)
+    mask = mask.resize((w, h), Image.Resampling.LANCZOS)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    mask.save(output_path, format="PNG")
+    return output_path
+
+
+def _render_presentation_card_bezel_png(
+    card_size: tuple[int, int],
+    output_path: Path,
+    *,
+    theme: str = "warm_studio",
+    radius: int = 24,
+) -> Path:
+    """Render a transparent-center rounded broadcast camera bezel + soft bottom vignette overlay."""
+    w, h = _even(card_size[0], 64), _even(card_size[1], 64)
+    _, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
+    ss = 2
+    sw, sh = w * ss, h * ss
+    bezel = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(bezel, "RGBA")
+
+    # Subtle lower edge vignette gradient inside the camera card
+    vig_h = max(24 * ss, int(sh * 0.16))
+    for i in range(vig_h):
+        alpha = int(125 * ((i + 1) / vig_h) ** 1.7)
+        bd.line((0, sh - vig_h + i, sw, sh - vig_h + i), fill=(7, 10, 16, alpha))
+
+    # Clip inner vignette to rounded rectangle
+    rmask = Image.new("L", (sw, sh), 0)
+    ImageDraw.Draw(rmask).rounded_rectangle((0, 0, sw - 1, sh - 1), radius=radius * ss, fill=255)
+    bezel.putalpha(Image.composite(bezel.getchannel("A"), Image.new("L", (sw, sh), 0), rmask))
+
+    # Crisp 2px outer metallic rim + subtle 1px inner highlight
+    bd = ImageDraw.Draw(bezel, "RGBA")
+    bd.rounded_rectangle((ss, ss, sw - ss - 1, sh - ss - 1), radius=radius * ss, outline=(*accent, 145), width=max(2, int(2.2 * ss)))
+    bd.rounded_rectangle((3 * ss, 3 * ss, sw - 3 * ss - 1, sh - 3 * ss - 1), radius=max(4, (radius - 2) * ss), outline=(255, 255, 255, 36), width=ss)
+
+    out = bezel.resize((w, h), Image.Resampling.LANCZOS)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    out.save(output_path, format="PNG")
+    return output_path
+
+
 def host_slot_rect(
     size: tuple[int, int],
     host_size: tuple[int, int],
@@ -654,8 +779,8 @@ def host_slot_rect(
 ) -> dict[str, int] | None:
     """Return the exact even-aligned pixel rectangle of ``speaker`` on ``camera`` plate.
 
-    Matches `_plate()` placement so MuseTalk receives a single-face crop and composites back
-    onto the studio room with zero seam and zero drift.
+    Matches `_plate()` placement so Ditto / MuseTalk receives a single-face crop and composites back
+    onto the studio room (or Dedicated Presentation Slide camera card) with zero seam and zero drift.
     """
     width, height = size
     hw, hh = max(2, int(host_size[0])), max(2, int(host_size[1]))
@@ -665,17 +790,23 @@ def host_slot_rect(
 
     if cam == "cutaway":
         return None
-    if cam == "wide":
-        cx, cy = (0.28, 0.55) if spk == "host_a" else (0.72, 0.55)
-        max_w_frac, max_h_frac = (0.43, 0.67) if not portrait else (0.44, 0.48)
-    elif cam == "host_a_ots_left":
+    if cam == "host_a_ots_left":
         if spk != "host_a":
             return None
+        card_rect = _presentation_speaker_card_rect(size, cam)
+        if card_rect is not None:
+            return card_rect
         cx, cy, max_w_frac, max_h_frac = 0.195, 0.55, 0.36, 0.68
     elif cam == "host_b_ots_right":
         if spk != "host_b":
             return None
+        card_rect = _presentation_speaker_card_rect(size, cam)
+        if card_rect is not None:
+            return card_rect
         cx, cy, max_w_frac, max_h_frac = 0.805, 0.55, 0.36, 0.68
+    elif cam == "wide":
+        cx, cy = (0.28, 0.55) if spk == "host_a" else (0.72, 0.55)
+        max_w_frac, max_h_frac = (0.43, 0.67) if not portrait else (0.44, 0.48)
     elif cam == "host_a_lower":
         if spk != "host_a":
             return None
@@ -1030,6 +1161,74 @@ def _plate(
 ) -> Image.Image:
     width, height = size
     base, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
+    portrait = height > width
+
+    # Dedicated Full-Canvas Broadcast Presentation Slide for 16:9 showcase_panel
+    # (host_a_ots_left / host_b_ots_right): clean deep-charcoal Keynote canvas with NO wide-shot
+    # studio room or desk behind the slide, plus a sleek rounded zoomed-in active-speaker camera card.
+    if not portrait and camera in {"host_a_ots_left", "host_b_ots_right"}:
+        pres_img = Image.new("RGBA", size, (10, 13, 19, 255))
+        pd = ImageDraw.Draw(pres_img, "RGBA")
+        zones = safe_zones(width, height)
+        cap_top = int(zones["captions"]["y"])
+        # Smooth deep-obsidian Keynote slide gradient above the caption anchor strip
+        bands = 48
+        for band in range(bands):
+            y0 = int(band * cap_top / bands)
+            y1 = int((band + 1) * cap_top / bands) + 1
+            t = band / max(1, bands - 1)
+            r = int(11 + 5 * math.sin(t * math.pi))
+            g = int(14 + 6 * math.sin(t * math.pi))
+            b = int(20 + 8 * math.sin(t * math.pi))
+            pd.rectangle((0, y0, width, min(cap_top, y1)), fill=(r, g, b, 255))
+
+        # Ultra-subtle editorial ambient light behind the presentation zone
+        slide_glow = Image.new("RGBA", size, (0, 0, 0, 0))
+        sg = ImageDraw.Draw(slide_glow)
+        if camera == "host_a_ots_left":
+            sg.ellipse((int(width * 0.28), int(height * 0.04), int(width * 0.98), int(height * 0.78)), fill=(*accent, 14))
+            sg.ellipse((int(width * 0.45), int(height * 0.14), int(width * 1.02), int(height * 0.82)), fill=(108, 152, 198, 14))
+        else:
+            sg.ellipse((int(width * 0.02), int(height * 0.04), int(width * 0.72), int(height * 0.78)), fill=(*accent, 14))
+            sg.ellipse((int(-width * 0.02), int(height * 0.14), int(width * 0.55), int(height * 0.82)), fill=(108, 152, 198, 14))
+        pres_img.alpha_composite(slide_glow.filter(ImageFilter.GaussianBlur(radius=max(32, width // 22))))
+
+        # Solid obsidian bottom caption anchor band with a subtle hairline separator above it
+        pd = ImageDraw.Draw(pres_img, "RGBA")
+        pd.rectangle((0, cap_top, width, height), fill=(9, 11, 16, 255))
+        pd.line((44, cap_top - 4, width - 44, cap_top - 4), fill=(255, 255, 255, 22), width=1)
+
+        if not backdrop_only:
+            card_rect = _presentation_speaker_card_rect(size, camera)
+            if card_rect is not None:
+                cx, cy, cw, ch = card_rect["x"], card_rect["y"], card_rect["w"], card_rect["h"]
+                radius = 24
+                # Soft drop shadow behind the speaker camera card
+                sh_layer = Image.new("RGBA", size, (0, 0, 0, 0))
+                ImageDraw.Draw(sh_layer).rounded_rectangle(
+                    (cx, cy + 8, cx + cw, cy + ch + 8),
+                    radius=radius,
+                    fill=(2, 4, 8, 190),
+                )
+                pres_img.alpha_composite(sh_layer.filter(ImageFilter.GaussianBlur(radius=12)))
+
+                spk_host = hosts[0] if camera == "host_a_ots_left" else hosts[1]
+                spk_side = "left" if camera == "host_a_ots_left" else "right"
+                crop_rgb = _render_presentation_speaker_crop(spk_host, (cw, ch), side=spk_side, theme=theme).convert("RGBA")
+                # Mask to silky rounded corners (2x supersampled)
+                rmask = Image.new("L", (cw * 2, ch * 2), 0)
+                ImageDraw.Draw(rmask).rounded_rectangle((0, 0, cw * 2 - 1, ch * 2 - 1), radius=radius * 2, fill=255)
+                crop_rgb.putalpha(rmask.resize((cw, ch), Image.Resampling.LANCZOS))
+                pres_img.alpha_composite(crop_rgb, (cx, cy))
+
+                # Crisp 2px metallic bezel + soft lower inner vignette
+                with tempfile.TemporaryDirectory(prefix="pres-bezel-") as btmp:
+                    bp = _render_presentation_card_bezel_png((cw, ch), Path(btmp) / "bezel.png", theme=theme, radius=radius)
+                    with Image.open(bp) as bim:
+                        pres_img.alpha_composite(bim.convert("RGBA"), (cx, cy))
+
+        return pres_img.convert("RGB")
+
     image = Image.new("RGB", size, base)
     draw = ImageDraw.Draw(image, "RGBA")
     # Unified dark cinematic broadcast studio backdrop: deep charcoal room with soft
@@ -1773,14 +1972,38 @@ def build_podcast_overlay_filtergraph(
         x, y = int(rect["x"]), int(rect["y"])
         ls_lbl = f"[ls_{lidx}]"
         ls_out = f"[stage_ls_{lidx}]"
-        steps.append(
-            f"[{in_idx}:v]fps={FPS},scale={w}:{h}:flags=lanczos,setsar=1,"
-            f"setpts=PTS-STARTPTS+({start:.6f}/TB),format=yuv420p{ls_lbl}"
-        )
-        steps.append(
-            f"{current}{ls_lbl}overlay=x={x}:y={y}:enable='between(t,{start:.6f},{end:.6f})':eof_action=pass:shortest=0{ls_out}"
-        )
-        current = ls_out
+        mask_idx = lspec.get("mask_input_index")
+        bezel_idx = lspec.get("bezel_input_index")
+        if mask_idx is not None:
+            ls_raw = f"[ls_raw_{lidx}]"
+            ls_m = f"[ls_mask_{lidx}]"
+            steps.append(
+                f"[{in_idx}:v]fps={FPS},scale={w}:{h}:flags=lanczos,setsar=1,"
+                f"setpts=PTS-STARTPTS+({start:.6f}/TB),format=rgba{ls_raw}"
+            )
+            steps.append(f"[{int(mask_idx)}:v]scale={w}:{h}:flags=lanczos,format=gray{ls_m}")
+            steps.append(f"{ls_raw}{ls_m}alphamerge{ls_lbl}")
+            steps.append(
+                f"{current}{ls_lbl}overlay=x={x}:y={y}:enable='between(t,{start:.6f},{end:.6f})':eof_action=pass:shortest=0:format=auto{ls_out}"
+            )
+            current = ls_out
+            if bezel_idx is not None:
+                bz_lbl = f"[ls_bz_{lidx}]"
+                bz_out = f"[stage_ls_bz_{lidx}]"
+                steps.append(f"[{int(bezel_idx)}:v]scale={w}:{h}:flags=lanczos,format=rgba{bz_lbl}")
+                steps.append(
+                    f"{current}{bz_lbl}overlay=x={x}:y={y}:enable='between(t,{start:.6f},{end:.6f})':eof_action=pass:shortest=0:format=auto{bz_out}"
+                )
+                current = bz_out
+        else:
+            steps.append(
+                f"[{in_idx}:v]fps={FPS},scale={w}:{h}:flags=lanczos,setsar=1,"
+                f"setpts=PTS-STARTPTS+({start:.6f}/TB),format=yuv420p{ls_lbl}"
+            )
+            steps.append(
+                f"{current}{ls_lbl}overlay=x={x}:y={y}:enable='between(t,{start:.6f},{end:.6f})':eof_action=pass:shortest=0{ls_out}"
+            )
+            current = ls_out
 
     for idx, spec in enumerate(overlay_specs):
         in_idx = int(spec["input_index"])
@@ -1938,12 +2161,21 @@ def _write_concat_video(
         idle_overlays: list[dict[str, Any]] = []
         overlay_specs: list[dict[str, Any]] = []
 
-        # Register calm looping Ditto idle listener clips across all 'wide' two-shot segments.
-        wide_ranges = [
-            f"between(t,{max(0.0, float(seg['start'])):.4f},{min(duration, float(seg['end'])):.4f})"
-            for seg in timeline
-            if str(seg.get("camera") or "wide") == "wide" and float(seg.get("end", 0.0)) > float(seg.get("start", 0.0)) + 0.05
-        ]
+        # Register calm looping Ditto idle listener clips across all 'wide' two-shot segments,
+        # inset by 0.04s at any edge touching a non-wide camera so idle listeners never flash on
+        # frame 0 or the final frame of a Dedicated Presentation Slide cut.
+        wide_ranges: list[str] = []
+        for s_idx, seg in enumerate(timeline):
+            if str(seg.get("camera") or "wide") != "wide":
+                continue
+            ws = max(0.0, float(seg.get("start", 0.0)))
+            we = min(duration, float(seg.get("end", 0.0)))
+            if s_idx > 0 and str(timeline[s_idx - 1].get("camera") or "wide") != "wide":
+                ws += 0.04
+            if s_idx + 1 < len(timeline) and str(timeline[s_idx + 1].get("camera") or "wide") != "wide":
+                we -= 0.04
+            if we > ws + 0.05:
+                wide_ranges.append(f"between(t,{ws:.4f},{we:.4f})")
         if wide_ranges and lipsync_idle_clips:
             wide_enable = "+".join(wide_ranges)
             for item in lipsync_idle_clips:
@@ -1960,6 +2192,8 @@ def _write_concat_video(
                 next_input += 1
 
         # Register selective lip-synced active-speaker host clips on base plate.
+        pres_mask_cache: dict[tuple[int, int], int] = {}
+        pres_bezel_cache: dict[tuple[int, int], int] = {}
         for item in lipsync_plate_clips or []:
             clip_path = Path(str(item.get("clip_path") or ""))
             rect = item.get("rect")
@@ -1970,13 +2204,29 @@ def _write_concat_video(
             if end - start < 0.15:
                 continue
             ffmpeg_inputs += ["-i", str(clip_path)]
-            lipsync_overlays.append({
+            ls_entry: dict[str, Any] = {
                 "input_index": next_input,
                 "rect": rect,
                 "start": start,
                 "end": end,
-            })
+            }
             next_input += 1
+            cam_name = str(item.get("camera") or "")
+            if width > height and cam_name in {"host_a_ots_left", "host_b_ots_right"}:
+                dim_key = (_even(rect["w"], 32), _even(rect["h"], 32))
+                if dim_key not in pres_mask_cache:
+                    m_path = _render_presentation_card_mask_png(dim_key, tmp_dir / f"pres_mask_{dim_key[0]}x{dim_key[1]}.png")
+                    ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(m_path)]
+                    pres_mask_cache[dim_key] = next_input
+                    next_input += 1
+                if dim_key not in pres_bezel_cache:
+                    b_path = _render_presentation_card_bezel_png(dim_key, tmp_dir / f"pres_bezel_{dim_key[0]}x{dim_key[1]}.png", theme=studio_theme)
+                    ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(b_path)]
+                    pres_bezel_cache[dim_key] = next_input
+                    next_input += 1
+                ls_entry["mask_input_index"] = pres_mask_cache[dim_key]
+                ls_entry["bezel_input_index"] = pres_bezel_cache[dim_key]
+            lipsync_overlays.append(ls_entry)
 
         # Pre-render PiP host bubbles once if any detail_pip cutaway exists
         pip_paths: dict[str, Path] = {}
@@ -2332,38 +2582,48 @@ def _prepare_podcast_lipsync_clips(
             cache_pair = (camera, speaker)
             if cache_pair not in crop_cache:
                 crop_png = ls_dir / f"crop_{camera}_{speaker}.png"
-                # Static fallback only: prefer a frame from the permanent speaking-base
-                # loop (lit, grounded, face-stable); fall back to the static plate crop.
-                loop_speaking = (host_loops or {}).get(speaker, {}).get("speaking")
-                loop_cropped = False
-                if loop_speaking is not None and Path(loop_speaking).is_file():
-                    try:
-                        if speaker not in loop_frame_cache:
-                            frame_png = ls_dir / f"loopframe_{speaker}.png"
-                            subprocess.run(
-                                ["ffmpeg", "-y", "-v", "error", "-ss", "1.0", "-i", str(loop_speaking),
-                                 "-frames:v", "1", str(frame_png)],
-                                check=True, timeout=120,
-                            )
-                            loop_frame_cache[speaker] = frame_png
-                        frame_path = loop_frame_cache[speaker]
-                        if frame_path.is_file():
-                            with Image.open(frame_path) as frame_im:
-                                fw, fh = frame_im.size
-                                fx0 = max(0, int(rect["x"] / max(1, width) * fw))
-                                fy0 = max(0, int(rect["y"] / max(1, height) * fh))
-                                fx1 = min(fw, int((rect["x"] + rect["w"]) / max(1, width) * fw))
-                                fy1 = min(fh, int((rect["y"] + rect["h"]) / max(1, height) * fh))
-                                if fx1 - fx0 >= 48 and fy1 - fy0 >= 48:
-                                    frame_im.crop((fx0, fy0, fx1, fy1)).save(crop_png, format="PNG")
-                                    loop_cropped = True
-                    except Exception as loop_err:
-                        print(f"[podcast:lipsync] speaking-loop frame unavailable for {speaker} ({loop_err}); using plate crop.", flush=True)
-                        loop_cropped = False
-                if not loop_cropped:
-                    with Image.open(plate_path) as plate_im:
-                        cropped = plate_im.crop((rect["x"], rect["y"], rect["x"] + rect["w"], rect["y"] + rect["h"]))
-                        cropped.save(crop_png, format="PNG")
+                if width > height and camera in {"host_a_ots_left", "host_b_ots_right"}:
+                    # Send clean borderless zoomed-in medium close-up portrait crop to Ditto so the
+                    # rounded 2px Keynote bezel stays razor-sharp & stationary when composited back.
+                    _render_presentation_speaker_crop(
+                        host_img,
+                        (rect["w"], rect["h"]),
+                        side="left" if speaker == "host_a" else "right",
+                        theme=studio_theme,
+                    ).save(crop_png, format="PNG")
+                else:
+                    # Static fallback only: prefer a frame from the permanent speaking-base
+                    # loop (lit, grounded, face-stable); fall back to the static plate crop.
+                    loop_speaking = (host_loops or {}).get(speaker, {}).get("speaking")
+                    loop_cropped = False
+                    if loop_speaking is not None and Path(loop_speaking).is_file():
+                        try:
+                            if speaker not in loop_frame_cache:
+                                frame_png = ls_dir / f"loopframe_{speaker}.png"
+                                subprocess.run(
+                                    ["ffmpeg", "-y", "-v", "error", "-ss", "1.0", "-i", str(loop_speaking),
+                                     "-frames:v", "1", str(frame_png)],
+                                    check=True, timeout=120,
+                                )
+                                loop_frame_cache[speaker] = frame_png
+                            frame_path = loop_frame_cache[speaker]
+                            if frame_path.is_file():
+                                with Image.open(frame_path) as frame_im:
+                                    fw, fh = frame_im.size
+                                    fx0 = max(0, int(rect["x"] / max(1, width) * fw))
+                                    fy0 = max(0, int(rect["y"] / max(1, height) * fh))
+                                    fx1 = min(fw, int((rect["x"] + rect["w"]) / max(1, width) * fw))
+                                    fy1 = min(fh, int((rect["y"] + rect["h"]) / max(1, height) * fh))
+                                    if fx1 - fx0 >= 48 and fy1 - fy0 >= 48:
+                                        frame_im.crop((fx0, fy0, fx1, fy1)).save(crop_png, format="PNG")
+                                        loop_cropped = True
+                        except Exception as loop_err:
+                            print(f"[podcast:lipsync] speaking-loop frame unavailable for {speaker} ({loop_err}); using plate crop.", flush=True)
+                            loop_cropped = False
+                    if not loop_cropped:
+                        with Image.open(plate_path) as plate_im:
+                            cropped = plate_im.crop((rect["x"], rect["y"], rect["x"] + rect["w"], rect["y"] + rect["h"]))
+                            cropped.save(crop_png, format="PNG")
                 crop_cache[cache_pair] = (crop_png, rect)
             crop_png, rect = crop_cache[cache_pair]
             runner_windows.append({
@@ -2467,6 +2727,7 @@ def _prepare_podcast_lipsync_clips(
             plate_clips.append({
                 "clip_path": Path(str(clip_path)),
                 "rect": info["rect"],
+                "camera": str(info.get("camera") or ""),
                 "start": float(info["start"]),
                 "end": float(info["end"]),
             })

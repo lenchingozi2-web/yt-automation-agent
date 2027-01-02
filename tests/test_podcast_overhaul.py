@@ -448,6 +448,53 @@ class BroadcastPolishPassTests(unittest.TestCase):
             self.assertIn("speaking", dt.DITTO_PRESETS)
             self.assertIn("idle", dt.DITTO_PRESETS)
             self.assertTrue(dt.DITTO_PRESETS["speaking"]["drive_eye"])
+            self.assertEqual(dt.DITTO_PRESETS["speaking"]["use_d_keys"]["exp"], 1.0)
+            self.assertNotIn("pitch", dt.DITTO_PRESETS["speaking"]["use_d_keys"])
+
+            # Verify Fix 1 pose-only damping + temporal smoothing eliminates rapid lizard nodding
+            # while leaving `exp` (lips/jaw/eyes) 100% bit-for-bit untouched.
+            n = 125  # 5 seconds at 25 fps
+            t_axis = np.arange(n, dtype=np.float32) / 25.0
+            # Simulate aggressive 3 Hz vertical lizard pitch nodding (+/- 14 deg) + yaw/roll/t
+            pitch_deg_seq = 14.0 * np.sin(2.0 * np.pi * 3.0 * t_axis) + 4.0 * np.sin(2.0 * np.pi * 0.4 * t_axis)
+            yaw_deg_seq = 10.0 * np.sin(2.0 * np.pi * 0.5 * t_axis)
+            roll_deg_seq = 7.0 * np.sin(2.0 * np.pi * 1.8 * t_axis)
+            idx_bins = np.arange(66, dtype=np.float32)
+            angles_bins = idx_bins * 3.0 - 97.5
+
+            def _deg_to_bin66(deg: float) -> np.ndarray:
+                logits = -((angles_bins - deg) ** 2) / 1.5
+                return logits.reshape(1, 66).astype(np.float32)
+
+            orig_exps = [np.full((1, 63), float(i) * 0.01, dtype=np.float32) for i in range(n)]
+            x_d_list = [
+                {
+                    "pitch": _deg_to_bin66(float(pitch_deg_seq[i])),
+                    "yaw": _deg_to_bin66(float(yaw_deg_seq[i])),
+                    "roll": _deg_to_bin66(float(roll_deg_seq[i])),
+                    "t": np.array([[0.02 * np.sin(i * 0.4), 0.03 * np.sin(i * 0.5), 0.0]], dtype=np.float32),
+                    "exp": orig_exps[i].copy(),
+                }
+                for i in range(n)
+            ]
+            pose_ctrl, tel = dt.damp_and_smooth_pose_trajectory(
+                x_d_list,
+                dt.DITTO_PRESETS["speaking"]["pose_damping"],
+                fade_in=8,
+                fade_out=8,
+                fps=25,
+            )
+            self.assertEqual(len(pose_ctrl), n)
+            self.assertLessEqual(tel["damped_pitch_range_deg"], 5.0)
+            self.assertLessEqual(abs(tel["damped_pitch_min_deg"]), 2.51)
+            self.assertLessEqual(abs(tel["damped_pitch_max_deg"]), 2.51)
+            self.assertLess(tel["damped_pitch_vel_p95"], tel["raw_pitch_vel_p95"] * 0.25)
+            # Frame 0 and final frame fade cleanly to 0.0 deg neutral studio pose
+            self.assertAlmostEqual(pose_ctrl[0]["delta_pitch"], 0.0, places=4)
+            self.assertAlmostEqual(pose_ctrl[n - 1]["delta_pitch"], 0.0, places=4)
+            # `exp` MUST be 100% bit-for-bit untouched
+            for i in range(n):
+                np.testing.assert_array_equal(x_d_list[i]["exp"], orig_exps[i])
             self.assertTrue(dt.DITTO_PRESETS["idle"]["drive_eye"])
             parsed = dt.parse_ditto_submit_payload({
                 "jobs": [{
@@ -471,6 +518,48 @@ class BroadcastPolishPassTests(unittest.TestCase):
             k_id = compute_lipsync_cache_key(img, wav, engine="ditto", motion_preset="idle")
             self.assertNotEqual(k_mt, k_dt)
             self.assertNotEqual(k_dt, k_id)
+
+    def test_dedicated_presentation_slide_layout_and_zero_boundary_bleed(self) -> None:
+        from studio_podcast import direct_cameras_from_turns, rects_overlap
+
+        # Presentation slide occupies 68%-72% of 1920px canvas; zoomed speaker card sits cleanly on the left (~24.4%)
+        geom = broadcast_layout_geometry(1920, 1080, "showcase_panel", "host_a")
+        panel = geom["panel"]
+        panel_frac = panel["w"] / 1920.0
+        self.assertGreaterEqual(panel_frac, 0.68)
+        self.assertLessEqual(panel_frac, 0.72)
+
+        host_a = _cutout(ROOT / "public/assets/avatars/user_host_avatar.jpg")
+        host_b = _cutout(ROOT / "public/assets/avatars/female_co_presenter.jpg")
+        card_rect = host_slot_rect((1920, 1080), host_a.size, "host_a_ots_left", "host_a")
+        self.assertIsNotNone(card_rect)
+        assert card_rect is not None
+        self.assertFalse(rects_overlap(card_rect, panel))
+        self.assertFalse(rects_overlap(card_rect, geom["safe_zones"]["captions"]))
+        self.assertFalse(rects_overlap(panel, geom["safe_zones"]["watermark"]))
+        self.assertFalse(rects_overlap(panel, geom["safe_zones"]["captions"]))
+
+        # Verify Dedicated Presentation Slide has NO wide-shot studio desk/laptop/mic behind the right slide zone
+        pres_plate = _plate((1920, 1080), (host_a, host_b), "host_a_ots_left", "Presentation Proof", "warm_studio")
+        arr = np.asarray(pres_plate, dtype=np.float32)
+        slide_bg = arr[panel["y"]:panel["y"] + panel["h"], panel["x"]:panel["x"] + panel["w"], :]
+        self.assertLess(float(slide_bg.mean()), 25.0)
+        self.assertLess(float(slide_bg.std()), 8.0)
+
+        # Verify 1.5-frame guard band around showcase_panel cuts prevents 1-frame boundary bleed onto wide shot
+        timeline = {
+            "turns": [
+                {"index": 1, "speaker": "host_b", "start_sec": 0.0, "end_sec": 10.0, "rms_peak": 0.3},
+                {"index": 2, "speaker": "host_a", "start_sec": 10.0, "end_sec": 20.0, "rms_peak": 0.3},
+                {"index": 3, "speaker": "host_b", "start_sec": 20.0, "end_sec": 26.0, "rms_peak": 0.3},
+            ]
+        }
+        cutaways = [{"start": 11.0, "end": 19.0, "display_mode": "showcase_panel", "speaker": "host_a", "source": "concept_card"}]
+        cams = direct_cameras_from_turns(timeline, duration=26.0, ratio="16:9", cutaways=cutaways)
+        pres_segs = [s for s in cams if s["camera"] == "host_a_ots_left"]
+        self.assertEqual(len(pres_segs), 1)
+        self.assertLessEqual(pres_segs[0]["start"], 11.0 - 0.04)
+        self.assertGreaterEqual(pres_segs[0]["end"], 19.0 + 0.04)
 
     def test_fix4_global_posh_voices_and_zero_clipping_2pass_broadcast_master(self) -> None:
         from studio_audio_master import broadcast_voice_polish_filters, master_audio_two_pass, measure_audio_mastering_metrics

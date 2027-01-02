@@ -846,13 +846,23 @@ def lipsync_turn_windows(
                         raise LipsyncError("Downloaded lip-sync MP4 failed ffprobe validation.")
                     cache_target = Path(entry["_cache_path"])
                     shutil.move(str(tmp_download), str(cache_target))
-                    outcomes.append({"entry": entry, "res_id": res_id, "kind": "rendered", "gpu_sec": gpu_sec, "cost_usd": cost_usd, "clip_path": cache_target, "warning": None})
+                    outcomes.append({
+                        "entry": entry,
+                        "res_id": res_id,
+                        "kind": "rendered",
+                        "gpu_sec": gpu_sec,
+                        "cost_usd": cost_usd,
+                        "clip_path": cache_target,
+                        "pose_telemetry": res.get("pose_telemetry") if isinstance(res.get("pose_telemetry"), dict) else None,
+                        "warning": None,
+                    })
                 except Exception as dl_err:
                     tmp_download.unlink(missing_ok=True)
                     outcomes.append({"entry": entry, "res_id": res_id, "kind": "failed", "gpu_sec": gpu_sec, "cost_usd": cost_usd, "clip_path": None,
                                      "warning": f"MuseTalk clip validation failed for {wid} ({_sanitize_error_detail(str(dl_err))}); fell back cleanly."})
         return {"outcomes": outcomes, "warnings": batch_warnings, "elapsed": time.monotonic() - started}
 
+    pose_telemetry: dict[str, dict[str, Any]] = {}
     try:
         if batches:
             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="lipsync-batch") as pool:
@@ -869,6 +879,8 @@ def lipsync_turn_windows(
                         warnings.append(str(outcome["warning"]))
                     if outcome["kind"] == "rendered":
                         clips[wid] = Path(outcome["clip_path"])
+                        if isinstance(outcome.get("pose_telemetry"), dict):
+                            pose_telemetry[wid] = outcome["pose_telemetry"]
                         rendered += 1
                         rendered_here += 1
                         _reconcile_lipsync(db, outcome["res_id"], outcome["gpu_sec"], outcome["cost_usd"], status="completed")
@@ -934,6 +946,7 @@ def lipsync_turn_windows(
         "budget_cap_reached": budget_cap_reached,
         "total_gpu_seconds": round(total_gpu_seconds, 3),
         "total_cost_usd": round(total_cost_usd, 6),
+        "pose_telemetry": pose_telemetry,
         "warnings": warnings,
     }
 

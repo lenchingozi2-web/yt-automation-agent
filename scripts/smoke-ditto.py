@@ -131,7 +131,7 @@ def _inspect_ditto_3frames(
         luma_delta <= 28.0
         and mid_mouth_stats["sat_mean"] >= max(18.0, src_mouth_stats["sat_mean"] * 0.50)
         and sharpness_ratio >= 0.35
-        and 1.8 <= avg_head_motion <= 32.0
+        and 0.8 <= avg_head_motion <= 18.0
         and mouth_motion >= 2.0
     )
 
@@ -257,12 +257,27 @@ def main() -> int:
                 save_compare=args.save_compare,
             )
 
+        pose_tel = (report.get("pose_telemetry") or {}).get("smoke_ditto_t001_host_a") or {}
+        damped_pitch_range = float(pose_tel.get("damped_pitch_range_deg", 99.0))
+        damped_pitch_min = float(pose_tel.get("damped_pitch_min_deg", -99.0))
+        damped_pitch_max = float(pose_tel.get("damped_pitch_max_deg", 99.0))
+        raw_pitch_vel_p95 = float(pose_tel.get("raw_pitch_vel_p95", 0.0))
+        damped_pitch_vel_p95 = float(pose_tel.get("damped_pitch_vel_p95", 999.0))
+        pose_ok = (
+            bool(pose_tel)
+            and damped_pitch_range <= 5.0
+            and abs(damped_pitch_min) <= 2.51
+            and abs(damped_pitch_max) <= 2.51
+            and (raw_pitch_vel_p95 <= 0.1 or damped_pitch_vel_p95 <= raw_pitch_vel_p95 * 0.45)
+        )
+
         print(
             f"[smoke-ditto] RESULT engine={report.get('engine')} rendered={report['rendered']} "
             f"fallback={report['fallback_count']} gpu_s={report['total_gpu_seconds']:.3f} "
             f"cost=${report['total_cost_usd']:.6f} elapsed={elapsed:.1f}s valid_mp4={valid}",
             flush=True,
         )
+        print(f"[smoke-ditto] POSE_TELEMETRY={json.dumps(pose_tel)} pose_ok={pose_ok}", flush=True)
         print(f"[smoke-ditto] VISUAL_CHECK={json.dumps(visual_check)}", flush=True)
         if report.get("warnings"):
             print(f"[smoke-ditto] warnings={report['warnings']}", flush=True)
@@ -274,12 +289,13 @@ def main() -> int:
             and float(report["total_gpu_seconds"]) > 0.0
             and float(report["total_cost_usd"]) > 0.0
             and valid
+            and pose_ok
             and bool(visual_check.get("passed"))
         )
         if not ok:
-            print("[smoke-ditto] FAILED Gate 2 (Ditto TalkingHead Live Close-Up & Motion Proof)!", flush=True)
+            print("[smoke-ditto] FAILED Gate 1 (Ditto Pose Damping + Live Close-Up Proof)!", flush=True)
             return 1
-        print("[smoke-ditto] PASSED Gate 2 (Ditto TalkingHead Live Close-Up & Motion Proof)!", flush=True)
+        print("[smoke-ditto] PASSED Gate 1 (Ditto Pose Damping + Live Close-Up Proof)!", flush=True)
         return 0
 
 
