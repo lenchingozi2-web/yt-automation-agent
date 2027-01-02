@@ -1208,7 +1208,8 @@ export async function executeMcpTool(
       const ownerUserId = await resolveMcpOwnerUserId(db, owner, deps.ownerUserId);
       const saved = await insertVideoFn(db, draft, ownerUserId);
       const normalized = normalizeVideo(saved);
-      const workerDispatch = await dispatch(normalized.id);
+      // Never pass normalized.id here: dispatchStudioWorker's optional arg is thumbnail_video_id (--retry-thumbnail).
+      const workerDispatch = await dispatch();
 
       return {
         ok: true,
@@ -1455,7 +1456,8 @@ export async function executeMcpTool(
       if (updateError) return { ok: false, error: sanitizeUpstreamError(updateError.message || "Could not stage upload.", 220) };
       if (!updatedRow) return { ok: false, error: "This video changed while staging. Retry once." };
 
-      const workerDispatch = await dispatch(jobId);
+      // Drain pending YouTube uploads (never pass jobId as thumbnail_video_id).
+      const workerDispatch = await dispatch();
       return {
         ok: true,
         summary: `Staged job ${jobId} as private for YouTube publishAt ${publishAtIso} (+${effectiveScheduleMinutes}m).`,

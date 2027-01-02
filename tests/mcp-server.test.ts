@@ -516,7 +516,8 @@ test("stage_youtube_upload strictly enforces private + publishAt >= +60m and blo
   if (!nowBlocked.ok) assert.equal(nowBlocked.blocked, true);
 
   // schedule_minutes < 60 is clamped up to 60 minutes minimum + private
-  let dispatchedId: string | undefined;
+  let dispatched = false;
+  let dispatchedThumbId: string | undefined = "sentinel";
   const staged = await executeMcpTool(
     "stage_youtube_upload",
     {
@@ -529,11 +530,12 @@ test("stage_youtube_upload strictly enforces private + publishAt >= +60m and blo
     {
       db: client,
       now: () => fixedNow,
-      dispatchWorker: async (id) => { dispatchedId = id; return { dispatched: true }; },
+      dispatchWorker: async (id) => { dispatched = true; dispatchedThumbId = id; return { dispatched: true }; },
     },
   );
   assert.equal(staged.ok, true);
-  assert.equal(dispatchedId, jobId);
+  assert.equal(dispatched, true);
+  assert.equal(dispatchedThumbId, undefined);
   if (staged.ok) {
     assert.equal(staged.data.privacy_status, "private");
     assert.equal(staged.data.schedule_minutes, MIN_MCP_SCHEDULE_MINUTES);
