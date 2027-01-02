@@ -302,7 +302,14 @@ def _normalize_bt709_mp4(raw_mp4: Path, out_mp4: Path, width: int, height: int, 
     """Normalize Ditto's raw output MP4 into exact-dimension BT.709 tv-range H.264."""
     even_w = width if width % 2 == 0 else width - 1
     even_h = height if height % 2 == 0 else height - 1
-    vf = f"fps={int(fps)},scale={even_w}:{even_h}:flags=lanczos:out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p"
+    # Gentle temporally-stable luma-only unsharp restores fine skin/eye/lip crispness
+    # after LivePortrait's 512x512 warp + paste-back without adding halos or chroma noise.
+    vf = (
+        f"fps={int(fps)},"
+        f"scale={even_w}:{even_h}:flags=lanczos:out_color_matrix=bt709:out_range=tv,"
+        f"unsharp=5:5:0.65:3:3:0.0,"
+        f"setsar=1,format=yuv420p"
+    )
     subprocess.run(
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
