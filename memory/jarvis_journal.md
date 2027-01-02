@@ -167,3 +167,13 @@
 - **Fix 2 & Gate 2 (Dedicated Full-Canvas Broadcast Presentation Slide & Zero 1-Frame Bleed):** Redesigned 16:9 `showcase_panel` (`host_a_ots_left` / `host_b_ots_right`) in `studio_podcast.py` into a clean deep-charcoal Keynote presentation slide (NO wide-shot studio room/desk behind the slide) with a rounded zoomed-in active-speaker camera card (`468×672`, `24.4%` width, rounded alpha mask + stationary 2px gold bezel for live Ditto video) beside the `69.6%` (`1336×680`) presentation slide zone, plus a `0.05s` (1.5-frame) turn-boundary camera guard band and `0.04s` wide-idle inset preventing any 1-frame bleed onto wide shots. Gate 2 frame proof visually verified.
 - **Fix 3 Status (MCP Daily Cap Hit Cleanly):** Live MCP `create_podcast_job` returned `Daily MCP job cap reached (5/5 jobs in the last 24 hours)` (`LENXIQ_MCP_MAX_DAILY_JOBS=5`, respected without bypass). Code and Modal Ditto engine are live on `main` (`1d58e9d`) so Boss Lenchi can trigger the final 45s 16:9 proof directly from Studio UI (**Create → Podcast**) immediately or via MCP once the 24h rolling window reopens.
 - Guardrails honored: `production_paused: true` remains active awaiting Boss Lenchi's final approval; `.github/workflows/nightly_research.yml` left unstaged and untouched; zero secrets logged.
+
+## Run 2027-01-02 11:04 UTC — Pharmacology (scheduled 05:00)
+- Day (Africa/Lagos): 2027-01-02 | Active MB course: Pharmacology | Mode: scheduled
+- WAT slot 05:00: auto_short
+- Production paused: Boss Lenchi paused automated production renders until Podcast Studio is broadcast-grade (host-loop upgrade in progress). — Phase 0 sweep only; no new podcasts/Auto-Long/Auto-Short queued.
+
+## Scheduled run 2027-01-02T09:00+0100 — success
+- GitHub Actions scheduled slot finished with status `success`.
+- Last run: 2027-01-02T12:04:28.205818+01:00 | Next run: 2027-01-02T13:00:00+01:00.
+- Run id: 53288405943.
