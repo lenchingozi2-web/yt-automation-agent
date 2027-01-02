@@ -945,7 +945,11 @@ def prepare_scene_audio(audio, path, duration, *, normalize=True, tempo=1):
     resample_48k = ffmpeg_resample_48k_filter()
     filters = []
     if normalize:
-        filters += broadcast_voice_polish_filters(include_resample=True, include_limiter=False, include_loudnorm=False)
+        # Linear EQ polish per scene preserves relative dynamics; smooth broadcast compression,
+        # brickwall limiting, and -16 LUFS mastering are applied continuously on the stitched bus.
+        filters += broadcast_voice_polish_filters(
+            include_resample=True, include_compressor=False, include_limiter=False, include_loudnorm=False,
+        )
     if abs((tempo - 1) * duration) > 1 / 30:
         while tempo > 2:
             filters.append("atempo=2")
@@ -958,7 +962,6 @@ def prepare_scene_audio(audio, path, duration, *, normalize=True, tempo=1):
         filters += [resample_48k, "aformat=channel_layouts=stereo"]
         gain = narration_gain(audio, filters)
         filters.append(f"volume={gain:.3f}dB")
-        filters.append("alimiter=limit=-1.5dB:attack=5:release=50:level=0")
     samples = round(duration * 48000)
     filters += [resample_48k, f"apad=whole_len={samples}", f"atrim=end_sample={samples}", "asetpts=N/SR/TB"]
     if normalize:
@@ -1240,12 +1243,12 @@ def _rebuild_stitched_picture(rendered: list[Path], lengths: list[float], narrat
         filters.extend([
             f"[{narration_index + 1}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume={music_volume:.3f}[musicbus]",
             f"[musicbus][{narration_index}:a:0]sidechaincompress=threshold=0.025:ratio={music_ducking:.1f}:attack=20:release=700[duckedmusic]",
-            f"[{narration_index}:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[finalbus]",
+            f"[{narration_index}:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120:makeup=2,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000[finalbus]",
         ])
         audio_map = "[finalbus]"
     else:
         independent += ["-i", str(narration)]
-        filters.append(f"[{narration_index}:a:0]alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[finalbus]")
+        filters.append(f"[{narration_index}:a:0]acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120:makeup=2,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000[finalbus]")
         audio_map = "[finalbus]"
     frame_count = sum(round(length * 30) for length in lengths)
     run([*independent, "-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
@@ -1281,13 +1284,13 @@ def stitch(rendered: list[Path], directory: Path, *, music: Path | None = None,
         inputs += ["-stream_loop", "-1", "-i", str(music)]
         audio_filter = [f"[2:a:0]aresample=48000,aformat=channel_layouts=stereo,volume={music_volume:.3f}[musicbus]",
                         f"[musicbus][1:a:0]sidechaincompress=threshold=0.025:ratio={music_ducking:.1f}:attack=20:release=700[duckedmusic]",
-                        "[1:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[finalbus]"]
+                        "[1:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120:makeup=2,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000[finalbus]"]
         audio_map = "[finalbus]"
     else:
-        audio_filter = ["[1:a:0]alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[finalbus]"]
+        audio_filter = ["[1:a:0]acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120:makeup=2,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000[finalbus]"]
         audio_map = "[finalbus]"
     inputs += ["-map", "0:v:0", "-map", audio_map]
-    output = ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final)]
+    output = ["-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final)]
     picture_clock = [] if picture_track(rendered[0]).get("has_b_frames") else [
         "-bsf:v", "setts=pts=N*3000:dts=N*3000:duration=3000:time_base=1/90000",
         "-video_track_timescale", "90000",

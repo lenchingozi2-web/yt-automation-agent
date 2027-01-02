@@ -39,6 +39,7 @@ def ffmpeg_resample_48k_filter() -> str:
 def broadcast_voice_polish_filters(
     *,
     include_resample: bool = True,
+    include_compressor: bool = True,
     include_limiter: bool = True,
     include_loudnorm: bool = True,
 ) -> list[str]:
@@ -55,12 +56,14 @@ def broadcast_voice_polish_filters(
         "equalizer=f=180:t=q:w=1.2:g=1.5",
         "equalizer=f=3200:t=q:w=1.5:g=-1.5",
         "equalizer=f=6800:t=q:w=2.0:g=-2.0",
-        "acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120:makeup=2",
     ])
+    if include_compressor:
+        chain.append("acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120:makeup=2")
     if include_limiter:
         chain.append("alimiter=limit=-1.5dB:attack=5:release=50:level=0")
     if include_loudnorm:
         chain.append("loudnorm=I=-16:TP=-1.5:LRA=9")
+        chain.append("aresample=48000")
     return chain
 
 
