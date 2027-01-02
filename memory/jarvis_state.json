@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-02T09:02:00+00:00",
+  "updated_at": "2027-01-02T11:04:28.205818+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -60,11 +60,11 @@
       "17:00",
       "21:00"
     ],
-    "last_run_at": "2027-01-02T06:08:12.768088+01:00",
-    "next_run_at": "2027-01-02T09:00:00+01:00",
-    "last_slot": "2027-01-02T05:00+0100",
+    "last_run_at": "2027-01-02T12:04:28.205818+01:00",
+    "next_run_at": "2027-01-02T13:00:00+01:00",
+    "last_slot": "2027-01-02T09:00+0100",
     "last_status": "success",
-    "last_run_id": "53252162277",
+    "last_run_id": "53288405943",
     "slots": {
       "2027-01-01T13:00": {
         "status": "completed",
@@ -87,6 +87,15 @@
         "status": "completed",
         "finished_at": "2027-01-02T06:08:12.768088+01:00",
         "run_id": "53252162277"
+      },
+      "2027-01-02T05:00": {
+        "status": "completed",
+        "finished_at": "2027-01-02T12:04:28.130210+01:00"
+      },
+      "2027-01-02T09:00+0100": {
+        "status": "completed",
+        "finished_at": "2027-01-02T12:04:28.205818+01:00",
+        "run_id": "53288405943"
       }
     },
     "worker": "jarvis.orchestrator (Python/Gemini)",
@@ -217,6 +226,18 @@
       "at": "2027-01-02T09:02:00+00:00",
       "type": "ditto_pose_damping_and_dedicated_presentation_slide",
       "summary": "Fixed the final 2 visual issues Boss Lenchi flagged on bc7d0ae3 (voice and face/lip-sync approved) while keeping all audio/voice files 100% untouched (commit 1d58e9d; Studio checks 53275212142, Studio Cloudflare preview checks 53275212149, Studio integration probe 53275212183 all green). Fix 1 & Gate 1 (Cure Agama-Lizard Head-Bobbing in Ditto TalkingHead): added degree-space pose-only damping + clamping + zero-phase Gaussian temporal low-pass smoothing (damp_and_smooth_pose_trajectory in modal_worker/ditto_engine.py) BEFORE LivePortrait warping while leaving exp (lips/jaw/eyes) 100% untouched (speaking: pitch 0.24x +/-2.5deg, yaw 0.40x +/-4.0deg, roll 0.30x +/-2.5deg, t 0.20x, 19-frame smooth; idle: pitch 0.10x, yaw/roll 0.15x, t 0.10x, 25-frame smooth). Redeployed Modal (53275214471); live Gate 1 smoke (53275256530) PASSED in 48.1s (13.907 GPU-s, $0.004255): raw_pitch_range_deg 9.517 -> damped_pitch_range_deg 1.835 (-1.048..+0.786), raw_pitch_vel_p95 22.537 -> damped_pitch_vel_p95 3.554 deg/s (-84.2% vertical bobbing), while keeping mouth_motion_mad=9.36, luma_delta=4.3, sharpness_ratio=0.504. Fix 2 & Gate 2 (Dedicated Full-Canvas Broadcast Presentation Slide): redesigned 16:9 showcase_panel (host_a_ots_left / host_b_ots_right) in studio_podcast.py into a clean deep-charcoal Keynote presentation slide (NO wide-shot studio room/desk behind slide) with a rounded zoomed-in active-speaker camera card (468x672, 24.4% width, rounded mask + stationary 2px gold bezel for live Ditto video) beside the 69.6% (1336x680) slide zone + 1.5-frame (0.05s) turn-boundary guard band preventing any 1-frame bleed onto wide shots. Gate 2 frame visually verified. Fix 3 live MCP render blocked strictly by documented LENXIQ_MCP_MAX_DAILY_JOBS=5/24h cap (5/5 used); Boss Lenchi can trigger the final 45s 16:9 proof directly from Studio UI Create -> Podcast or once the 24h rolling MCP window reopens. production_paused stays true; nightly_research.yml untouched."
+    },
+    {
+      "at": "2027-01-02T11:04:28.130210+00:00",
+      "day": "2027-01-02",
+      "course": "Pharmacology",
+      "mode": "scheduled",
+      "slot_wat": "05:00",
+      "notes": [
+        "Day (Africa/Lagos): 2027-01-02 | Active MB course: Pharmacology | Mode: scheduled",
+        "WAT slot 05:00: auto_short",
+        "Production paused: Boss Lenchi paused automated production renders until Podcast Studio is broadcast-grade (host-loop upgrade in progress). — Phase 0 sweep only; no new podcasts/Auto-Long/Auto-Short queued."
+      ]
     }
   ],
   "production_paused": true,
