@@ -24,6 +24,23 @@ MODEL_DIR = Path("/models/wan22-ti2v-5b-turbo")
 HF_REPO_ID = "yetter-ai/Wan2.2-TI2V-5B-Turbo-Diffusers"
 HF_REVISION = "15f1944bf867c08e18dcf0a79e41a6176e590edc"
 
+KEYFRAME_MODEL_DIR = Path("/models/realvisxl-v5-lightning")
+KEYFRAME_HF_REPO = "SG161222/RealVisXL_V5.0_Lightning"
+KEYFRAME_REQUIRED_FILES = (
+    "model_index.json",
+    "scheduler/scheduler_config.json",
+    "tokenizer/vocab.json",
+    "tokenizer_2/vocab.json",
+    "text_encoder/config.json",
+    "text_encoder/model.fp16.safetensors",
+    "text_encoder_2/config.json",
+    "text_encoder_2/model.fp16.safetensors",
+    "unet/config.json",
+    "unet/diffusion_pytorch_model.fp16.safetensors",
+    "vae/config.json",
+    "vae/diffusion_pytorch_model.safetensors",
+)
+
 MUSETALK_VOLUME_NAME = "lenxiq-musetalk-weights"
 MUSETALK_MODELS_ROOT = Path("/musetalk-models")
 MUSETALK_HF_REPO = "TMElyralab/MuseTalk"
@@ -332,6 +349,61 @@ def download_ditto_weights() -> dict[str, object]:
     }
 
 
+@app.function(
+    image=download_image,
+    volumes={"/models": model_volume},
+    secrets=[hf_secret],
+    timeout=2 * 60 * 60,
+    retries=0,
+)
+def download_keyframe_weights() -> dict[str, object]:
+    """Pre-cache compact fp16 RealVisXL V5.0 Lightning + fp32 VAE (~6.5 GB) onto lenxiq-wan22-weights."""
+    from huggingface_hub import snapshot_download
+
+    model_volume.reload()
+    KEYFRAME_MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    token = os.environ.get("HF_TOKEN") or None
+    snapshot_download(
+        repo_id=KEYFRAME_HF_REPO,
+        local_dir=str(KEYFRAME_MODEL_DIR),
+        token=token,
+        allow_patterns=[
+            "model_index.json",
+            "scheduler/*",
+            "tokenizer/*",
+            "tokenizer_2/*",
+            "text_encoder/config.json",
+            "text_encoder/model.fp16.safetensors",
+            "text_encoder_2/config.json",
+            "text_encoder_2/model.fp16.safetensors",
+            "unet/config.json",
+            "unet/diffusion_pytorch_model.fp16.safetensors",
+            "vae/config.json",
+            "vae/diffusion_pytorch_model.safetensors",
+        ],
+    )
+    missing = [rel for rel in KEYFRAME_REQUIRED_FILES if not (KEYFRAME_MODEL_DIR / rel).is_file()]
+    if missing:
+        raise RuntimeError("RealVisXL keyframe snapshot is incomplete: " + ", ".join(missing))
+    total_bytes = sum((KEYFRAME_MODEL_DIR / rel).stat().st_size for rel in KEYFRAME_REQUIRED_FILES)
+    marker = KEYFRAME_MODEL_DIR / ".lenxiq-keyframe.json"
+    marker.write_text(
+        json.dumps({
+            "repo_id": KEYFRAME_HF_REPO,
+            "verified_bytes": total_bytes,
+            "required_files": len(KEYFRAME_REQUIRED_FILES),
+        }, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    model_volume.commit()
+    return {
+        "repo_id": KEYFRAME_HF_REPO,
+        "model_dir": str(KEYFRAME_MODEL_DIR),
+        "required_files": len(KEYFRAME_REQUIRED_FILES),
+        "verified_bytes": total_bytes,
+    }
+
+
 @app.local_entrypoint()
 def main(target: str = "wan") -> None:
     choice = (target or "wan").strip().lower()
@@ -341,6 +413,12 @@ def main(target: str = "wan") -> None:
             "Verified pinned Wan checkpoint in Modal Volume: "
             f"{result['repo_id']}@{result['revision']} "
             f"({result['verified_bytes']} bytes across {result['required_files']} required files)."
+        )
+    if choice in {"keyframe", "all"}:
+        kf = download_keyframe_weights.remote()
+        print(
+            "Verified RealVisXL keyframe checkpoint in Modal Volume: "
+            f"{kf['repo_id']} ({kf['verified_bytes']} bytes across {kf['required_files']} required files)."
         )
     if choice in {"musetalk", "all"}:
         mt = download_musetalk_weights.remote()

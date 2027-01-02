@@ -331,8 +331,13 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     total_cost = round(float(res_a["cost_usd"]) + float(res_b["cost_usd"]), 6)
+    engine_name = (
+        "realvisxl_v5_lightning_keyframe_plus_wan22_720p_i2v"
+        if res_a.get("mode_used") == "keyframe_i2v" and res_b.get("mode_used") == "keyframe_i2v"
+        else "wan22_ti2v_5b_turbo_native_720p_t2v"
+    )
     report = {
-        "engine": "wan22_ti2v_5b_turbo_native_720p_t2v",
+        "engine": engine_name,
         "total_cost_usd": total_cost,
         "clip_a": {"modal": res_a, "inspect": inspect_a},
         "clip_b": {"modal": res_b, "inspect": inspect_b},

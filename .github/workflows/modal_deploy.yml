@@ -10,6 +10,7 @@ on:
         options:
           - setup_secret
           - download_weights
+          - download_keyframe_weights
           - download_musetalk_weights
           - download_ditto_weights
           - deploy
@@ -67,6 +68,10 @@ jobs:
       - name: Download and verify Wan weights
         if: inputs.action == 'download_weights'
         run: modal run modal_worker/download_weights.py
+
+      - name: Download and verify RealVisXL V5.0 Lightning keyframe weights
+        if: inputs.action == 'download_keyframe_weights'
+        run: modal run modal_worker/download_weights.py --target keyframe
 
       - name: Download and verify MuseTalk v1.5 weights
         if: inputs.action == 'download_musetalk_weights'

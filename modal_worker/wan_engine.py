@@ -49,6 +49,15 @@ VOLUME_NAME = "lenxiq-wan22-weights"
 MODEL_DIR = Path("/models/wan22-ti2v-5b-turbo")
 HF_REPO_ID = "yetter-ai/Wan2.2-TI2V-5B-Turbo-Diffusers"
 HF_REVISION = "15f1944bf867c08e18dcf0a79e41a6176e590edc"
+KEYFRAME_MODEL_DIR = Path("/models/realvisxl-v5-lightning")
+KEYFRAME_HF_REPO = "SG161222/RealVisXL_V5.0_Lightning"
+KEYFRAME_NEGATIVE_PROMPT = (
+    "blurry, hazy, melted, psychedelic, rainbow glitch, oil painting, distorted, "
+    "wireframe, grid overlay, chain-link fence, metal cage, mesh bars, "
+    "deformed face, deformed eyes, bad eyes, asymmetrical eyes, deformed teeth, "
+    "extra limbs, fused fingers, bad anatomy, low quality, oversaturated, "
+    "morphing blobs, cartoon, anime, drawing, text, watermark, compression artifacts"
+)
 DEFAULT_GPU = os.getenv("LENXIQ_WAN_GPU", "L40S").strip().upper() or "L40S"
 ALLOWED_GPUS = {"L40S", "H100"}
 FPS = 24
@@ -184,6 +193,9 @@ def _validate_job(job: object) -> dict[str, Any]:
     guidance_scale = job.get("guidance_scale", 1.0)
     if isinstance(guidance_scale, bool) or not isinstance(guidance_scale, (int, float)) or not 0.0 <= float(guidance_scale) <= 12.0:
         raise ValueError("guidance_scale must be a number between 0.0 and 12.0.")
+    use_keyframe = job.get("use_keyframe", True)
+    if type(use_keyframe) is not bool:
+        raise ValueError("use_keyframe must be a boolean.")
 
     return {
         **job,
@@ -198,9 +210,47 @@ def _validate_job(job: object) -> dict[str, Any]:
         "dry_run": dry_run,
         "num_inference_steps": num_inference_steps,
         "guidance_scale": float(guidance_scale),
+        "use_keyframe": use_keyframe,
         "r2_put_headers": headers,
         **({"mode": mode} if mode is not None else {}),
     }
+
+
+def _condense_for_keyframe(prompt: str) -> str:
+    """Distill a Cinema motion prompt into a subject-first still prompt fitting SDXL's 77-token CLIP window."""
+    text = re.sub(r"\s+", " ", str(prompt or "")).strip()
+    if not text:
+        return "photorealistic 35mm cinema still, razor-sharp focus, volumetric lighting"
+    section_re = re.compile(r"\b(Camera move|Subject & action|Setting|Lighting|Style)\s*:", re.I)
+    matches = list(section_re.finditer(text))
+    if matches:
+        sections: dict[str, str] = {}
+        for idx, m in enumerate(matches):
+            key = m.group(1).lower()
+            start = m.end()
+            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+            sections[key] = text[start:end].strip(" .;,")
+        ordered = [
+            sections.get("subject & action", ""),
+            sections.get("setting", ""),
+            sections.get("lighting", ""),
+        ]
+        core = ", ".join(part for part in ordered if part)
+    else:
+        core = text
+    # Remove camera-motion verbs that belong to Stage B I2V, not a still photograph.
+    core = re.sub(
+        r"\b(?:gliding slowly|smooth steady dolly[- ]?(?:in|out|back)|slow dolly[- ]?(?:in|out|back)|"
+        r"lateral tracking glide|gentle controlled arc|slow pull[- ]?back)\b",
+        "",
+        core,
+        flags=re.I,
+    )
+    core = re.sub(r"\s+", " ", core).strip(" ,;.")
+    words = core.split()
+    if len(words) > 56:
+        core = " ".join(words[:56]).rstrip(",;:")
+    return f"{core}, photorealistic 35mm film still, razor-sharp focus, crisp detail, natural lighting"
 
 
 def parse_submit_payload(body: object) -> list[dict[str, Any]]:
@@ -281,7 +331,7 @@ def _upload_r2(job: dict[str, Any], path: Path) -> None:
     gpu=DEFAULT_GPU,
     volumes={"/models": MODEL_VOL},
     cpu=4,
-    memory=32768,
+    memory=49152,
     scaledown_window=25,
     max_containers=4,
     timeout=900,
@@ -354,7 +404,87 @@ class Wan22Engine:
         self._placement_mode = "gpu_resident"
         self.t2v.to(self.device)
         self.i2v.to(self.device)
+        self.keyframe_pipe = None
         self.torch = torch
+
+    def _load_keyframe_pipe(self) -> Any:
+        if getattr(self, "keyframe_pipe", None) is not None:
+            return self.keyframe_pipe
+        marker = KEYFRAME_MODEL_DIR / ".lenxiq-keyframe.json"
+        if not marker.is_file():
+            return None
+        from diffusers import AutoencoderKL, DPMSolverSinglestepScheduler, StableDiffusionXLPipeline
+
+        kf_vae = AutoencoderKL.from_pretrained(
+            str(KEYFRAME_MODEL_DIR),
+            subfolder="vae",
+            torch_dtype=self.torch.float32,
+            local_files_only=True,
+        )
+        pipe = StableDiffusionXLPipeline.from_pretrained(
+            str(KEYFRAME_MODEL_DIR),
+            vae=kf_vae,
+            torch_dtype=self.torch.float16,
+            variant="fp16",
+            use_safetensors=True,
+            add_watermarker=False,
+            local_files_only=True,
+        )
+        pipe.scheduler = DPMSolverSinglestepScheduler.from_config(
+            pipe.scheduler.config,
+            use_karras_sigmas=True,
+        )
+        pipe.set_progress_bar_config(disable=True)
+        self.keyframe_pipe = pipe
+        print(f"[wan22] loaded Stage A keyframe model {KEYFRAME_HF_REPO}", flush=True)
+        return pipe
+
+    def _generate_keyframe(
+        self,
+        prompt: str,
+        negative_prompt: str,
+        width: int,
+        height: int,
+        seed: int,
+    ) -> tuple[Any | None, float]:
+        pipe = self._load_keyframe_pipe()
+        if pipe is None:
+            return None, 0.0
+        # Move Wan2.2 off GPU before Stage A keyframe generation so L40S stays well under VRAM limits.
+        self._clear_pipeline_hooks()
+        self.t2v.to("cpu")
+        self._placement_mode = "cpu"
+        self.torch.cuda.empty_cache()
+
+        start_ev = self.torch.cuda.Event(enable_timing=True)
+        end_ev = self.torch.cuda.Event(enable_timing=True)
+        kf_prompt = _condense_for_keyframe(prompt)
+        kf_neg = f"{KEYFRAME_NEGATIVE_PROMPT}, {negative_prompt}"[:900]
+        try:
+            pipe.to(self.device)
+            # Keep SDXL VAE in float32 to guarantee zero NaN/black-box decode glitches
+            pipe.vae.to(dtype=self.torch.float32)
+            generator = self.torch.Generator(device=self.device).manual_seed(int(seed))
+            start_ev.record()
+            with self.torch.inference_mode():
+                image = pipe(
+                    prompt=kf_prompt,
+                    negative_prompt=kf_neg,
+                    width=width,
+                    height=height,
+                    num_inference_steps=6,
+                    guidance_scale=2.0,
+                    generator=generator,
+                ).images[0].convert("RGB")
+            self.torch.cuda.synchronize()
+            end_ev.record()
+            self.torch.cuda.synchronize()
+            kf_gpu_s = float(start_ev.elapsed_time(end_ev)) / 1000.0
+            print(f"[wan22] Stage A keyframe rendered {width}x{height} in {kf_gpu_s:.2f}s prompt={kf_prompt[:110]}", flush=True)
+            return image, kf_gpu_s
+        finally:
+            pipe.to("cpu")
+            self.torch.cuda.empty_cache()
 
     def _clear_pipeline_hooks(self) -> None:
         for pipe in (self.t2v, self.i2v):
@@ -432,8 +562,10 @@ class Wan22Engine:
                 if guidance_scale > 1.0 and job.get("negative_prompt"):
                     parameters["negative_prompt"] = job["negative_prompt"]
                 # Explicit per-job image_url (host-loop generation) takes precedence over
-                # chain conditioning so each job animates from its own reference frame.
+                # Stage A keyframe generation and chain conditioning.
                 init_image = None
+                kf_gpu_seconds = 0.0
+                mode_used = "t2v"
                 explicit_url = job.get("image_url")
                 if isinstance(explicit_url, str) and explicit_url.startswith("https://"):
                     import io as _io
@@ -443,9 +575,30 @@ class Wan22Engine:
                         raw_image = response.read()
                     with Image.open(_io.BytesIO(raw_image)) as opened:
                         init_image = opened.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                    mode_used = "i2v_explicit"
+                elif previous_last_frame is not None and job.get("mode", "i2v") == "i2v":
+                    mode_used = "i2v_chain"
+                elif job.get("use_keyframe", True):
+                    # 2-Stage Keyframe-Anchored AI Cinema: Stage A (RealVisXL V5.0 Lightning,
+                    # 6 steps, CFG=2.0 with full negative prompt) generates a razor-sharp
+                    # photorealistic 720p keyframe; Stage B (Wan2.2-TI2V-5B-Turbo I2V) animates
+                    # it with smooth physically grounded camera motion.
+                    kf_img, kf_gpu_seconds = self._generate_keyframe(
+                        job["prompt"],
+                        job["negative_prompt"],
+                        width,
+                        height,
+                        int(job.get("seed", 0)),
+                    )
+                    if kf_img is not None:
+                        init_image = kf_img
+                        mode_used = "keyframe_i2v"
+
                 use_i2v = init_image is not None or (previous_last_frame is not None and job.get("mode", "i2v") == "i2v")
                 high_res = (width * height) > (864 * 512)
                 active_pipe = self._select_pipeline_placement(use_i2v=use_i2v, high_res=high_res)
+                # Restart CUDA timing around Stage B Wan2.2 so total gpu_seconds = Stage A + Stage B.
+                start_event.record()
                 infer_ctx = self.torch.inference_mode() if hasattr(self.torch, "inference_mode") else contextlib.nullcontext()
                 with infer_ctx:
                     if not use_i2v:
@@ -455,7 +608,8 @@ class Wan22Engine:
                 self.torch.cuda.synchronize()
                 end_event.record()
                 self.torch.cuda.synchronize()
-                gpu_seconds = float(start_event.elapsed_time(end_event)) / 1000.0
+                wan_gpu_seconds = float(start_event.elapsed_time(end_event)) / 1000.0
+                gpu_seconds = kf_gpu_seconds + wan_gpu_seconds
                 peak_vram_gb = float(self.torch.cuda.max_memory_reserved()) / (1024**3)
 
                 raw_frames = output.frames[0]
@@ -484,12 +638,14 @@ class Wan22Engine:
                     "beat_id": job["beat_id"],
                     "status": status,
                     "gpu_seconds": round(gpu_seconds, 3),
+                    "keyframe_gpu_seconds": round(kf_gpu_seconds, 3),
                     "width": width,
                     "height": height,
                     "frames": frame_count,
                     "fps": job["fps"],
                     "checkpoint_id": HF_REPO_ID,
-                    "mode_used": "i2v" if use_i2v else "t2v",
+                    "keyframe_checkpoint_id": KEYFRAME_HF_REPO if mode_used == "keyframe_i2v" else None,
+                    "mode_used": mode_used,
                     "flow_shift": shift,
                     "num_inference_steps": num_inference_steps,
                     "guidance_scale": guidance_scale,
