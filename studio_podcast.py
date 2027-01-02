@@ -141,11 +141,14 @@ def broadcast_layout_geometry(
             panel_h = _even(min(avail_h * 0.40, height * 0.25))
             panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
         else:
-            # 16:9 upper-center editorial callout: sits cleanly in the dark space above the
-            # desk between both hosts' heads, strictly clear of top-right watermark & captions.
-            panel_w = _even(width * 0.36)
-            panel_h = _even(min(avail_h * 0.46, height * 0.30))
-            panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
+            # 16:9 minimalist upper-center editorial callout: centered cleanly in the upper dark
+            # space with strict bottom ceiling (y + h <= 340 at 1080p) so it NEVER crowds Host A
+            # or Host B's hair/head (~y=335), while staying ~240px clear of the top-right watermark.
+            panel_y = max(24, int(round(height * 0.024)))
+            max_bottom = int(round(height * (332.0 / 1080.0)))
+            panel_h = _even(min(height * 0.28, max(120, max_bottom - panel_y)))
+            panel_w = _even(min(width * 0.48, max(320, (wm["x"] - 36 - width // 2) * 2)))
+            panel = {"x": int((width - panel_w) // 2), "y": int(panel_y), "w": panel_w, "h": panel_h}
         return {
             "mode": display_mode,
             "panel": panel,
@@ -1340,10 +1343,11 @@ def _render_host_pip_png(
 
 
 def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], output_path: Path, *, theme: str = "warm_studio") -> Path:
-    """Render a sleek, minimalist broadcast editorial concept graphic (comparison, pathway, or bullets).
+    """Render a bold, minimalist, mobile-readable broadcast editorial graphic (comparison, pathway, or bullets).
 
-    Zero raw transcript text, zero speaker prefixes, zero overflow. Floats cleanly in the
-    dark studio space above the shared podcast desk.
+    Zero top micro-kicker (nothing ever clips against the gold top bar), generous 32px top/bottom
+    padding below the gold bar, zero raw transcript text, zero speaker prefixes, and phone-legible
+    typography sized for either the upper-center floating card or the 58% Speaker + Slide panel.
     """
     import textwrap
     from studio_podcast_engine import assert_zero_speaker_leak
@@ -1351,10 +1355,11 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
     w, h = _even(card_size[0], 32), _even(card_size[1], 32)
     _, accent = _PALETTE.get(theme, _PALETTE["warm_studio"])
     cool_accent = (122, 186, 232)
-    pad = 16
+    pad = 14
     inner_w = max(64, w - pad * 2)
     inner_h = max(64, h - pad * 2)
-    radius = min(20, max(12, min(inner_w, inner_h) // 18))
+    radius = min(22, max(12, min(inner_w, inner_h) // 16))
+    is_large_panel = inner_w >= 900 and inner_h >= 460
 
     canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -1363,74 +1368,68 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
 
     card = Image.new("RGBA", (inner_w, inner_h), (0, 0, 0, 0))
     cd = ImageDraw.Draw(card, "RGBA")
-    # Deep frosted obsidian broadcast card with subtle thin rim
-    cd.rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=radius, fill=(13, 16, 23, 236))
-    # Subtle thin top accent line (minimalist editorial feel)
-    accent_h = max(3, min(5, inner_h // 80))
-    cd.rectangle((0, 0, inner_w, accent_h), fill=(*accent, 235))
+    cd.rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=radius, fill=(13, 16, 23, 240))
+    accent_h = 5 if is_large_panel else 4
+    cd.rectangle((0, 0, inner_w, accent_h), fill=(*accent, 238))
 
     layout = str(cut.get("concept_layout") or "bullets").strip().lower()
     if layout not in {"comparison", "pathway", "bullets"}:
         layout = "bullets"
 
-    kicker_map = {
-        "comparison": "EXAM CONTRAST",
-        "pathway": "MECHANISM PATHWAY",
-        "bullets": "HIGH-YIELD MECHANISM",
-    }
-    kicker = assert_zero_speaker_leak(str(cut.get("concept_kicker") or kicker_map[layout]), context="card_kicker", auto_clean=True).upper()[:28]
     title = assert_zero_speaker_leak(str(cut.get("concept_title") or cut.get("title") or "Key Concept"), context="card_title", auto_clean=True).strip()[:52]
 
-    margin_x = max(24, int(inner_w * 0.055))
-    # Generous top padding below the gold top accent bar so the micro-kicker never clips
-    # against the accent border across DejaVuSans, LiberationSans, or Roboto metrics.
-    kicker_size = max(11, min(15, int(inner_h * 0.038)))
-    kicker_font = _font(kicker_size, True)
-    kb = cd.textbbox((0, 0), kicker, font=kicker_font)
-    kicker_top_offset = max(0, -int(kb[1]))
-    y = accent_h + max(24, int(inner_h * 0.085)) + kicker_top_offset
+    margin_x = max(28, int(inner_w * 0.048))
+    # Generous 32px top/bottom padding below the gold bar (proportionally scaled on smaller cards)
+    pad_top = max(22, min(36, int(round(32 * min(1.0, inner_h / 260.0)))))
+    pad_bottom = pad_top
 
-    # Micro-kicker + clean modern sans headline
-    cd.text((margin_x, y), kicker, font=kicker_font, fill=(*accent, 235))
-    kicker_h = max(kicker_size, int(kb[3] - kb[1]))
-    y += int(kicker_h * 1.55)
-
-    title_size = max(18, min(36, int(min(inner_h * 0.095, inner_w * 0.055))))
+    # NO top micro-kicker line — headline starts cleanly with generous padding below gold bar.
+    if is_large_panel:
+        title_size = max(36, min(44, int(inner_w * 0.039)))
+    else:
+        title_size = max(28, min(38, int(min(inner_h * 0.145, inner_w * 0.046))))
     title_font = _font(title_size, True)
-    title_chars = max(16, int((inner_w - margin_x * 2) / (title_size * 0.56)))
-    for line in textwrap.wrap(title, width=title_chars)[:2]:
-        cd.text((margin_x, y), line, font=title_font, fill=(248, 250, 252, 255))
+    title_chars = max(18, int((inner_w - margin_x * 2) / (title_size * 0.56)))
+    title_lines = textwrap.wrap(title, width=title_chars)[:2]
+
+    y = accent_h + pad_top
+    for line in title_lines:
+        tb = cd.textbbox((0, 0), line, font=title_font)
+        cd.text((margin_x, y - min(0, int(tb[1]))), line, font=title_font, fill=(248, 250, 252, 255))
         y += int(title_size * 1.18)
 
-    y += max(8, int(inner_h * 0.025))
-    cd.line((margin_x, y, inner_w - margin_x, y), fill=(255, 255, 255, 26), width=1)
-    y += max(12, int(inner_h * 0.04))
+    y += 10 if is_large_panel else 6
+    cd.line((margin_x, y, inner_w - margin_x, y), fill=(255, 255, 255, 32), width=2 if is_large_panel else 1)
+    y += 22 if is_large_panel else 14
 
     avail_w = inner_w - margin_x * 2
-    avail_h = max(40, inner_h - y - max(16, int(inner_h * 0.05)))
+    avail_h = max(48, inner_h - y - pad_bottom)
 
     if layout == "comparison" and cut.get("concept_left") and cut.get("concept_right"):
         left_col = cut["concept_left"]
         right_col = cut["concept_right"]
-        gap = max(16, int(avail_w * 0.04))
-        col_w = max(80, (avail_w - gap) // 2)
-        col_h = avail_h
+        gap = max(24, int(avail_w * 0.036))
+        col_w = max(120, (avail_w - gap) // 2)
         col_specs = [
             (margin_x, left_col, accent),
             (margin_x + col_w + gap, right_col, cool_accent),
         ]
-        head_size = max(14, min(23, int(min(col_h * 0.12, col_w * 0.075))))
+        # Large, crystal-clear phone-readable typography (30-34px body inside 58% Speaker+Slide panel)
+        head_size = max(30, min(38, int(min(avail_h * 0.11, col_w * 0.072)))) if is_large_panel else max(18, min(24, int(col_w * 0.064)))
         head_font = _font(head_size, True)
-        item_size = max(13, min(20, int(min(col_h * 0.105, col_w * 0.064))))
+        item_size = max(28, min(32, int(min(avail_h * 0.092, col_w * 0.064)))) if is_large_panel else max(16, min(22, int(col_w * 0.056)))
         item_font = _font(item_size, False)
-        item_chars = max(12, int((col_w - 28) / (item_size * 0.56)))
+        item_chars = max(14, int((col_w - 58) / (item_size * 0.56)))
+        # Keep comparison columns cleanly proportioned so 2-3 bullets fill the card with balanced whitespace
+        col_h = min(avail_h, max(int(avail_h * 0.72), int(head_size * 2.2 + 3 * item_size * 3.1))) if is_large_panel else avail_h
+        col_y = y + max(0, (avail_h - col_h) // 2)
         for cx, col_data, col_acc in col_specs:
-            cd.rounded_rectangle((cx, y, cx + col_w, y + col_h), radius=12, fill=(20, 25, 36, 220), outline=(*col_acc, 72), width=1)
-            cd.rectangle((cx + 12, y, cx + col_w - 12, y + 3), fill=(*col_acc, 220))
-            col_title = assert_zero_speaker_leak(str(col_data.get("header") or ""), context="card_col", auto_clean=True).strip()[:28]
-            cy = y + max(18, int(col_h * 0.08))
-            cd.text((cx + 14, cy), col_title, font=head_font, fill=(*col_acc, 255))
-            cy += int(head_size * 1.45)
+            cd.rounded_rectangle((cx, col_y, cx + col_w, col_y + col_h), radius=18, fill=(20, 25, 36, 235), outline=(*col_acc, 105), width=2)
+            cd.rectangle((cx + 18, col_y, cx + col_w - 18, col_y + 5), fill=(*col_acc, 240))
+            col_title = assert_zero_speaker_leak(str(col_data.get("header") or ""), context="card_col", auto_clean=True).strip()[:30]
+            cy = col_y + max(28, int(col_h * 0.09))
+            cd.text((cx + 26, cy), col_title, font=head_font, fill=(*col_acc, 255))
+            cy += int(head_size * 1.85)
             pts = [
                 assert_zero_speaker_leak(str(p), context="card_point", auto_clean=True).strip()
                 for p in (col_data.get("points") or [])
@@ -1438,102 +1437,113 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
             ][:3]
             for pt in pts:
                 wrapped_pt = textwrap.wrap(pt, width=item_chars)[:2]
-                if cy + item_size > y + col_h - 8:
+                if cy + item_size > col_y + col_h - 16:
                     break
-                dot_r = max(2, item_size // 6)
-                dot_cy = cy + int(item_size * 0.56)
-                cd.ellipse((cx + 14, dot_cy - dot_r, cx + 14 + dot_r * 2, dot_cy + dot_r), fill=(*col_acc, 235))
+                dot_r = max(5, item_size // 6)
+                dot_cy = cy + int(item_size * 0.58)
+                cd.ellipse((cx + 26, dot_cy - dot_r, cx + 26 + dot_r * 2, dot_cy + dot_r), fill=(*col_acc, 242))
                 for ln in wrapped_pt:
-                    if cy + item_size > y + col_h - 8:
+                    if cy + item_size > col_y + col_h - 14:
                         break
-                    cd.text((cx + 14 + dot_r * 2 + 8, cy), ln, font=item_font, fill=(228, 234, 242, 255))
-                    cy += int(item_size * 1.28)
-                cy += max(4, int(item_size * 0.30))
+                    cd.text((cx + 26 + dot_r * 2 + 14, cy), ln, font=item_font, fill=(238, 242, 249, 255))
+                    cy += int(item_size * 1.42)
+                cy += max(20, int(item_size * 0.72))
     elif layout == "pathway" and cut.get("concept_steps"):
         steps = [
-            assert_zero_speaker_leak(str(s), context="card_step", auto_clean=True).strip()[:36]
+            assert_zero_speaker_leak(str(s), context="card_step", auto_clean=True).strip()[:32]
             for s in (cut.get("concept_steps") or [])
             if str(s).strip()
-        ][:4]
+        ][:3]
         n = max(1, len(steps))
         horizontal = inner_w >= inner_h * 1.25 and n <= 3
         if horizontal:
-            arrow_w = max(22, int(avail_w * 0.06))
-            box_w = max(80, (avail_w - arrow_w * (n - 1)) // n)
-            box_h = min(max(68, int(avail_h * 0.62)), avail_h)
+            arrow_w = max(32, int(avail_w * 0.055))
+            box_w = max(100, (avail_w - arrow_w * (n - 1)) // n)
+            box_h = min(max(86, int(avail_h * 0.84)), avail_h)
             by = y + max(0, (avail_h - box_h) // 2)
-            step_size = max(13, min(21, int(min(box_h * 0.22, box_w * 0.09))))
+            step_size = max(24, min(28, int(min(box_h * 0.25, box_w * 0.095)))) if not is_large_panel else max(26, min(32, int(box_w * 0.095)))
             step_font = _font(step_size, True)
-            step_chars = max(10, int((box_w - 20) / (step_size * 0.56)))
+            step_chars = max(10, int((box_w - 28) / (step_size * 0.56)))
             for idx, step_text in enumerate(steps):
                 bx = margin_x + idx * (box_w + arrow_w)
                 is_last = idx == n - 1
-                rim = (*accent, 190) if is_last else (255, 255, 255, 58)
-                fill_c = (28, 24, 20, 235) if is_last else (20, 25, 36, 230)
-                cd.rounded_rectangle((bx, by, bx + box_w, by + box_h), radius=12, fill=fill_c, outline=rim, width=2 if is_last else 1)
-                lines = textwrap.wrap(step_text, width=step_chars)[:3]
-                total_th = len(lines) * int(step_size * 1.26)
+                rim = (*accent, 210) if is_last else (255, 255, 255, 72)
+                fill_c = (30, 25, 20, 240) if is_last else (20, 25, 36, 236)
+                cd.rounded_rectangle((bx, by, bx + box_w, by + box_h), radius=14, fill=fill_c, outline=rim, width=2 if is_last else 1)
+                lines = textwrap.wrap(step_text, width=step_chars)[:2]
+                total_th = len(lines) * int(step_size * 1.25)
                 ty = by + max(8, (box_h - total_th) // 2)
                 for ln in lines:
                     bbox = cd.textbbox((0, 0), ln, font=step_font)
                     tw = bbox[2] - bbox[0]
-                    cd.text((bx + max(8, (box_w - tw) // 2), ty), ln, font=step_font, fill=(248, 250, 252, 255))
-                    ty += int(step_size * 1.26)
+                    cd.text((bx + max(10, (box_w - tw) // 2), ty), ln, font=step_font, fill=(248, 250, 252, 255))
+                    ty += int(step_size * 1.25)
                 if not is_last:
-                    ax1 = bx + box_w + 5
-                    ax2 = bx + box_w + arrow_w - 6
+                    ax1 = bx + box_w + 6
+                    ax2 = bx + box_w + arrow_w - 7
                     ay = by + box_h // 2
-                    cd.line([(ax1, ay), (ax2, ay)], fill=(*accent, 230), width=3)
-                    cd.polygon([(ax2, ay), (ax2 - 8, ay - 5), (ax2 - 8, ay + 5)], fill=(*accent, 230))
+                    cd.line([(ax1, ay), (ax2, ay)], fill=(*accent, 238), width=4)
+                    cd.polygon([(ax2, ay), (ax2 - 10, ay - 7), (ax2 - 10, ay + 7)], fill=(*accent, 238))
         else:
-            arrow_h = max(18, int(avail_h * 0.08))
-            box_h = max(36, (avail_h - arrow_h * (n - 1)) // n)
-            step_size = max(14, min(22, int(box_h * 0.40)))
+            arrow_h = max(20, int(avail_h * 0.08))
+            box_h = max(44, (avail_h - arrow_h * (n - 1)) // n)
+            step_size = max(22, min(28, int(box_h * 0.44)))
             step_font = _font(step_size, True)
             for idx, step_text in enumerate(steps):
                 by = y + idx * (box_h + arrow_h)
                 is_last = idx == n - 1
-                rim = (*accent, 190) if is_last else (255, 255, 255, 58)
-                fill_c = (28, 24, 20, 235) if is_last else (20, 25, 36, 230)
-                cd.rounded_rectangle((margin_x, by, margin_x + avail_w, by + box_h), radius=10, fill=fill_c, outline=rim, width=2 if is_last else 1)
-                cd.text((margin_x + 18, by + max(6, (box_h - step_size) // 2 - 2)), step_text[:44], font=step_font, fill=(248, 250, 252, 255))
+                rim = (*accent, 210) if is_last else (255, 255, 255, 72)
+                fill_c = (30, 25, 20, 240) if is_last else (20, 25, 36, 236)
+                cd.rounded_rectangle((margin_x, by, margin_x + avail_w, by + box_h), radius=12, fill=fill_c, outline=rim, width=2 if is_last else 1)
+                cd.text((margin_x + 20, by + max(6, (box_h - step_size) // 2 - 2)), step_text[:40], font=step_font, fill=(248, 250, 252, 255))
                 if not is_last:
                     ax = margin_x + avail_w // 2
                     ay1 = by + box_h + 2
                     ay2 = by + box_h + arrow_h - 3
-                    cd.line([(ax, ay1), (ax, ay2)], fill=(*accent, 230), width=3)
-                    cd.polygon([(ax, ay2), (ax - 5, ay2 - 7), (ax + 5, ay2 - 7)], fill=(*accent, 230))
+                    cd.line([(ax, ay1), (ax, ay2)], fill=(*accent, 238), width=3)
+                    cd.polygon([(ax, ay2), (ax - 6, ay2 - 8), (ax + 6, ay2 - 8)], fill=(*accent, 238))
     else:
-        bullets = [
+        raw_bullets = [
             assert_zero_speaker_leak(str(b), context="card_bullet", auto_clean=True).strip()
             for b in (cut.get("concept_bullets") or [])
             if str(b).strip()
         ][:3]
-        body_size = max(15, min(24, int(min(avail_h / max(4.2, len(bullets) * 2.1), inner_w * 0.036))))
+        # Keep floating upper cards ultra-short (<= 6 words per punchy bullet line)
+        bullets: list[str] = []
+        for b in raw_bullets:
+            words = b.split()
+            bullets.append(" ".join(words[:6]).rstrip(",;:-") if (not is_large_panel and len(words) > 6) else b)
+        n_bul = max(1, len(bullets))
+        if is_large_panel:
+            body_size = max(28, min(34, int(avail_h / max(3.6, n_bul * 1.9))))
+        else:
+            body_size = max(24, min(28, int(avail_h / max(2.8, n_bul * 1.55))))
         body_font = _font(body_size, False)
-        body_chars = max(18, int((avail_w - 28) / (body_size * 0.56)))
-        cy = y
+        body_chars = max(22, int((avail_w - 36) / (body_size * 0.55)))
+        line_h = int(body_size * 1.32)
+        gap_b = max(10, int(body_size * 0.42))
+        total_h = sum(len(textwrap.wrap(b, width=body_chars)[:1 if not is_large_panel else 2]) * line_h for b in bullets) + gap_b * max(0, n_bul - 1)
+        cy = y + max(0, (avail_h - total_h) // 2)
         for bullet in bullets:
-            wrapped = textwrap.wrap(bullet, width=body_chars)[:2]
-            if cy + body_size > inner_h - 14:
+            wrapped = textwrap.wrap(bullet, width=body_chars)[:1 if not is_large_panel else 2]
+            if cy + body_size > inner_h - pad_bottom + 6:
                 break
-            # Minimalist accent dot marker
-            dot_r = max(3, body_size // 5)
-            dot_cy = cy + int(body_size * 0.55)
-            cd.ellipse((margin_x, dot_cy - dot_r, margin_x + dot_r * 2, dot_cy + dot_r), fill=(*accent, 235))
+            dot_r = max(4, body_size // 5)
+            dot_cy = cy + int(body_size * 0.56)
+            cd.ellipse((margin_x, dot_cy - dot_r, margin_x + dot_r * 2, dot_cy + dot_r), fill=(*accent, 240))
             for ln in wrapped:
-                if cy + body_size > inner_h - 12:
+                if cy + body_size > inner_h - pad_bottom + 6:
                     break
-                cd.text((margin_x + dot_r * 2 + 12, cy), ln, font=body_font, fill=(232, 238, 246, 255))
-                cy += int(body_size * 1.32)
-            cy += max(8, int(body_size * 0.55))
+                cd.text((margin_x + dot_r * 2 + 14, cy), ln, font=body_font, fill=(238, 242, 249, 255))
+                cy += line_h
+            cy += gap_b
 
     mask = Image.new("L", card.size, 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=radius, fill=255)
     card.putalpha(Image.composite(card.getchannel("A"), Image.new("L", card.size, 0), mask))
 
     border = Image.new("RGBA", card.size, (0, 0, 0, 0))
-    ImageDraw.Draw(border).rounded_rectangle((1, 1, inner_w - 2, inner_h - 2), radius=radius, outline=(255, 255, 255, 42), width=1)
+    ImageDraw.Draw(border).rounded_rectangle((1, 1, inner_w - 2, inner_h - 2), radius=radius, outline=(255, 255, 255, 48), width=1)
     card.alpha_composite(border)
 
     canvas.alpha_composite(card, (pad, pad))
@@ -1881,7 +1891,7 @@ def _write_concat_video(
                 "-filter_complex", filter_complex,
                 "-map", final_label,
                 "-t", f"{duration:.6f}", "-r", str(FPS),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0", "-pix_fmt", "yuv420p",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "0", "-pix_fmt", "yuv420p",
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
                 str(output),
             ],
@@ -2295,7 +2305,7 @@ def render_podcast_studio(
         hosts = (_cutout(male_source), _cutout(female_source))
         plates: dict[str, Path] = {}
         for camera in plate_cameras:
-            path = root / f"{camera}.jpg"
+            path = root / f"{camera}.png"
             _plate(
                 size,
                 hosts,
@@ -2306,7 +2316,7 @@ def render_podcast_studio(
                 host_a_name=host_a_name,
                 host_b_name=host_b_name,
                 show_title_card=show_title_card,
-            ).save(path, quality=93)
+            ).save(path, format="PNG")
             plates[camera] = path
         _stage("plates")
 
@@ -2404,18 +2414,28 @@ def render_podcast_studio(
         )
         _stage("picture_encode")
 
-        # Dual-Host Kokoro master is already mastered; uploaded audio still gets full broadcast polish.
+        # Dual-Host Kokoro master is already 2-pass mastered; uploaded audio gets identical 2-pass mastering.
         if turns_timeline and turns_timeline.get("engine") == "dual_kokoro":
             mastered = audio
         else:
-            from studio_audio_master import broadcast_voice_polish_filters, ffmpeg_resample_48k_filter
+            from studio_audio_master import ffmpeg_resample_48k_filter, master_audio_two_pass
             mastered = root / "mastered.wav"
-            af = ",".join(broadcast_voice_polish_filters(include_resample=True, include_limiter=True, include_loudnorm=True)) if audio_mastering else ffmpeg_resample_48k_filter()
-            subprocess.run(
-                ["ffmpeg", "-y", "-v", "error", "-i", str(audio), "-af", af, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mastered)],
-                check=True,
-                timeout=max(180, round(duration * 5)),
-            )
+            if audio_mastering:
+                master_audio_two_pass(
+                    audio,
+                    mastered,
+                    apply_voice_polish=True,
+                    apply_compressor=True,
+                    channels=2,
+                    sample_rate=48000,
+                    timeout=max(180, round(duration * 5)),
+                )
+            else:
+                subprocess.run(
+                    ["ffmpeg", "-y", "-v", "error", "-i", str(audio), "-af", ffmpeg_resample_48k_filter(), "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mastered)],
+                    check=True,
+                    timeout=max(180, round(duration * 5)),
+                )
 
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", str(picture), "-i", str(mastered),

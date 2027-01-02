@@ -87,10 +87,18 @@ jobs:
           modal volume ls lenxiq-musetalk-weights /repo || true
           modal volume ls lenxiq-musetalk-weights /sd-vae-ft-mse || true
           modal volume ls lenxiq-musetalk-weights /whisper-tiny || true
+          modal volume ls lenxiq-musetalk-weights /gfpgan || true
           echo "=== modal app logs lenxiq-wan22-engine (20s window) ==="
           timeout 20 modal app logs lenxiq-wan22-engine 2>&1 | tail -n 200 || true
 
-      - name: Run 1-clip live MuseTalk v1.5 smoke test
+      - name: Restore verified FP32 Kokoro model for smoke test
+        if: inputs.action == 'smoke_musetalk'
+        uses: actions/cache@v4
+        with:
+          path: .kokoro-models
+          key: studio-kokoro-v1-fp32-signed-20270102
+
+      - name: Run 1-clip live MuseTalk v1.5 + GFPGAN v1.4 smoke test
         if: inputs.action == 'smoke_musetalk'
         env:
           MODAL_ENDPOINT_URL: ${{ secrets.MODAL_ENDPOINT_URL }}
@@ -101,7 +109,8 @@ jobs:
         run: |
           set +x
           command -v ffmpeg >/dev/null || (sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg >/dev/null)
-          python -m pip install --disable-pip-version-check -q boto3 requests pillow numpy
+          python -m pip install --disable-pip-version-check -q boto3 requests pillow numpy -r requirements-kokoro.txt
+          python studio_kokoro.py --prepare
           python scripts/smoke-musetalk.py --save-compare smoke_musetalk_compare.png
 
       - name: Upload MuseTalk smoke visual check frame

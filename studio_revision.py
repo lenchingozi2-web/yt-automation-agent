@@ -254,7 +254,7 @@ def stitch_revision(parent: Path, start: int, end: int, pictures: list[Path], vo
                     with wave.open(str(part), "rb") as source:
                         master.writeframes(source.readframes(source.getnframes()))
         audio_input = ["-i", str(pcm)]
-        audio_codec = ["-c:a", "aac", "-b:a", "160k"]
+        audio_codec = ["-c:a", "aac", "-b:a", "192k"]
     picture_clock = [] if mode == "audio" else [
         "-bsf:v", "setts=pts=N*3000:dts=N*3000:duration=3000:time_base=1/90000",
         "-video_track_timescale", "90000",

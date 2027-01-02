@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [studio_kokoro.py, .github/workflows/studio_kokoro_probe.yml]
+    paths: [studio_kokoro.py, studio_audio_master.py, studio_podcast_engine.py, .github/workflows/studio_kokoro_probe.yml]
 permissions:
   contents: read
 concurrency:
@@ -27,7 +27,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .kokoro-models
-          key: studio-kokoro-v1-fp16-signed-20260818
+          key: studio-kokoro-v1-fp32-signed-20270102
       - name: Download and verify licensed public voice model
         run: python3 studio_kokoro.py --prepare
       - name: Install audio verification tools

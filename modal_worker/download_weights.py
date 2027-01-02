@@ -30,6 +30,8 @@ MUSETALK_HF_REPO = "TMElyralab/MuseTalk"
 MUSETALK_VAE_REPO = "stabilityai/sd-vae-ft-mse"
 MUSETALK_WHISPER_REPO = "openai/whisper-tiny"
 MUSETALK_CODE_ARCHIVE_URL = "https://github.com/TMElyralab/MuseTalk/archive/refs/heads/main.tar.gz"
+GFPGAN_V14_URL = "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/GFPGANv1.4.pth"
+GFPGAN_V14_MIN_BYTES = 300_000_000
 
 REQUIRED_FILES = (
     "model_index.json",
@@ -113,6 +115,8 @@ def download_musetalk_weights() -> dict[str, object]:
     musetalk_dir = MUSETALK_MODELS_ROOT / "musetalk"
     vae_dir = MUSETALK_MODELS_ROOT / "sd-vae-ft-mse"
     whisper_dir = MUSETALK_MODELS_ROOT / "whisper-tiny"
+    gfpgan_dir = MUSETALK_MODELS_ROOT / "gfpgan"
+    gfpgan_file = gfpgan_dir / "GFPGANv1.4.pth"
     repo_dir = MUSETALK_MODELS_ROOT / "repo"
     token = os.environ.get("HF_TOKEN") or None
 
@@ -179,6 +183,20 @@ def download_musetalk_weights() -> dict[str, object]:
     shutil.rmtree(extract_dir, ignore_errors=True)
     archive_path.unlink(missing_ok=True)
 
+    gfpgan_dir.mkdir(parents=True, exist_ok=True)
+    if not (gfpgan_file.is_file() and gfpgan_file.stat().st_size >= GFPGAN_V14_MIN_BYTES):
+        print("[musetalk-weights] Downloading GFPGANv1.4.pth face restoration checkpoint...", flush=True)
+        tmp_gfpgan = gfpgan_file.with_suffix(".pth.download")
+        with httpx.stream("GET", GFPGAN_V14_URL, timeout=300.0, follow_redirects=True) as resp:
+            resp.raise_for_status()
+            with tmp_gfpgan.open("wb") as fh:
+                for chunk in resp.iter_bytes(131072):
+                    fh.write(chunk)
+        if tmp_gfpgan.stat().st_size < GFPGAN_V14_MIN_BYTES:
+            tmp_gfpgan.unlink(missing_ok=True)
+            raise RuntimeError("Downloaded GFPGANv1.4.pth is truncated.")
+        tmp_gfpgan.replace(gfpgan_file)
+
     unet_file = musetalk_dir / "musetalkV15" / "unet.pth"
     cfg_file = musetalk_dir / "musetalkV15" / "musetalk.json"
     required = [
@@ -188,19 +206,21 @@ def download_musetalk_weights() -> dict[str, object]:
         whisper_dir / "config.json",
         whisper_dir / "preprocessor_config.json",
         repo_dir / "musetalk",
+        gfpgan_file,
     ]
     missing = [str(p) for p in required if not p.exists()]
     if missing:
-        raise RuntimeError("MuseTalk v1.5 volume snapshot incomplete: " + ", ".join(missing))
+        raise RuntimeError("MuseTalk v1.5 + GFPGAN volume snapshot incomplete: " + ", ".join(missing))
 
     marker = MUSETALK_MODELS_ROOT / ".lenxiq-musetalk-v15.json"
     marker.write_text(
         json.dumps({
-            "version": "1.5",
+            "version": "1.5+gfpgan1.4",
             "musetalk_repo": MUSETALK_HF_REPO,
             "vae_repo": MUSETALK_VAE_REPO,
             "whisper_repo": MUSETALK_WHISPER_REPO,
             "unet_bytes": unet_file.stat().st_size,
+            "gfpgan_bytes": gfpgan_file.stat().st_size,
             "has_dwpose": (musetalk_dir / "dwpose").is_dir(),
             "has_face_parse": (musetalk_dir / "face-parse-bisent").is_dir(),
         }, indent=2) + "\n",
@@ -210,6 +230,7 @@ def download_musetalk_weights() -> dict[str, object]:
     return {
         "volume": MUSETALK_VOLUME_NAME,
         "unet_bytes": unet_file.stat().st_size,
+        "gfpgan_bytes": gfpgan_file.stat().st_size,
         "has_dwpose": (musetalk_dir / "dwpose").is_dir(),
         "has_face_parse": (musetalk_dir / "face-parse-bisent").is_dir(),
         "has_repo": (repo_dir / "musetalk").is_dir(),
@@ -229,7 +250,7 @@ def main(target: str = "wan") -> None:
     if choice in {"musetalk", "all"}:
         mt = download_musetalk_weights.remote()
         print(
-            "Verified MuseTalk v1.5 weights in Modal Volume "
-            f"{mt['volume']}: unet={mt['unet_bytes']} bytes, "
+            "Verified MuseTalk v1.5 + GFPGAN v1.4 weights in Modal Volume "
+            f"{mt['volume']}: unet={mt['unet_bytes']} bytes, gfpgan={mt['gfpgan_bytes']} bytes, "
             f"dwpose={mt['has_dwpose']}, face_parse={mt['has_face_parse']}, repo={mt['has_repo']}."
         )

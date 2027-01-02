@@ -26,7 +26,7 @@ VOICE = os.getenv("EDGE_TTS_VOICE", "en-US-AndrewMultilingualNeural")
 BACKUP_VOICE = os.getenv("EDGE_TTS_BACKUP_VOICE", "en-US-AndrewNeural")
 RATE = os.getenv("EDGE_TTS_RATE", "+0%")
 PITCH = os.getenv("EDGE_TTS_PITCH", "+0Hz")
-AUDIO_VERSION = "natural-phrases-v9-broadcast-polish"
+AUDIO_VERSION = "natural-phrases-v10-fp32-blended-2pass"
 MIN_NARRATION_WPM = 140
 
 
@@ -58,7 +58,7 @@ def validate_audio(path: Path, expected: float | None = None, words: int = 0) ->
 
 def narration_gain(path: Path, filters: list[str]) -> float:
     """Measure each segment once, then apply a constant gain with true-peak headroom."""
-    meter = ",".join([*filters, "loudnorm=I=-16:TP=-1.5:LRA=9:print_format=json"])
+    meter = ",".join([*filters, "loudnorm=I=-16:TP=-1.5:LRA=10:print_format=json"])
     measured = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostats", "-v", "info", "-xerror", "-i", str(path),
          "-map", "0:a:0", "-af", meter, "-f", "null", "-"],
@@ -270,7 +270,7 @@ def make_audio(scene: dict, directory: Path, voice: str = VOICE, *, rate: str = 
         raise ValueError(f"Scene {number} has no narration")
     if engine not in {"kokoro", "edge", "gemini"}:
         raise ValueError("Unknown narration engine")
-    profile = kokoro_voice_profile() if engine == "kokoro" else ""
+    profile = kokoro_voice_profile(voice) if engine == "kokoro" else ""
     fingerprint = hashlib.sha256(json.dumps([AUDIO_VERSION, engine, voice, rate, pitch, scene.get("format"), profile, text]).encode()).hexdigest()
     audio = directory / f"scene_{number:02d}_{fingerprint[:16]}.wav"
     srt = audio.with_suffix(".srt")

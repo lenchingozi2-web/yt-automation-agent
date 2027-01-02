@@ -77,6 +77,9 @@ MUSETALK_HF_REPO = "TMElyralab/MuseTalk"
 MUSETALK_VAE_REPO = "stabilityai/sd-vae-ft-mse"
 MUSETALK_WHISPER_REPO = "openai/whisper-tiny"
 MUSETALK_CODE_ARCHIVE_URL = "https://github.com/TMElyralab/MuseTalk/archive/refs/heads/main.tar.gz"
+GFPGAN_V14_URL = "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/GFPGANv1.4.pth"
+GFPGAN_V14_MIN_BYTES = 300_000_000
+GFPGAN_FIDELITY_WEIGHT = 0.55
 
 MUSETALK_VOL = modal.Volume.from_name(MUSETALK_VOLUME_NAME, create_if_missing=True)
 
@@ -216,17 +219,16 @@ def blend_lipsync_face(
     synth_face_rgb: Any,
     bbox: tuple[int, int, int, int],
     *,
-    feather_ratio: float = 0.085,
-    lower_face_start: float = 0.50,
+    feather_ratio: float = 0.065,
+    lower_face_start: float = 0.54,
 ) -> Any:
-    """Blend a lip-synced face crop smoothly onto ``base_rgb`` preserving upper-face stability.
+    """Blend a GFPGAN-restored lip-sync face crop strictly onto mouth, chin & lower jaw.
 
-    Only the lower face (below nose bridge ``lower_face_start`` down to chin) receives
-    synthesized pixels through a soft Gaussian-feathered elliptical mask. The eyes,
-    forehead, hairline, and background remain 100% locked to the original frame, eliminating
-    rectangular seam artifacts and upper-face jitter. Color harmonization samples ONLY the
-    outer feathered skin boundary ring so open-mouth interior, teeth, and natural lip color
-    are never washed out.
+    Restricts the blend mask strictly below the nose bridge (hard-locking the upper 48%
+    of the face bbox to alpha=0.0) so the speaker's crisp original 1080p eyes, eyelashes,
+    eyebrows, and forehead are NEVER softened or touched. Color harmonization samples ONLY
+    the outer feathered skin boundary ring so open-mouth interior, teeth, and lip contrast
+    remain razor-sharp and natural.
     """
     import numpy as np
     from PIL import Image, ImageDraw, ImageFilter
@@ -252,17 +254,23 @@ def blend_lipsync_face(
     if mask_arr is None:
         mask_img = Image.new("L", (bw, bh), 0)
         draw = ImageDraw.Draw(mask_img)
-        pad_x = max(2, int(round(bw * 0.14)))
+        pad_x = max(2, int(round(bw * 0.16)))
         top_y = max(1, int(round(bh * lower_face_start)))
         bot_y = max(top_y + 2, int(round(bh * 0.94)))
         draw.ellipse((pad_x, top_y, max(pad_x + 2, bw - pad_x), bot_y), fill=255)
         blur_radius = max(2.0, min(bw, bh) * float(feather_ratio))
         mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
-        # Zero out upper-face lock zone (eyes/forehead) and outer 2px border so edges stay seamless.
+        # Hard-lock upper 48% of face bbox (eyes, eyelids, nose bridge, forehead) strictly to 0.0
+        # so original crisp 1080p eyes are NEVER touched or softened.
         mask_arr = np.asarray(mask_img, dtype=np.float32) / 255.0
-        upper_lock_y = int(round(bh * 0.36))
+        upper_lock_y = int(round(bh * 0.48))
         if upper_lock_y > 0:
             mask_arr[:upper_lock_y, :] = 0.0
+        # Smooth ramp across 6px below upper_lock_y so transition below nose tip stays invisible.
+        ramp_h = min(max(4, int(round(bh * 0.04))), max(1, bh - upper_lock_y))
+        if upper_lock_y > 0 and ramp_h > 1:
+            t_r = np.linspace(0.0, 1.0, ramp_h, dtype=np.float32)[:, None]
+            mask_arr[upper_lock_y : upper_lock_y + ramp_h, :] *= (0.5 - 0.5 * np.cos(np.pi * t_r))
         if bw > 6 and bh > 6:
             mask_arr[:2, :] = 0.0
             mask_arr[-2:, :] = 0.0
@@ -379,11 +387,14 @@ def _ensure_musetalk_weights(models_root: Path = MUSETALK_MODELS_ROOT) -> dict[s
     musetalk_dir = models_root / "musetalk"
     vae_dir = models_root / "sd-vae-ft-mse"
     whisper_dir = models_root / "whisper-tiny"
+    gfpgan_dir = models_root / "gfpgan"
+    gfpgan_file = gfpgan_dir / "GFPGANv1.4.pth"
     repo_dir = models_root / "repo"
 
     marker = models_root / ".lenxiq-musetalk-v15.json"
     unet_file = musetalk_dir / "musetalkV15" / "unet.pth"
     cfg_file = musetalk_dir / "musetalkV15" / "musetalk.json"
+    needs_commit = False
 
     if not (marker.is_file() and unet_file.is_file() and cfg_file.is_file() and vae_dir.is_dir() and whisper_dir.is_dir()):
         token = os.environ.get("HF_TOKEN") or None
@@ -430,19 +441,37 @@ def _ensure_musetalk_weights(models_root: Path = MUSETALK_MODELS_ROOT) -> dict[s
 
         marker.write_text(
             json.dumps({
-                "version": "1.5",
+                "version": "1.5+gfpgan1.4",
                 "musetalk_repo": MUSETALK_HF_REPO,
                 "vae_repo": MUSETALK_VAE_REPO,
                 "whisper_repo": MUSETALK_WHISPER_REPO,
             }) + "\n",
             encoding="utf-8",
         )
+        needs_commit = True
+
+    if not (gfpgan_file.is_file() and gfpgan_file.stat().st_size >= GFPGAN_V14_MIN_BYTES):
+        gfpgan_dir.mkdir(parents=True, exist_ok=True)
+        tmp_gfp = gfpgan_file.with_suffix(".pth.download")
+        with httpx.stream("GET", GFPGAN_V14_URL, timeout=300.0, follow_redirects=True) as resp:
+            resp.raise_for_status()
+            with tmp_gfp.open("wb") as fh:
+                for chunk in resp.iter_bytes(131072):
+                    fh.write(chunk)
+        if tmp_gfp.stat().st_size < GFPGAN_V14_MIN_BYTES:
+            tmp_gfp.unlink(missing_ok=True)
+            raise RuntimeError("GFPGANv1.4.pth download incomplete.")
+        tmp_gfp.replace(gfpgan_file)
+        needs_commit = True
+
+    if needs_commit:
         MUSETALK_VOL.commit()
 
     return {
         "musetalk_dir": musetalk_dir,
         "vae_dir": vae_dir,
         "whisper_dir": whisper_dir,
+        "gfpgan_path": gfpgan_file,
         "repo_dir": repo_dir,
         "unet_path": unet_file,
         "config_path": cfg_file,
@@ -642,7 +671,29 @@ class MuseTalkRuntime:
             print(f"[musetalk] AudioProcessor import fallback ({ap_err}); using built-in WhisperFeatureExtractor", flush=True)
             self.audio_processor = None
         self.feature_extractor = WhisperFeatureExtractor.from_pretrained(str(paths["whisper_dir"]), local_files_only=True)
-        print(f"[musetalk] models loaded cleanly from persistent volume in {time.perf_counter() - t0:.1f}s", flush=True)
+
+        # Load pure-PyTorch GFPGAN v1.4 face restorer in FP32 to sharpen MuseTalk's 256x256
+        # mouth/lips/teeth to crisp 512x512 studio quality matching the 1080p portrait.
+        from modal_worker.gfpgan_clean import GFPGANv1Clean
+
+        self.gfpgan = GFPGANv1Clean(
+            out_size=512,
+            num_style_feat=512,
+            channel_multiplier=2,
+            decoder_load_path=None,
+            fix_decoder=False,
+            num_mlp=8,
+            input_is_latent=True,
+            different_w=True,
+            narrow=1,
+            sft_half=True,
+        )
+        gfp_ckpt = torch.load(str(paths["gfpgan_path"]), map_location="cpu", weights_only=True)
+        gfp_state = gfp_ckpt.get("params_ema") or gfp_ckpt.get("params") or gfp_ckpt
+        self.gfpgan.load_state_dict(gfp_state, strict=True)
+        self.gfpgan = self.gfpgan.to(device=self.device, dtype=torch.float32)
+        self.gfpgan.eval()
+        print(f"[musetalk] MuseTalk v1.5 + GFPGAN v1.4 loaded cleanly from persistent volume in {time.perf_counter() - t0:.1f}s", flush=True)
 
     def _extract_whisper_chunks(self, audio_wav_16k: Path, *, fps: int) -> Any:
         import librosa
@@ -749,17 +800,36 @@ class MuseTalkRuntime:
                 pred_latents = self.unet(latent_batch, self.timesteps, encoder_hidden_states=audio_feat).sample
                 if not torch.isfinite(pred_latents).all():
                     raise RuntimeError("MuseTalk UNet produced non-finite latents.")
-                decoded = self.vae.decode((pred_latents.to(dtype=vae_dtype) / self.vae.config.scaling_factor)).sample
-                decoded = ((decoded / 2.0 + 0.5).clamp(0.0, 1.0) * 255.0).permute(0, 2, 3, 1).round().to(torch.uint8).cpu().numpy()
+                decoded_t = self.vae.decode((pred_latents.to(dtype=vae_dtype) / self.vae.config.scaling_factor)).sample
+                decoded_t = decoded_t.clamp(-1.0, 1.0)
+                gfpgan = getattr(self, "gfpgan", None)
+                if gfpgan is not None:
+                    # Restore crisp lips, teeth, and natural skin texture at 512x512 via GFPGAN v1.4
+                    # (weight=0.55 natural fidelity blend, randomize_noise=False for zero flicker).
+                    up_t = torch.nn.functional.interpolate(
+                        decoded_t.to(dtype=torch.float32),
+                        size=(512, 512),
+                        mode="bicubic",
+                        align_corners=False,
+                    ).clamp(-1.0, 1.0)
+                    restored_t, _ = gfpgan(up_t, return_rgb=False, randomize_noise=False)
+                    restored_t = restored_t.clamp(-1.0, 1.0)
+                    w_gfp = float(GFPGAN_FIDELITY_WEIGHT)
+                    final_t = (restored_t * w_gfp + up_t * (1.0 - w_gfp)).clamp(-1.0, 1.0)
+                else:
+                    final_t = decoded_t
+                decoded = ((final_t / 2.0 + 0.5).clamp(0.0, 1.0) * 255.0).permute(0, 2, 3, 1).round().to(torch.uint8).cpu().numpy()
                 for offset, pred_rgb in enumerate(decoded):
                     idx = start + offset
                     blended = blend_lipsync_face(source_frames[idx], pred_rgb, bboxes[idx])
                     if idx == diag_idx:
-                        upper_rgb = pred_rgb[64:120, 64:192].astype(np.float32)
-                        lower_rgb = pred_rgb[140:220, 64:192].astype(np.float32)
+                        ph, pw = pred_rgb.shape[:2]
+                        upper_rgb = pred_rgb[int(ph * 0.25):int(ph * 0.47), int(pw * 0.25):int(pw * 0.75)].astype(np.float32)
+                        lower_rgb = pred_rgb[int(ph * 0.55):int(ph * 0.86), int(pw * 0.25):int(pw * 0.75)].astype(np.float32)
                         w_std = float(whisper_batch[offset].float().std().item())
                         print(
-                            f"[musetalk:diag] frame={idx}/{num_frames} whisper_std={w_std:.4f} "
+                            f"[musetalk:diag] frame={idx}/{num_frames} gfpgan={gfpgan is not None} "
+                            f"out_res={pw}x{ph} whisper_std={w_std:.4f} "
                             f"pred_upper_rgb={[round(float(v), 1) for v in upper_rgb.mean(axis=(0, 1))]} "
                             f"pred_lower_rgb={[round(float(v), 1) for v in lower_rgb.mean(axis=(0, 1))]} "
                             f"pred_lower_std={float(lower_rgb.std()):.1f}",

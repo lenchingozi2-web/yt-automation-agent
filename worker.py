@@ -941,14 +941,20 @@ def r2_store_render(db, video_id: str, path: Path) -> None:
 
 def prepare_scene_audio(audio, path, duration, *, normalize=True, tempo=1):
     from studio_audio_master import broadcast_voice_polish_filters, ffmpeg_resample_48k_filter
+    from studio_kokoro import speech_pitch_semitones
 
     resample_48k = ffmpeg_resample_48k_filter()
     filters = []
     if normalize:
-        # Linear EQ polish per scene preserves relative dynamics; smooth broadcast compression,
-        # brickwall limiting, and -16 LUFS mastering are applied continuously on the stitched bus.
+        # Linear EQ polish (+ optional formant-preserving rubberband pitch) per scene preserves
+        # relative dynamics; gentle compression + true 2-pass linear -16 LUFS mastering run once
+        # continuously on the stitched master bus (zero 1-pass dynamic pumping across all modes).
         filters += broadcast_voice_polish_filters(
-            include_resample=True, include_compressor=False, include_limiter=False, include_loudnorm=False,
+            include_resample=True,
+            include_compressor=False,
+            include_limiter=False,
+            include_loudnorm=False,
+            pitch_semitones=speech_pitch_semitones(),
         )
     if abs((tempo - 1) * duration) > 1 / 30:
         while tempo > 2:
@@ -1158,11 +1164,11 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
         narration_input += 1
         filters += [f"[{music_input}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=-20dB[background]",
                     f"[background][{narration_input}:a:0]sidechaincompress=threshold=0.025:ratio=12:attack=20:release=700[ducked]",
-                    f"[{narration_input}:a:0][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[aout]"]
+                    f"[{narration_input}:a:0][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.5dB:attack=5:release=50:level=0[aout]"]
     audio_label = "[aout]" if music and not native_audio else f"{narration_input}:a:0"
     if native_audio:
         pcm_input = narration_input + 1 if music else narration_input
-        filters.append("[0:a:0]aresample=48000,aformat=channel_layouts=stereo,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[native]")
+        filters.append("[0:a:0]aresample=48000,aformat=channel_layouts=stereo,alimiter=limit=-1.5dB:attack=5:release=50:level=0[native]")
         if clip_audio_mode == "hybrid":
             filters.append(f"[native][{pcm_input}:a:0]amix=inputs=2:duration=first:normalize=0,afade=t=in:d=0.15,afade=t=out:st={max(0, duration - .15):.6f}:d=.15[voice]")
         else:
@@ -1174,7 +1180,7 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
             filters.extend([
                 f"[{music_input}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=-20dB[background_native]",
                 f"[background_native][voice]sidechaincompress=threshold=0.025:ratio=12:attack=20:release=700[ducked_native]",
-                "[voice][ducked_native]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[aout_native]",
+                "[voice][ducked_native]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.5dB:attack=5:release=50:level=0[aout_native]",
             ])
             audio_label = "[aout_native]"
     watermark_path = resolve_watermark_asset()
@@ -1221,10 +1227,52 @@ def keyframe_options(durations):
     return ["-force_key_frames", ",".join(f"{offset:.6f}" for offset in offsets[:-1])] if durations else []
 
 
-def _rebuild_stitched_picture(rendered: list[Path], lengths: list[float], narration: Path,
-                              output: list[str], *, music: Path | None = None,
-                              music_volume: float = 0.18, music_ducking: float = 12) -> None:
-    """Re-encode scene pictures on one exact 30-fps clock while retaining the final audio mix."""
+def _master_stitched_audio_two_pass(
+    narration: Path,
+    output_wav: Path,
+    exact_samples: int,
+    *,
+    music: Path | None = None,
+    music_volume: float = 0.18,
+    music_ducking: float = 12,
+) -> Path:
+    """Apply canonical 2-pass transparent -16 LUFS mastering across Auto-Long, Auto-Short, AI Cinema & Custom Videos.
+
+    Preserves exact 48 kHz sample count so per-scene A/V alignment stays frame-exact.
+    """
+    from studio_audio_master import master_audio_two_pass, master_audio_with_bed_two_pass
+
+    timeout = max(240, round((exact_samples / 48000.0) * 5))
+    if music and Path(music).is_file():
+        safe_vol = min(1.0, max(0.0, float(music_volume)))
+        safe_duck = min(24.0, max(1.0, float(music_ducking)))
+        return master_audio_with_bed_two_pass(
+            narration,
+            Path(music),
+            output_wav,
+            duration_sec=exact_samples / 48000.0,
+            apply_voice_polish=False,
+            apply_compressor=True,
+            bed_volume=f"{safe_vol:.3f}",
+            duck_ratio=safe_duck,
+            exact_samples=exact_samples,
+            timeout=timeout,
+        )
+    return master_audio_two_pass(
+        narration,
+        output_wav,
+        apply_voice_polish=False,
+        apply_compressor=True,
+        channels=2,
+        sample_rate=48000,
+        exact_samples=exact_samples,
+        timeout=timeout,
+    )
+
+
+def _rebuild_stitched_picture(rendered: list[Path], lengths: list[float], mastered_audio: Path,
+                              output: list[str]) -> None:
+    """Re-encode scene pictures on one exact 30-fps clock while retaining the 2-pass mastered audio mix."""
     independent = ["ffmpeg", "-y", "-v", "error", "-xerror"]
     filters = []
     for index, (clip, length) in enumerate(zip(rendered, lengths)):
@@ -1235,24 +1283,10 @@ def _rebuild_stitched_picture(rendered: list[Path], lengths: list[float], narrat
     labels = "".join(f"[v{index}]" for index in range(len(rendered)))
     filters.append(labels + f"concat=n={len(rendered)}:v=1:a=0,setpts=N/(30*TB)[picture]")
     narration_index = len(rendered)
-    audio_map = f"{narration_index}:a:0"
-    if music:
-        music_volume = min(1, max(0, float(music_volume)))
-        music_ducking = min(24, max(1, float(music_ducking)))
-        independent += ["-i", str(narration), "-stream_loop", "-1", "-i", str(music)]
-        filters.extend([
-            f"[{narration_index + 1}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume={music_volume:.3f}[musicbus]",
-            f"[musicbus][{narration_index}:a:0]sidechaincompress=threshold=0.025:ratio={music_ducking:.1f}:attack=20:release=700[duckedmusic]",
-            f"[{narration_index}:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120:makeup=2,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000[finalbus]",
-        ])
-        audio_map = "[finalbus]"
-    else:
-        independent += ["-i", str(narration)]
-        filters.append(f"[{narration_index}:a:0]acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120:makeup=2,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000[finalbus]")
-        audio_map = "[finalbus]"
+    independent += ["-i", str(mastered_audio)]
     frame_count = sum(round(length * 30) for length in lengths)
     run([*independent, "-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
-         "-map", "[picture]", "-map", audio_map, "-r", "30", "-fps_mode", "cfr",
+         "-map", "[picture]", "-map", f"{narration_index}:a:0", "-r", "30", "-fps_mode", "cfr",
          "-frames:v", str(frame_count), *video_encoder(), *keyframe_options(lengths), *output],
         timeout=max(600, round(sum(lengths) * 5)))
 
@@ -1264,50 +1298,44 @@ def stitch(rendered: list[Path], directory: Path, *, music: Path | None = None,
     final = directory / "final_video.mp4"
     concat = directory / "concat.txt"
     narration = directory / "master.wav"
+    mastered = directory / "master_2pass.wav"
     lengths = []
+    total_samples = 0
     with wave.open(str(narration), "wb") as master:
         master.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
         for clip in rendered:
             with wave.open(str(clip.with_suffix(".wav")), "rb") as pcm:
                 if (pcm.getnchannels(), pcm.getsampwidth(), pcm.getframerate()) != (2, 2, 48000):
                     raise ValueError("Scene narration does not match the master audio format")
-                lengths.append(pcm.getnframes() / 48000)
-                master.writeframes(pcm.readframes(pcm.getnframes()))
+                nframes = pcm.getnframes()
+                total_samples += nframes
+                lengths.append(nframes / 48000)
+                master.writeframes(pcm.readframes(nframes))
+    _master_stitched_audio_two_pass(
+        narration,
+        mastered,
+        total_samples,
+        music=music,
+        music_volume=music_volume,
+        music_ducking=music_ducking,
+    )
     concat.write_text("".join(f"file '{clip.resolve()}'\nduration {length:.6f}\n" for clip, length in zip(rendered, lengths)), encoding="utf-8")
     inputs = ["ffmpeg", "-y", "-v", "error", "-xerror", "-f", "concat", "-safe", "0", "-i", str(concat),
-              "-i", str(narration)]
-    audio_map = "1:a:0"
-    audio_filter = []
-    if music:
-        music_volume = min(1, max(0, float(music_volume)))
-        music_ducking = min(24, max(1, float(music_ducking)))
-        inputs += ["-stream_loop", "-1", "-i", str(music)]
-        audio_filter = [f"[2:a:0]aresample=48000,aformat=channel_layouts=stereo,volume={music_volume:.3f}[musicbus]",
-                        f"[musicbus][1:a:0]sidechaincompress=threshold=0.025:ratio={music_ducking:.1f}:attack=20:release=700[duckedmusic]",
-                        "[1:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120:makeup=2,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000[finalbus]"]
-        audio_map = "[finalbus]"
-    else:
-        audio_filter = ["[1:a:0]acompressor=threshold=-18dB:ratio=2.4:attack=15:release=120:makeup=2,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9,aresample=48000[finalbus]"]
-        audio_map = "[finalbus]"
-    inputs += ["-map", "0:v:0", "-map", audio_map]
+              "-i", str(mastered), "-map", "0:v:0", "-map", "1:a:0"]
     output = ["-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final)]
     picture_clock = [] if picture_track(rendered[0]).get("has_b_frames") else [
         "-bsf:v", "setts=pts=N*3000:dts=N*3000:duration=3000:time_base=1/90000",
         "-video_track_timescale", "90000",
     ]
     try:
-        command = [*inputs]
-        if audio_filter:
-            command += ["-filter_complex_threads", "1", "-filter_complex", ";".join(audio_filter)]
-        run([*command, "-c:v", "copy", *picture_clock, *output], timeout=600)
+        run([*inputs, "-c:v", "copy", *picture_clock, *output], timeout=600)
     except RuntimeError as error:
         if "non-monoton" not in str(error).lower():
             raise
         # Mixed encoder timestamps can cross a cut. Rebuild the picture timestamps
-        # from frame order while retaining the separate, sample-accurate narration.
+        # from frame order while retaining the separate, sample-accurate 2-pass mastered audio.
         print("[stitch] rebuilding video timestamps from independent scene streams", flush=True)
-        _rebuild_stitched_picture(rendered, lengths, narration, output, music=music,
-                                  music_volume=music_volume, music_ducking=music_ducking)
+        _rebuild_stitched_picture(rendered, lengths, mastered, output)
     validate_audio(final, expected=sum(lengths))
     media = probe(final)
     video = next((track for track in media.get("streams", []) if track.get("codec_type") == "video"), {})
@@ -1319,8 +1347,7 @@ def stitch(rendered: list[Path], directory: Path, *, music: Path | None = None,
         # 30-fps clock used to generate the audio PCM so the final streams align.
         print(f"[stitch] normalizing picture clock ({picture_duration:.3f}s video, "
               f"{expected_duration:.3f}s narration)", flush=True)
-        _rebuild_stitched_picture(rendered, lengths, narration, output, music=music,
-                                  music_volume=music_volume, music_ducking=music_ducking)
+        _rebuild_stitched_picture(rendered, lengths, mastered, output)
         validate_audio(final, expected=expected_duration)
         media = probe(final)
         video = next((track for track in media.get("streams", []) if track.get("codec_type") == "video"), {})
@@ -2485,27 +2512,31 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
             else "Rendering Podcast Studio hosts & broadcast cutaways"
         ),
     )
-    # Permanent seated-host loops (one-time Wan2.2 generation, R2 podcast-assets/host-loops/).
-    # Missing/unreachable loops fall back cleanly to static plates inside the renderer.
+    # Permanent 480p Wan2.2 host loops are DISABLED by default: 480p diffusion warps human
+    # eyes and creates erratic torso fidgeting. Composite crisp full-res studio portraits
+    # directly onto the unified 16:9 dark room + GFPGAN-restored MuseTalk v1.5 lip-sync.
     host_loops: dict[str, dict[str, Path]] | None = None
-    try:
-        downloaded_loops: dict[str, dict[str, Path]] = {}
-        for speaker_key in ("host_a", "host_b"):
-            entry: dict[str, Path] = {}
-            for kind, loop_name in (("listening", f"{speaker_key}_listening"), ("speaking", f"{speaker_key}_speaking_base")):
-                try:
-                    loop_file = r2_download_asset(f"podcast-assets/host-loops/{loop_name}.mp4", directory)
-                    if loop_file is not None and Path(loop_file).is_file():
-                        entry[kind] = Path(loop_file)
-                except Exception:
-                    continue
-            if entry:
-                downloaded_loops[speaker_key] = entry
-        host_loops = downloaded_loops or None
-        if host_loops:
-            print(f"[podcast:loops] loaded permanent host loops for {sorted(host_loops)}", flush=True)
-    except Exception:
-        host_loops = None
+    if details.get("use_legacy_wan_loops") is True:
+        try:
+            downloaded_loops: dict[str, dict[str, Path]] = {}
+            for speaker_key in ("host_a", "host_b"):
+                entry: dict[str, Path] = {}
+                for kind, loop_name in (("listening", f"{speaker_key}_listening"), ("speaking", f"{speaker_key}_speaking_base")):
+                    try:
+                        loop_file = r2_download_asset(f"podcast-assets/host-loops/{loop_name}.mp4", directory)
+                        if loop_file is not None and Path(loop_file).is_file():
+                            entry[kind] = Path(loop_file)
+                    except Exception:
+                        continue
+                if entry:
+                    downloaded_loops[speaker_key] = entry
+            host_loops = downloaded_loops or None
+            if host_loops:
+                print(f"[podcast:loops] loaded legacy opt-in host loops for {sorted(host_loops)}", flush=True)
+        except Exception:
+            host_loops = None
+    else:
+        print("[podcast:studio] using crisp full-resolution studio portraits (480p Wan2.2 loops disabled)", flush=True)
 
     final = directory / "final_video.mp4"
     render_podcast_studio(
@@ -2691,7 +2722,8 @@ def process(video: dict[str, Any], supabase) -> None:
         else:
             voices_to_try = []
             if kokoro_available():
-                chosen = os.getenv("STUDIO_KOKORO_VOICE", KOKORO_VOICE)
+                requested = str(details.get("narration_voice") or "").strip()
+                chosen = requested if requested in VOICE_ALLOWLIST else os.getenv("STUDIO_KOKORO_VOICE", KOKORO_VOICE)
                 if chosen not in VOICE_ALLOWLIST:
                     raise ValueError("The selected offline narration voice is not supported")
                 voices_to_try.append(("kokoro", chosen))

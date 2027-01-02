@@ -8,7 +8,22 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from studio_kokoro import _boundaries, _fragments, assets_valid, voice_profile, speech_speed
+from studio_kokoro import (
+    DEFAULT_FEMALE_VOICE,
+    DEFAULT_SPEED,
+    DEFAULT_VOICE,
+    MAX_FRAGMENT_CHARS,
+    MODEL_FILENAME,
+    MODEL_PRECISION,
+    SAFE_HEADROOM_PEAK,
+    _boundaries,
+    _fragments,
+    assets_valid,
+    parse_voice_blend,
+    speech_speed,
+    voice_blend_label,
+    voice_profile,
+)
 from studio_audio import make_audio, validate_audio
 
 
@@ -31,7 +46,50 @@ class LocalKokoroTests(unittest.TestCase):
         fragments = _fragments(passage)
         self.assertGreater(len(fragments), 1)
         self.assertEqual(" ".join(fragments), passage)
-        self.assertTrue(all(len(fragment.split()) <= 58 for fragment in fragments))
+        self.assertTrue(all(len(fragment.split()) <= 52 for fragment in fragments))
+        self.assertTrue(all(len(fragment) <= MAX_FRAGMENT_CHARS for fragment in fragments))
+
+    def test_fp32_precision_and_posh_voice_blending(self):
+        import numpy as np
+        from studio_kokoro import generate
+
+        self.assertEqual(MODEL_FILENAME, "kokoro-v1.0.onnx")
+        self.assertEqual(MODEL_PRECISION, "fp32")
+        self.assertNotIn("int8", MODEL_FILENAME)
+        self.assertNotIn("fp16", MODEL_FILENAME)
+        self.assertEqual(DEFAULT_VOICE, "bm_george")
+        self.assertEqual(DEFAULT_FEMALE_VOICE, "bf_emma")
+        self.assertIn("bm_george*0.78+am_michael*0.22", voice_blend_label("bm_george"))
+        self.assertIn("bf_emma*0.65+af_heart*0.35", voice_blend_label("bf_emma"))
+        primary, pairs = parse_voice_blend("bm_george:0.7+bm_daniel:0.3")
+        self.assertEqual(primary, "bm_george")
+        self.assertAlmostEqual(sum(w for _, w in pairs), 1.0, places=3)
+
+        class BlendCapableKokoro(FakeKokoro):
+            def __init__(self):
+                super().__init__()
+                self.voices = {
+                    "bm_george": np.full((10, 256), 1.0, dtype=np.float32),
+                    "am_michael": np.full((10, 256), 2.0, dtype=np.float32),
+                    "bf_emma": np.full((10, 256), 3.0, dtype=np.float32),
+                    "af_heart": np.full((10, 256), 5.0, dtype=np.float32),
+                }
+
+            def get_voice_style(self, name: str):
+                return self.voices[name]
+
+        model = BlendCapableKokoro()
+        with tempfile.TemporaryDirectory() as tmp, patch("studio_kokoro._model", return_value=model):
+            generate("Aspirin blocks platelet COX-1 irreversibly.", Path(tmp) / "m.wav", "bm_george")
+            generate("Endothelial cells recover prostacyclin rapidly.", Path(tmp) / "f.wav", "bf_emma")
+        # Male blend: 0.78 * 1.0 + 0.22 * 2.0 = 1.22, en-gb
+        self.assertIsInstance(model.calls[0][1], np.ndarray)
+        self.assertAlmostEqual(float(model.calls[0][1][0, 0]), 1.22, places=3)
+        self.assertEqual(model.calls[0][2], "en-gb")
+        # Female blend: 0.65 * 3.0 + 0.35 * 5.0 = 3.70, en-gb
+        self.assertIsInstance(model.calls[1][1], np.ndarray)
+        self.assertAlmostEqual(float(model.calls[1][1][0, 0]), 3.70, places=3)
+        self.assertEqual(model.calls[1][2], "en-gb")
 
     def test_timed_captions_cover_all_words_even_if_phonemes_are_missing(self):
         passage = "A reliable narrator explains every detail, without losing context."
@@ -95,8 +153,8 @@ class LocalKokoroTests(unittest.TestCase):
             self.assertEqual(read_phonemes(second), marks)
 
     def test_faster_voice_settings_invalidate_previous_audio_cache(self):
-        self.assertAlmostEqual(speech_speed(), 1.08, places=2)
-        self.assertIn("speed=1.080", voice_profile())
+        self.assertAlmostEqual(speech_speed(), DEFAULT_SPEED, places=2)
+        self.assertIn(f"speed={DEFAULT_SPEED:.3f}", voice_profile())
         model = FakeKokoro()
         scene = {"scene_number": 18, "narration": "A slightly faster but consistent narrator.", "format": "16:9"}
         with tempfile.TemporaryDirectory() as tmp, patch("studio_kokoro._model", return_value=model):
@@ -130,7 +188,7 @@ class LocalKokoroTests(unittest.TestCase):
             with wave.open(str(path), "rb") as audio:
                 samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
             self.assertEqual((samples[0], samples[-1]), (0, 0))
-            self.assertLessEqual(np.max(np.abs(samples.astype(np.int32))), round(.92 * 32767))
+            self.assertLessEqual(np.max(np.abs(samples.astype(np.int32))), round(SAFE_HEADROOM_PEAK * 32767) + 2)
             self.assertEqual(" ".join(mark[2] for mark in marks), passage)
             self.assertAlmostEqual(len(samples) / 24000, seconds, places=4)
 

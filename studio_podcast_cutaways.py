@@ -409,8 +409,13 @@ def _distill_editorial_card_deterministic(text: str, intent: dict[str, Any]) -> 
         if not clause or re.search(r"\b(?:i|i'm|i've|we|we're|you|you're|your|my|our)\b", clause, re.IGNORECASE):
             continue
         words = clause.split()
-        if 3 <= len(words) <= 8 and (_MECHANISM_SIGNAL_RE.search(clause) or is_specific_medical_concept(clause)):
+        if 3 <= len(words) <= 6 and (_MECHANISM_SIGNAL_RE.search(clause) or is_specific_medical_concept(clause)):
             formatted = clause[0].upper() + clause[1:]
+            if formatted not in bullets:
+                bullets.append(formatted)
+        elif len(words) > 6 and (_MECHANISM_SIGNAL_RE.search(clause) or is_specific_medical_concept(clause)):
+            shortened = " ".join(words[:6]).rstrip(",;:-")
+            formatted = shortened[0].upper() + shortened[1:]
             if formatted not in bullets:
                 bullets.append(formatted)
         if len(bullets) >= 3:
@@ -1089,7 +1094,14 @@ def resolve_podcast_cutaways(
                     cut_start = round(start_sec + min(0.25, duration * 0.08), 3)
                     cut_end = round(min(end_sec, max(cut_start + 1.8, end_sec - 0.15)), 3)
                     if cut_end - cut_start >= 1.8:
-                        card_display = "popup_callout" if turn_display == "showcase_panel" else turn_display
+                        card_layout = str(card.get("concept_layout") or "bullets").strip().lower()
+                        # Route 2-column comparisons to the large 58% Broadcast Speaker + Slide
+                        # layout (zero co-host behind it, big phone-readable typography); keep
+                        # concise bullets / 3-step pathways in the minimalist upper-center strip.
+                        if card_layout == "comparison":
+                            card_display = "showcase_panel"
+                        else:
+                            card_display = "popup_callout" if turn_display == "showcase_panel" else turn_display
                         cutaways.append({
                             "tier": 3,
                             "source": "concept_card",
@@ -1098,8 +1110,7 @@ def resolve_podcast_cutaways(
                             "local_path": None,
                             "title": concept_title,
                             "caption_label": concept_title,
-                            "concept_layout": str(card.get("concept_layout") or "bullets"),
-                            "concept_kicker": str(card.get("concept_kicker") or "HIGH-YIELD MECHANISM"),
+                            "concept_layout": card_layout,
                             "concept_title": concept_title,
                             "concept_left": card.get("concept_left"),
                             "concept_right": card.get("concept_right"),

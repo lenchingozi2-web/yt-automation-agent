@@ -306,12 +306,17 @@ class Phase4VisualDirectorTests(unittest.TestCase):
 
 
 class BroadcastPolishPassTests(unittest.TestCase):
-    def test_fix1_musetalk_uses_black_mask_and_fp32_vae(self) -> None:
+    def test_fix1_musetalk_uses_black_mask_fp32_vae_and_gfpgan_v14(self) -> None:
         mt_src = (ROOT / "modal_worker/musetalk_engine.py").read_text(encoding="utf-8")
         self.assertIn("masked_01[:, :, 128:, :] = 0.0", mt_src)
         self.assertIn("masked_t = masked_01 * 2.0 - 1.0", mt_src)
         self.assertNotIn("masked_t[:, :, 128:, :] = 0.0", mt_src)
         self.assertIn("self.vae_dtype = torch.float32", mt_src)
+        self.assertIn("GFPGANv1.4.pth", mt_src)
+        self.assertIn("GFPGAN_FIDELITY_WEIGHT = 0.55", mt_src)
+        self.assertIn("upper_lock_y = int(round(bh * 0.48))", mt_src)
+        worker_src = (ROOT / "worker.py").read_text(encoding="utf-8")
+        self.assertIn("use_legacy_wan_loops", worker_src)
 
     def test_fix2_speaker_slide_layout_zero_host_overlap_and_contiguous_timeline(self) -> None:
         from studio_podcast import direct_cameras_from_turns, rects_overlap
@@ -354,27 +359,77 @@ class BroadcastPolishPassTests(unittest.TestCase):
             if seg["end"] > 12.07 and seg["start"] < 21.85:
                 self.assertEqual(seg["camera"], "host_a_ots_left")
 
-    def test_fix4_global_posh_voices_and_zero_clipping_broadcast_master(self) -> None:
-        from studio_audio_master import broadcast_voice_polish_filters, measure_audio_mastering_metrics
-        from studio_kokoro import DEFAULT_SPEED, DEFAULT_VOICE, VOICE_ALLOWLIST
+    def test_fix3_minimalist_upper_card_ceiling_and_comparison_speaker_slide_routing(self) -> None:
+        # 1. Floating upper-center popup_callout stays strictly above Host A/B heads (y + h <= 340 at 1080p)
+        popup = broadcast_layout_geometry(1920, 1080, "popup_callout", "host_a")["panel"]
+        self.assertLessEqual(popup["y"] + popup["h"], 340, f"popup_callout exceeds y<=340 ceiling: {popup}")
 
+        # 2. 2-column comparison (Platelet vs Endothelium Recovery) routes strictly to 58% showcase_panel
+        turns = [
+            {
+                "index": 1,
+                "speaker": "host_a",
+                "start_sec": 0.0,
+                "end_sec": 8.0,
+                "text": "Platelets lack a nucleus so COX-1 stays blocked 7 to 10 days, whereas vascular endothelium has a nucleus and recovers prostacyclin in hours.",
+            }
+        ]
+        res = resolve_podcast_cutaways(turns, [], cutaway_mode="verified_and_pixabay", default_display_mode="showcase_panel")
+        self.assertEqual(len(res["cutaways"]), 1)
+        comp_card = res["cutaways"][0]
+        self.assertEqual(comp_card["concept_layout"], "comparison")
+        self.assertEqual(comp_card["display_mode"], "showcase_panel")
+
+        # 3. Concept cards render cleanly without any micro-kicker text
+        card_src = (ROOT / "studio_podcast.py").read_text(encoding="utf-8")
+        self.assertNotIn("EXAM CONTRAST", card_src)
+        self.assertNotIn("HIGH-YIELD MECHANISM", card_src)
+
+    def test_fix4_global_posh_voices_and_zero_clipping_2pass_broadcast_master(self) -> None:
+        from studio_audio_master import broadcast_voice_polish_filters, master_audio_two_pass, measure_audio_mastering_metrics
+        from studio_kokoro import DEFAULT_SPEED, DEFAULT_VOICE, MODEL_FILENAME, MODEL_PRECISION, VOICE_ALLOWLIST
+
+        self.assertEqual(MODEL_FILENAME, "kokoro-v1.0.onnx")
+        self.assertEqual(MODEL_PRECISION, "fp32")
         self.assertEqual(DEFAULT_VOICE, "bm_george")
         self.assertEqual(DEFAULT_HOST_A_VOICE, "bm_george")
         self.assertEqual(DEFAULT_HOST_B_VOICE, "bf_emma")
         self.assertIn("bm_daniel", VOICE_ALLOWLIST)
-        self.assertAlmostEqual(DEFAULT_SPEED, 1.08, places=2)
+        self.assertTrue(1.08 <= DEFAULT_SPEED <= 1.10)
 
         chain = ",".join(broadcast_voice_polish_filters())
-        for expected in ("highpass=f=75", "equalizer=f=180", "equalizer=f=3200", "equalizer=f=6800", "acompressor=", "alimiter=limit=-1.5dB", "loudnorm=I=-16:TP=-1.5:LRA=9"):
+        for expected in (
+            "highpass=f=70",
+            "equalizer=f=160:t=q:w=1.2:g=1.0",
+            "equalizer=f=6500:t=q:w=2.0:g=-1.5",
+            "acompressor=threshold=-20dB:ratio=1.8:attack=20:release=160",
+            "alimiter=limit=-1.5dB",
+            "loudnorm=I=-16:TP=-1.5:LRA=10",
+        ):
             self.assertIn(expected, chain)
 
+        # Verify overlapping Podcast sample passes 2-pass -16 LUFS mastering with clipped=0
         turns = parse_podcast_dialogue(ASPIRIN_SCRIPT_CLEAN)
         with tempfile.TemporaryDirectory() as tmp:
-            synth = synthesize_dual_host_turns(turns[:4], Path(tmp), synthesizer=_fake_kokoro, audio_mastering=True)
+            work = Path(tmp)
+            synth = synthesize_dual_host_turns(turns[:6], work / "pod", synthesizer=_fake_kokoro, audio_mastering=True)
             metrics = measure_audio_mastering_metrics(Path(synth["master_audio"]))
             self.assertEqual(metrics["clipped_samples"], 0, f"Master audio clipped: {metrics}")
-            self.assertLessEqual(metrics["true_peak_dbfs"], -1.0, f"Peak exceeded -1.0 dBFS: {metrics}")
-            self.assertTrue(-19.5 <= metrics["integrated_lufs"] <= -13.5, f"LUFS out of broadcast window: {metrics}")
+            self.assertLessEqual(metrics["true_peak_dbfs"], -1.5, f"Peak exceeded -1.5 dBFS: {metrics}")
+            self.assertTrue(-17.5 <= metrics["integrated_lufs"] <= -14.5, f"LUFS out of 2-pass -16 LUFS target: {metrics}")
+
+            # Verify single-narrator Cinema/Custom/Auto-Video 10s sample preserves exact 48kHz sample count & -16 LUFS
+            raw_single = work / "single_10s.wav"
+            _write_tone_wav(raw_single, 10.0, 145.0, sample_rate=24000)
+            exact_samples = 10 * 48000
+            master_single = work / "single_10s_master.wav"
+            master_audio_two_pass(raw_single, master_single, exact_samples=exact_samples)
+            with wave.open(str(master_single), "rb") as wf:
+                self.assertEqual((wf.getnchannels(), wf.getframerate(), wf.getnframes()), (2, 48000, exact_samples))
+            s_metrics = measure_audio_mastering_metrics(master_single)
+            self.assertEqual(s_metrics["clipped_samples"], 0)
+            self.assertLessEqual(s_metrics["true_peak_dbfs"], -1.5)
+            self.assertTrue(-17.5 <= s_metrics["integrated_lufs"] <= -14.5)
 
     def test_fix5_mandatory_welcome_and_topic_overview_in_brain_and_generators(self) -> None:
         brain = (ROOT / "JARVIS_BRAIN.md").read_text(encoding="utf-8")
