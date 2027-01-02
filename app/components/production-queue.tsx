@@ -166,6 +166,10 @@ function Preview({ video, close, approve, revise, retryThumbnail, promote, downl
         setFailed(false);
         setPlayerVersion((version) => version + 1);
       }}>Retry playback</button> or use Download MP4.</div>}
+      {video.fallback_used === true && <p className="queue-warning" role="alert">
+        <strong>Stock fallback used{video.fallback_clip_count ? ` (${video.fallback_clip_count} clip${video.fallback_clip_count === 1 ? "" : "s"})` : ""}.</strong>{" "}
+        {video.fallback_reason || "One or more AI Cinema scenes could not render on Modal and used stock footage instead."}
+      </p>}
       {video.video_url && video.preview_resolution && video.preview_resolution < 1080 && <p className="review-note" role="status">
         <strong>Review proxy: {video.preview_resolution}p.</strong> The browser preview is storage-compressed. Final render: {video.has_full_quality_master ? "1080p master" : "same as review proxy"}.
         {video.has_full_quality_master
@@ -383,7 +387,7 @@ export function ProductionQueue({ videos, loading, error, refreshing, refresh, b
         return <li className="queue-row" key={id}>
           <Thumbnail video={playable || latest} />
           <div className="video-info">
-            <div className="video-meta"><span className={"status status-" + state.tone}>{state.label}</span><span className="mode-badge">{workflowLabel(latest)}</span><span>{latest.format}</span>{dateOf(latest.created_at) && <span>{dateOf(latest.created_at)}</span>}{latest.automation === "daily" && <span title="Created by the scheduled GitHub Actions producer">Scheduled automatically</span>}</div>
+            <div className="video-meta"><span className={"status status-" + state.tone}>{state.label}</span><span className="mode-badge">{workflowLabel(latest)}</span>{latest.fallback_used === true && <span className="status status-error" title={latest.fallback_reason || "Stock fallback used for one or more AI Cinema beats"}>Fallback used</span>}<span>{latest.format}</span>{dateOf(latest.created_at) && <span>{dateOf(latest.created_at)}</span>}{latest.automation === "daily" && <span title="Created by the scheduled GitHub Actions producer">Scheduled automatically</span>}</div>
             <h3>{latest.title}</h3>
             {latest.revision && <p>Scene {latest.revision.scene_number} revision{renderedIn && " · Rendered in " + renderedIn}</p>}
             <div className="queue-progress" aria-label="Audio, Visuals, Stitch, Ready progress">{["Audio", "Visuals", "Stitch", "Ready"].map((step, index) => <span className={index < progressStep(latest) ? "done" : ""} key={step}>{step}</span>)}</div>

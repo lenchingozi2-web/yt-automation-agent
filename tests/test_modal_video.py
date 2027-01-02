@@ -73,7 +73,7 @@ class Table:
 
 
 def good_ffprobe(*_args, **_kwargs):
-    return Mock(stdout=json.dumps({"streams": [{"codec_type": "video", "width": 832, "height": 480, "nb_frames": "121"}], "format": {"duration": "5.04"}}))
+    return Mock(stdout=json.dumps({"streams": [{"codec_type": "video", "width": 1280, "height": 704, "nb_frames": "97"}], "format": {"duration": "4.04"}}))
 
 
 class ModalVideoTests(unittest.TestCase):
@@ -97,8 +97,8 @@ class ModalVideoTests(unittest.TestCase):
 
     def test_ffprobe_rejection(self):
         with tempfile.TemporaryDirectory() as directory:
-            self.assertFalse(modal.validate_clip(Path(directory) / "missing.mp4", (832, 480), ffprobe=Mock(side_effect=RuntimeError())))
-            self.assertTrue(modal.validate_clip(Path(directory) / "clip.mp4", (832, 480), ffprobe=good_ffprobe))
+            self.assertFalse(modal.validate_clip(Path(directory) / "missing.mp4", (1280, 704), ffprobe=Mock(side_effect=RuntimeError())))
+            self.assertTrue(modal.validate_clip(Path(directory) / "clip.mp4", (1280, 704), ffprobe=good_ffprobe))
 
     def test_resume_skips_dispatch_for_validated_staging(self):
         s3 = S3()

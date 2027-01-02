@@ -1,8 +1,8 @@
 import { normalizeDraft, type Draft, type Scene } from "./studio.ts";
-import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS } from "./studio-limits.ts";
+import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_AI_CINEMA_SECONDS, MIN_VIDEO_SECONDS } from "./studio-limits.ts";
 
 export type ParsedImport = { drafts: Draft[]; notes: string[] };
-export type ImportOptions = { format?: Draft["format"]; formatChosen?: boolean; durationSeconds?: number };
+export type ImportOptions = { format?: Draft["format"]; formatChosen?: boolean; durationSeconds?: number; aiCinemaMode?: boolean };
 type Block = { heading?: string; lines: string[]; visuals: string[] };
 const count = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
 const ignore = new Set("the and of to in on it is that this with for from then about these those which what they you your have has was were who how why when there here some also will would could should video scene narration voiceover visuals images screen use show make".split(" "));
@@ -213,7 +213,7 @@ function readContent(content:string): {draft:Draft; seconds:number; notes:string
     seconds:seconds||timeline,notes,formatFound};
 }
 /** An import is always ONE video job. Internal scene boundaries are never separate uploads. */
-function singleDraft(draft: Draft, requestedSeconds: number): Draft {
+function singleDraft(draft: Draft, requestedSeconds: number, minSeconds = MIN_VIDEO_SECONDS): Draft {
   const spokenWords = draft.scenes.reduce((sum, scene) => sum + count(scene.narration), 0);
   if (!spokenWords) throw Error("No spoken narration was found.");
   if (draft.scenes.length > MAX_VIDEO_SCENES)
@@ -223,10 +223,106 @@ function singleDraft(draft: Draft, requestedSeconds: number): Draft {
   const minimumSpeechSeconds = Math.ceil(spokenWords * 60 / 185);
   if (minimumSpeechSeconds > MAX_VIDEO_SECONDS)
     throw Error("This script has " + spokenWords + " words, too many to narrate naturally within " + MAX_VIDEO_MINUTES + " minutes. Please shorten it; the importer will not cut or split your content.");
-  const seconds = Math.max(MIN_VIDEO_SECONDS, requestedSeconds, minimumSpeechSeconds);
+  const seconds = Math.max(minSeconds, requestedSeconds, minimumSpeechSeconds);
   return { ...draft, duration_seconds: seconds,
     scenes: draft.scenes.map((scene, index) => ({ ...scene, scene_number: index + 1 })) };
 }
+
+const PROMPT_INSTRUCTION_RE = /^\s*(?:create|make|write|generate|explain|describe|tell me|give me|choose a fresh topic|build|summarize|produce|draft)\b/i;
+
+/**
+ * Detect when a user pasted a finished narration script (or structured Scene/Narration/Visuals block)
+ * into the prompt box instead of a short topic brief, so AI Cinema preserves every spoken word verbatim.
+ */
+export function looksLikePastedNarration(input: string): boolean {
+  const trimmed = String(input || "").trim();
+  if (!trimmed) return false;
+  if (/^\s*(?:title|narration|voiceover|visuals?|scene\s+\d+)\s*:/im.test(trimmed)) return true;
+  if (PROMPT_INSTRUCTION_RE.test(trimmed)) return false;
+  const wordCount = count(trimmed);
+  const sentences = trimmed.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => count(s) >= 3);
+  return wordCount >= 28 && sentences.length >= 2;
+}
+
+/**
+ * Segment pasted narration cleanly at exact sentence boundaries for AI Cinema without
+ * rewriting, paraphrasing, or altering a single spoken word.
+ */
+function segmentVerbatimSentences(text: string, targetWordsPerScene = 22): string[] {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (!normalized) return [];
+  const sentences = normalized.split(/(?<=[.!?]["')\]]*)\s+/).map((s) => s.trim()).filter(Boolean);
+  if (sentences.length <= 1) return [normalized];
+  const groups: string[] = [];
+  let current: string[] = [];
+  let currentWords = 0;
+  for (const sentence of sentences) {
+    const sw = count(sentence);
+    if (current.length > 0 && currentWords + sw > targetWordsPerScene) {
+      groups.push(current.join(" "));
+      current = [sentence];
+      currentWords = sw;
+    } else {
+      current.push(sentence);
+      currentWords += sw;
+    }
+  }
+  if (current.length) groups.push(current.join(" "));
+  return groups;
+}
+
+/**
+ * Build an AI Cinema Draft from pasted narration (plain prose or structured Scene/Narration/Visuals)
+ * preserving 100% verbatim spoken sentences and passing explicit Visuals cues straight into visual_notes.
+ */
+export function buildVerbatimAiCinemaDraft(
+  input: string,
+  options: { format?: Draft["format"]; durationSeconds?: number; title?: string } = {},
+): Draft {
+  const raw = String(input || "").replace(/^\uFEFF/, "").trim();
+  if (!raw) throw Error("Paste your narration script.");
+  const hasExplicitStructure = /^\s*(?:title|narration|voiceover|visuals?|scene\s+\d+|#{1,5}\s+)/im.test(raw) || raw.startsWith("{") || raw.startsWith("[");
+  if (hasExplicitStructure) {
+    const parsed = parseFullScript(raw, {
+      format: options.format || "16:9",
+      formatChosen: Boolean(options.format),
+      durationSeconds: options.durationSeconds,
+      aiCinemaMode: true,
+    });
+    const base = parsed.drafts[0];
+    return {
+      ...base,
+      ...(options.title?.trim() ? { title: options.title.trim().slice(0, 95) } : {}),
+      format: options.format || base.format,
+    };
+  }
+  const parts = segmentVerbatimSentences(raw, 24);
+  const totalWords = count(raw);
+  const estimatedTotal = Math.max(MIN_AI_CINEMA_SECONDS, options.durationSeconds || Math.ceil((totalWords * 60) / 145));
+  const themes = topicTerms(raw, 5);
+  const inferredTitle = (options.title || "").trim()
+    || (themes.length ? themes.slice(0, 4).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ") : "AI Cinema Production");
+  const scenes: Scene[] = parts.map((part, idx) => {
+    const partWords = Math.max(1, count(part));
+    const est = Math.max(4, Math.round((partWords / Math.max(1, totalWords)) * estimatedTotal));
+    return {
+      scene_number: idx + 1,
+      narration: part,
+      search_queries: keywords(part, [], inferredTitle),
+      estimated_duration: est,
+    };
+  });
+  return {
+    title: inferredTitle.slice(0, 95),
+    description: raw.slice(0, 320),
+    thumbnail_title: inferredTitle.slice(0, 76),
+    tags: themes,
+    format: options.format || "16:9",
+    duration_seconds: Math.min(600, Math.max(MIN_AI_CINEMA_SECONDS, estimatedTotal)),
+    scenes,
+  };
+}
+
 export function parseFullScript(input:string,options:ImportOptions={}):ParsedImport {
   const raw=input.replace(/^\uFEFF/,"").trim();
   if(!raw)throw Error("Paste your complete video content.");
@@ -260,7 +356,8 @@ export function parseFullScript(input:string,options:ImportOptions={}):ParsedImp
   const selected=options.durationSeconds||seconds||Math.ceil(wordCount*60/145);
   if(selected<Math.ceil(wordCount*60/185))
     notes.push("The requested duration is too short for comfortable delivery. Studio extended it to preserve every spoken word.");
-  const single = singleDraft(draft, selected);
+  const minSeconds = options.aiCinemaMode ? MIN_AI_CINEMA_SECONDS : MIN_VIDEO_SECONDS;
+  const single = singleDraft(draft, selected, minSeconds);
   const estimatedSeconds = Math.ceil(wordCount * 60 / 145);
   if (estimatedSeconds > single.duration_seconds * 1.2)
     notes.push("Your spoken text may run longer than your selected target at a comfortable narration pace. Review the word count and duration before rendering; no words were removed.");

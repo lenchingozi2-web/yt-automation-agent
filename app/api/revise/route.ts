@@ -52,8 +52,8 @@ export async function POST(request: Request) {
     let aiBudgetFallback = false;
     let aiBudgetNote = "";
     if (aiSceneRevision) {
-      if (!validAiCinemaDuration(video.duration_seconds)) throw new StudioRequestError("AI Cinema revisions require a video duration between 1 and 10 minutes.", 400);
-      const quality = video.ai_video_tier === "hd_720p" ? "hd_720p" : "eco_480p";
+      if (!validAiCinemaDuration(video.duration_seconds)) throw new StudioRequestError("AI Cinema revisions require a video duration between 15 seconds and 10 minutes.", 400);
+      const quality = video.ai_video_tier === "hd_720p" ? "hd_720p" : video.ai_video_tier === "balanced" ? "balanced" : "eco_480p";
       const gate = await evaluateModalBudgetGate({ durationMinutes: Math.max(1, Math.ceil(sceneDuration / 60)), format: video.format,
         quality, mode: "full_cinema", aiBeatCount: Math.min(sceneAiBeats, Math.max(1, Math.ceil(sceneDuration / 60)) * 12),
         requestId: modalRequestId("revise", userId, requestId, { videoId: id, sceneNumber, mode, direction, narration, queries }),

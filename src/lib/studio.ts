@@ -4,7 +4,7 @@ import { normalizeCustomFillMode, toLegacyFootageFillMode, type CustomFillMode, 
 
 export type { CustomFillMode, SceneAssetMatchSource };
 export type AiBeatSource = "ai_t2v" | "ai_i2v_chain" | "pixabay" | "ken_burns" | "custom";
-export type AiVideoTier = "eco_480p" | "hd_720p";
+export type AiVideoTier = "eco_480p" | "balanced" | "hd_720p";
 export type AiCinemaStrategy = "hook_only" | "hybrid" | "full_cinema";
 export type ThumbnailMode = "brand" | "video_frame";
 export type AiBeat = { beat_index: number; source: AiBeatSource; prompt: string; duration_sec: number; talking_closeup?: boolean };
@@ -39,7 +39,7 @@ export type PodcastDisplayMode = "showcase_panel" | "popup_callout" | "detail_pi
 export type PodcastOverlapMode = "interrupt" | "backchannel" | "overlap" | "pause" | "normal";
 export type PodcastTurnInput = { speaker: "host_a" | "host_b"; text: string; asset_cue?: string; display_mode?: PodcastDisplayMode; interrupt?: boolean; overlap_mode?: PodcastOverlapMode; emotion?: string };
 export type PodcastStudioSettings = { host_a_name?: string; host_b_name?: string; host_a_voice?: string; host_b_voice?: string; podcast_display_mode?: PodcastDisplayMode; podcast_script_mode?: "dual_kokoro" | "uploaded_audio"; podcast_turns?: PodcastTurnInput[]; lipsync_enabled?: boolean; speaker_count?: 1 | 2; speaker_layout?: "dynamic_studio" | "wide_only" | "solo_host"; studio_wide_asset_key?: string; host_a_talk_asset_key?: string; host_b_talk_asset_key?: string; studio_theme?: "warm_studio" | "obsidian_studio" | "daylight_loft"; cutaway_r2_keys?: string[]; auto_cutaways?: boolean; show_waveform?: boolean; show_captions?: boolean; show_title_card?: boolean; studio_grade?: boolean; listener_reactions?: boolean; audio_mastering?: boolean };
-export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; thumbnail_mode?: ThumbnailMode; thumbnail_asset_key?: string; sources?: ResearchSource[]; community_post?: string; custom_creation?: boolean; podcast_mode?: boolean; ai_cinema_mode?: boolean; ai_video_tier?: AiVideoTier; ai_strategy?: AiCinemaStrategy; ai_style_bible?: string; ai_fallback_on_cap?: boolean; ai_include_presenter?: boolean; ai_lipsync_enabled?: boolean; podcast_cutaway_mode?: PodcastCutawayMode; podcast_host_a_asset_key?: string; podcast_host_b_asset_key?: string; youtube_library?: boolean; avatar_mode?: "off" | "pip" | "full-scene"; avatar_asset_key?: string; audio_track_key?: string; podcast_source_key?: string; template_id?: string; template?: CustomVideoTemplate; clip_audio_mode?: ClipAudioMode; footage_fill_mode?: FootageFillMode; custom_fill_mode?: CustomFillMode; jarvis_ticket_id?: string } & PodcastStudioSettings;
+export type Draft = { title: string; description: string; tags: string[]; format: "16:9" | "9:16"; duration_seconds: number; scenes: Scene[]; thumbnail_title?: string; thumbnail_mode?: ThumbnailMode; thumbnail_asset_key?: string; sources?: ResearchSource[]; community_post?: string; custom_creation?: boolean; podcast_mode?: boolean; ai_cinema_mode?: boolean; ai_video_tier?: AiVideoTier; ai_strategy?: AiCinemaStrategy; ai_style_bible?: string; ai_fallback_on_cap?: boolean; ai_include_presenter?: boolean; ai_lipsync_enabled?: boolean; verbatim_script?: boolean; podcast_cutaway_mode?: PodcastCutawayMode; podcast_host_a_asset_key?: string; podcast_host_b_asset_key?: string; youtube_library?: boolean; avatar_mode?: "off" | "pip" | "full-scene"; avatar_asset_key?: string; audio_track_key?: string; podcast_source_key?: string; template_id?: string; template?: CustomVideoTemplate; clip_audio_mode?: ClipAudioMode; footage_fill_mode?: FootageFillMode; custom_fill_mode?: CustomFillMode; jarvis_ticket_id?: string } & PodcastStudioSettings;
 export type ResearchSource = { id?: number; title: string; url: string; publisher: string };
 export const PUBMED_SOURCE = /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/(\d+)\/$/;
 export const ERIC_SOURCE = /^https:\/\/eric\.ed\.gov\/\?id=(E[JD]\d+)$/;
@@ -48,7 +48,7 @@ export function isBriefingSource(url: string) {
 }
 export type RevisionMode = "audio" | "visual" | "rewrite";
 export type VideoRevision = { parent_id: string; root_id?: string; scene_number: number; mode: RevisionMode; original_media: boolean };
-export type StudioVideo = Draft & { id: string; status: string; video_url?: string; youtube_url?: string; youtube_id?: string; thumbnail_url?: string; preview_expired_at?: string; preview_resolution?: number; has_full_quality_master?: boolean; error_message?: string; progress_note?: string; publish_status?: string; promotion_status?: string; publish_error?: string; publish_approved_at?: string; publish_retry_at?: string; publish_at?: string; youtube_chapters?: { start: number; title: string }[]; youtube_visibility_at_upload?: string; thumbnail_publish_status?: string; actual_duration_seconds?: number; render_version?: string; automation?: string; created_at?: string; render_started_at?: string; completed_at?: string; revision?: VideoRevision; scene_times?: { scene_number: number; start: number }[]; };
+export type StudioVideo = Draft & { id: string; status: string; video_url?: string; youtube_url?: string; youtube_id?: string; thumbnail_url?: string; preview_expired_at?: string; preview_resolution?: number; has_full_quality_master?: boolean; error_message?: string; progress_note?: string; publish_status?: string; promotion_status?: string; publish_error?: string; publish_approved_at?: string; publish_retry_at?: string; publish_at?: string; youtube_chapters?: { start: number; title: string }[]; youtube_visibility_at_upload?: string; thumbnail_publish_status?: string; actual_duration_seconds?: number; render_version?: string; automation?: string; created_at?: string; render_started_at?: string; completed_at?: string; revision?: VideoRevision; scene_times?: { scene_number: number; start: number }[]; fallback_used?: boolean; fallback_reason?: string; fallback_clip_count?: number; ai_cinema_telemetry?: Record<string, unknown>; };
 export function youtubeStudioUrl(video: StudioVideo) {
   return /^[A-Za-z0-9_-]{11}$/.test(video.youtube_id ?? "") ? `https://studio.youtube.com/video/${video.youtube_id}/edit` : "";
 }
@@ -226,12 +226,19 @@ export function normalizeDraft(value: unknown): Draft {
     jarvis_ticket_id: typeof source.jarvis_ticket_id === "string" && /^jrv-[A-Za-z0-9:_-]{4,80}$/.test(source.jarvis_ticket_id.trim()) ? source.jarvis_ticket_id.trim() : undefined,
     custom_creation: source.custom_creation === true,
     ai_cinema_mode: source.ai_cinema_mode === true,
-    ai_video_tier: source.ai_video_tier === "hd_720p" ? "hd_720p" : "eco_480p",
-    ai_strategy: source.ai_strategy === "hook_only" || source.ai_strategy === "full_cinema" ? source.ai_strategy : "hybrid",
+    ai_video_tier: source.ai_video_tier === "hd_720p" || source.ai_video_tier === "cinema"
+      ? "hd_720p"
+      : source.ai_video_tier === "balanced"
+        ? "balanced"
+        : "eco_480p",
+    ai_strategy: source.ai_strategy === "hook_only" || source.ai_strategy === "hybrid" || source.ai_strategy === "full_cinema"
+      ? source.ai_strategy
+      : (source.ai_cinema_mode === true ? "full_cinema" : "hybrid"),
     ai_style_bible: stringOf(source.ai_style_bible).slice(0, 6000),
     ai_fallback_on_cap: source.ai_fallback_on_cap !== false,
     ai_include_presenter: source.ai_include_presenter === true,
     ai_lipsync_enabled: source.ai_lipsync_enabled === true,
+    ...(source.verbatim_script === true ? { verbatim_script: true } : {}),
     avatar_mode: source.avatar_mode === "pip" || source.avatar_mode === "full-scene" ? source.avatar_mode : "off",
     avatar_asset_key: safeAssetKey(source.avatar_asset_key, "avatars") ? source.avatar_asset_key as string : undefined,
     audio_track_key: safeAssetKey(source.audio_track_key, "audio-library") ? source.audio_track_key as string : undefined,
@@ -325,7 +332,13 @@ export function normalizeVideo(raw: unknown): StudioVideo {
     preview_resolution: Number(meta.preview_resolution) || undefined,
     has_full_quality_master: Boolean(meta.upload_master && typeof meta.upload_master === "object" &&
       Object.keys(meta.upload_master as object).length),
-    render_version: stringOf(meta.render_version), automation: stringOf(meta.automation) };
+    render_version: stringOf(meta.render_version), automation: stringOf(meta.automation),
+    ...(meta.fallback_used === true ? { fallback_used: true } : {}),
+    ...(typeof meta.fallback_reason === "string" && meta.fallback_reason.trim() ? { fallback_reason: meta.fallback_reason.trim() } : {}),
+    ...(Number.isFinite(Number(meta.fallback_clip_count)) && Number(meta.fallback_clip_count) > 0 ? { fallback_clip_count: Number(meta.fallback_clip_count) } : {}),
+    ...(meta.ai_cinema_telemetry && typeof meta.ai_cinema_telemetry === "object" && !Array.isArray(meta.ai_cinema_telemetry)
+      ? { ai_cinema_telemetry: meta.ai_cinema_telemetry as Record<string, unknown> }
+      : {}) };
 }
 
 

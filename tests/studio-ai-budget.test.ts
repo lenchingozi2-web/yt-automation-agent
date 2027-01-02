@@ -36,9 +36,18 @@ test("uses the verified L40S constants and exact tier dimensions and chunk ceili
   assert.equal(MODAL_BEAT_SECONDS, 5);
   assert.equal(MODAL_FRAMES_PER_BEAT, 121);
   assert.ok(Math.abs(MODAL_FRAME_DERIVED_CLIP_SECONDS - 5.04) < 0.01);
-  assert.deepEqual(MODAL_L40S_SECONDS_PER_CLIP, { eco_480p: 16.6, hd_720p: 37.7 });
-  assert.deepEqual(MODAL_MAX_CLIPS_PER_CHUNK, { eco_480p: 10, hd_720p: 5 });
-  assert.deepEqual(MODAL_QUALITY_DIMENSIONS.eco_480p, { width: 832, height: 480 });
+  assert.deepEqual(MODAL_L40S_SECONDS_PER_CLIP, { eco_480p: 31.0, balanced: 37.7, hd_720p: 37.7 });
+  assert.deepEqual(MODAL_MAX_CLIPS_PER_CHUNK, { eco_480p: 5, balanced: 5, hd_720p: 5 });
+  assert.deepEqual(MODAL_QUALITY_DIMENSIONS.eco_480p, {
+    width: 1280,
+    height: 704,
+    portrait: { width: 704, height: 1280 },
+  });
+  assert.deepEqual(MODAL_QUALITY_DIMENSIONS.balanced, {
+    width: 1280,
+    height: 704,
+    portrait: { width: 704, height: 1280 },
+  });
   assert.deepEqual(MODAL_QUALITY_DIMENSIONS.hd_720p, {
     width: 1280,
     height: 704,
@@ -51,12 +60,18 @@ test("one-minute estimates include L40S clip time and one-container cold start",
   assert.equal(hook.total_beats, 12);
   assert.equal(hook.ai_beats, 2);
   assert.equal(hook.containers, 1);
-  assert.equal(hook.gpu_seconds, 2 * 16.6 + 27);
-  assert.equal(hook.estimated_usd, 0.0333);
-  assert.equal(hook.reserved_usd, 0.0416);
-  assert.equal(hook.width, 832);
-  assert.equal(hook.height, 480);
+  assert.equal(hook.gpu_seconds, 2 * 31.0 + 27);
+  assert.equal(hook.estimated_usd, 0.0492);
+  assert.equal(hook.reserved_usd, 0.0615);
+  assert.equal(hook.width, 1280);
+  assert.equal(hook.height, 704);
   assert.equal(hook.frames_per_beat, 121);
+
+  const portraitEco = estimateModalVideo({ durationMinutes: 1, durationSeconds: 30, quality: "eco_480p", mode: "full_cinema", format: "9:16" });
+  assert.equal(portraitEco.total_beats, 6);
+  assert.equal(portraitEco.ai_beats, 6);
+  assert.equal(portraitEco.width, 704);
+  assert.equal(portraitEco.height, 1280);
 
   const full = estimateModalVideo({ durationMinutes: 1, quality: "hd_720p", mode: "full_cinema" });
   assert.equal(full.total_beats, 12);
@@ -88,9 +103,9 @@ test("ten-minute mode allocations and reservations use adaptive containers", () 
   assert.equal(hook.ai_beats, 2);
   assert.equal(hybrid.ai_beats, 60);
   assert.equal(hybrid.containers, 3);
-  assert.equal(hybrid.gpu_seconds, 60 * 16.6 + 3 * 27);
-  assert.equal(hybrid.estimated_usd, 0.5956);
-  assert.equal(hybrid.reserved_usd, 0.7445);
+  assert.equal(hybrid.gpu_seconds, 60 * 31.0 + 3 * 27);
+  assert.equal(hybrid.estimated_usd, 1.0734);
+  assert.equal(hybrid.reserved_usd, 1.3418);
   assert.equal(full.ai_beats, 120);
   assert.equal(full.containers, 4);
   assert.equal(full.gpu_seconds, 120 * 37.7 + 4 * 27);
@@ -106,13 +121,16 @@ test("adaptive container count respects every boundary and never exceeds four", 
   assert.throws(() => adaptiveModalContainerCount(1.5), /non-negative integer/);
 });
 
-test("chunking respects eco and HD per-chunk clip ceilings", () => {
+test("chunking respects eco, balanced, and HD per-chunk clip ceilings", () => {
   const beats = Array.from({ length: 12 }, (_, index) => beat(index + 1));
   const eco = chunkBeatsForModal(beats, "eco_480p");
+  const balanced = chunkBeatsForModal(beats, "balanced");
   const hd = chunkBeatsForModal(beats, "hd_720p");
-  assert.deepEqual(eco.map((chunk) => chunk.length), [10, 2]);
+  assert.deepEqual(eco.map((chunk) => chunk.length), [5, 5, 2]);
+  assert.deepEqual(balanced.map((chunk) => chunk.length), [5, 5, 2]);
   assert.deepEqual(hd.map((chunk) => chunk.length), [5, 5, 2]);
-  assert.ok(eco.every((chunk) => chunk.length <= 10));
+  assert.ok(eco.every((chunk) => chunk.length <= 5));
+  assert.ok(balanced.every((chunk) => chunk.length <= 5));
   assert.ok(hd.every((chunk) => chunk.length <= 5));
   assert.deepEqual(chunkBeatsForModal([], "eco_480p"), []);
 });

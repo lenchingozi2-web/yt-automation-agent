@@ -25,9 +25,11 @@ def subscription_sentences(text: str) -> list[str]:
 
 def subscription_scenes(row: dict):
     details = metadata(row)
-    # Approved masters, targeted edits and resumable checkpoints are immutable.
+    # Approved masters, targeted edits, resumable checkpoints, and verbatim AI Cinema scripts are immutable.
     if (row.get("status") not in ("pending", "rendering") or details.get("revision")
-            or details.get("render_checkpoint") or details.get("publish_approved_at")):
+            or details.get("render_checkpoint") or details.get("publish_approved_at")
+            or details.get("verbatim_script") is True
+            or (details.get("ai_cinema_mode") is True and float(details.get("duration_seconds") or 60) < 60)):
         return None
     packed = row.get("scenes")
     try:

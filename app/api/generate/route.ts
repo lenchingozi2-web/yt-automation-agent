@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { normalizeDraft, normalizeVideo, toSafeMessage } from "@/src/lib/studio";
 import { researchedDraft } from "@/src/lib/studio-research";
-import { MAX_VIDEO_SECONDS, validVideoDuration } from "@/src/lib/studio-limits";
+import { MAX_VIDEO_SECONDS, MIN_AI_CINEMA_SECONDS, validVideoDuration } from "@/src/lib/studio-limits";
 import { getResearchIdea, markBriefingQueued, queueBriefingResearch } from "@/src/lib/studio-briefing";
 import { archivedUpload, dispatchStudioWorker, errorResponse, findVideo, jobIdOf, notifyQuotaWarning, quotaOf, recentTitles, requestObject, safeInsertVideo, statusFor, studioContext, StudioRequestError } from "@/src/lib/studio-server";
 import { evaluateModalBudgetGate } from "@/src/lib/studio-ai-budget";
 import { directAiCinema } from "@/src/lib/studio-ai-director";
 import { modalRequestId } from "@/src/lib/studio-ai-request";
+import { buildVerbatimAiCinemaDraft, looksLikePastedNarration } from "@/src/lib/studio-import";
 import type { AiCinemaStrategy, AiVideoTier, Draft } from "@/src/lib/studio";
 import { validAiCinemaDuration } from "@/src/lib/studio-limits";
 import type { ClipAudioMode, CustomVideoTemplate, FootageFillMode } from "@/src/lib/custom-video-templates";
@@ -49,8 +50,12 @@ export async function POST(request: Request) {
     }
     const aiCinemaMode = body.ai_cinema_mode === true && !customCreation && !podcastMode && !storyId;
     if (storyId && !podcastMode && !validVideoDuration(body.duration)) throw new StudioRequestError("Select a video length between 1 and 30 minutes before drafting this story.", 400);
-    const seconds = podcastMode ? Math.max(60, Math.round(Number(body.duration) || 60)) : Math.round(Math.max(60, Math.min(MAX_VIDEO_SECONDS, Number(body.duration) || 180)));
-    if (aiCinemaMode && !validAiCinemaDuration(seconds)) throw new StudioRequestError("AI Cinema supports durations from 1 to 10 minutes.", 400);
+    const seconds = podcastMode
+      ? Math.max(60, Math.round(Number(body.duration) || 60))
+      : aiCinemaMode
+        ? Math.round(Math.max(MIN_AI_CINEMA_SECONDS, Math.min(600, Number(body.duration) || 60)))
+        : Math.round(Math.max(60, Math.min(MAX_VIDEO_SECONDS, Number(body.duration) || 180)));
+    if (aiCinemaMode && !validAiCinemaDuration(seconds)) throw new StudioRequestError("AI Cinema supports durations from 15 seconds to 10 minutes.", 400);
     const format = body.format === "9:16" ? "9:16" : "16:9";
     stage = "research";
     const story = storyId ? await getResearchIdea(client, storyId) : undefined;
@@ -79,15 +84,24 @@ export async function POST(request: Request) {
         : "showcase_panel";
     const researchWarnings: string[] = [];
     const podcastLipsyncEnabled = podcastMode ? body.lipsync_enabled !== false : false;
-    let draft: Draft = { ...await researchedDraft(
-      brief,
-      seconds,
-      format,
-      await recentTitles(client),
-      story,
-      podcastMode || ((customCreation || aiCinemaMode) && body.skip_source_verification === true),
-      podcastMode ? { softEvidenceCheck: true, podcastDialogue: true, onWarning: (message) => researchWarnings.push(message) } : undefined,
-    ),
+    const preserveVerbatimAiScript = aiCinemaMode && !story && (body.verbatim_script === true || (body.verbatim_script !== false && looksLikePastedNarration(prompt)));
+    const baseDraft: Draft = preserveVerbatimAiScript
+      ? buildVerbatimAiCinemaDraft(prompt, {
+          format,
+          durationSeconds: seconds,
+          title: typeof body.title === "string" ? body.title : undefined,
+        })
+      : await researchedDraft(
+          brief,
+          seconds,
+          format,
+          await recentTitles(client),
+          story,
+          podcastMode || ((customCreation || aiCinemaMode) && body.skip_source_verification === true),
+          podcastMode ? { softEvidenceCheck: true, podcastDialogue: true, onWarning: (message) => researchWarnings.push(message) } : undefined,
+        );
+    const verbatimNarrationSnapshot = preserveVerbatimAiScript ? baseDraft.scenes.map((scene) => scene.narration) : null;
+    let draft: Draft = { ...baseDraft,
       thumbnail_mode: thumbnailMode,
       custom_creation: body.custom_creation === true || body.podcast_mode === true,
       podcast_mode: podcastMode,
@@ -114,13 +128,19 @@ export async function POST(request: Request) {
     let aiBudgetNote = "";
     if (aiCinemaMode) {
       stage = "ai_budget";
-      const quality: AiVideoTier = body.ai_video_tier === "hd_720p" ? "hd_720p" : "eco_480p";
-      const strategy: AiCinemaStrategy = body.ai_strategy === "hook_only" || body.ai_strategy === "full_cinema" ? body.ai_strategy : "hybrid";
+      const quality: AiVideoTier = body.ai_video_tier === "hd_720p" || body.ai_video_tier === "cinema"
+        ? "hd_720p"
+        : body.ai_video_tier === "balanced"
+          ? "balanced"
+          : "eco_480p";
+      const strategy: AiCinemaStrategy = body.ai_strategy === "hook_only" || body.ai_strategy === "hybrid" || body.ai_strategy === "full_cinema"
+        ? body.ai_strategy
+        : "full_cinema";
       const fallbackOnCap = body.ai_fallback_on_cap !== false;
       const includePresenter = body.ai_include_presenter === true;
       const aiLipsyncEnabled = body.ai_lipsync_enabled === true;
       const suppliedStyleBible = typeof body.ai_style_bible === "string" ? body.ai_style_bible.trim().slice(0, 5000) : "";
-      const gate = await evaluateModalBudgetGate({ durationMinutes: Math.ceil(seconds / 60), quality, mode: strategy, format,
+      const gate = await evaluateModalBudgetGate({ durationMinutes: Math.max(1, Math.ceil(seconds / 60)), durationSeconds: seconds, quality, mode: strategy, format,
         requestId: modalRequestId("generate", userId, requestId, { prompt, seconds, format, quality, strategy }),
         videoId: requestId || null, ai_fallback_on_cap: fallbackOnCap }, client);
       if (!gate.allowed && gate.action === "block") {
@@ -135,7 +155,11 @@ export async function POST(request: Request) {
         stage = "ai_direction";
         draft = await directAiCinema({ ...draft, ai_cinema_mode: true, ai_video_tier: quality, ai_strategy: strategy,
           ai_style_bible: suppliedStyleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter,
-          ai_lipsync_enabled: aiLipsyncEnabled }, { tier: quality, strategy, includePresenter, aiLipsyncEnabled });
+          ai_lipsync_enabled: aiLipsyncEnabled, ...(preserveVerbatimAiScript ? { verbatim_script: true } : {}) }, { tier: quality, strategy, includePresenter, aiLipsyncEnabled });
+        if (verbatimNarrationSnapshot && (draft.scenes.length !== verbatimNarrationSnapshot.length ||
+            draft.scenes.some((scene, idx) => scene.narration !== verbatimNarrationSnapshot[idx]))) {
+          throw new StudioRequestError("Pasted AI Cinema narration could not be preserved verbatim.", 500);
+        }
         if (gate.warning) aiBudgetNote = "Modal usage is at or above the $22 soft-warning threshold; this request was reserved under the $26.50 safe cap.";
       }
     }

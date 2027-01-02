@@ -117,10 +117,10 @@ test('AI Cinema settings and beat prompts round-trip through the first scene _st
   assert.deepEqual(restored.scenes[0].ai_beats, draft.scenes[0].ai_beats);
 });
 
-test('AI Cinema duration guard is 1–10 minutes while standard and Podcast limits remain unchanged', () => {
+test('AI Cinema duration guard is 15s–10 minutes while standard and Podcast limits remain unchanged', () => {
   assert.equal(MAX_AI_CINEMA_SECONDS, 600);
-  for (const value of [60, 300, 600]) assert.equal(validAiCinemaDuration(value), true);
-  for (const value of [59, 601, 1800, '600']) assert.equal(validAiCinemaDuration(value), false);
+  for (const value of [15, 30, 60, 300, 600]) assert.equal(validAiCinemaDuration(value), true);
+  for (const value of [14, 601, 1800, '600']) assert.equal(validAiCinemaDuration(value), false);
   assert.equal(validVideoDuration(1800), true);
   const podcast = normalizeDraft({ podcast_mode: true, custom_creation: true, duration_seconds: 7200, scenes: [{ narration: 'Podcast audio.' }] });
   assert.equal(podcast.duration_seconds, 7200);

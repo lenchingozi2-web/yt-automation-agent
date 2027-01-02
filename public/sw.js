@@ -1,4 +1,4 @@
-const CACHE = "studio-v9";
+const CACHE = "studio-v10";
 const STATIC_ASSETS = new Set(["/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/lenxiq.jpg"]);
 
 self.addEventListener("install", (event) => {

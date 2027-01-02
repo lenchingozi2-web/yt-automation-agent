@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { normalizeDraft, toSafeMessage, type Draft, type VideoRevision } from "./studio.ts";
-import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_VIDEO_SECONDS, STUDIO_STORAGE_BUDGET_BYTES, validAiCinemaDuration } from "./studio-limits.ts";
+import { MAX_VIDEO_SCENES, MAX_VIDEO_SECONDS, MAX_VIDEO_MINUTES, MIN_AI_CINEMA_SECONDS, MIN_VIDEO_SECONDS, STUDIO_STORAGE_BUDGET_BYTES, validAiCinemaDuration } from "./studio-limits.ts";
 import { addViewerPrompt } from "./studio-growth.ts";
 import { ensureFullCinemaBeats } from "./studio-ai-director.ts";
 import { dispatchWorkflow, safeDispatchRepositoryEvent } from "./studio-dispatch.ts";
@@ -91,9 +91,10 @@ export function scriptPayload(draft: Draft) {
     thumbnail_asset_key: draft.thumbnail_asset_key || null, custom_creation: draft.custom_creation === true,
     ...(draft.jarvis_ticket_id ? { jarvis_ticket_id: draft.jarvis_ticket_id } : {}),
     ...(draft.ai_cinema_mode === true ? { ai_cinema_mode: true, ai_video_tier: draft.ai_video_tier || "eco_480p",
-      ai_strategy: draft.ai_strategy || "hybrid", ai_style_bible: draft.ai_style_bible || "",
+      ai_strategy: draft.ai_strategy || "full_cinema", ai_style_bible: draft.ai_style_bible || "",
       ai_fallback_on_cap: draft.ai_fallback_on_cap !== false, ai_include_presenter: draft.ai_include_presenter === true,
-      ai_lipsync_enabled: draft.ai_lipsync_enabled === true } : {}),
+      ai_lipsync_enabled: draft.ai_lipsync_enabled === true,
+      ...(draft.verbatim_script === true ? { verbatim_script: true } : {}) } : {}),
     avatar_mode: draft.avatar_mode || "off", avatar_asset_key: draft.avatar_asset_key || null, audio_track_key: draft.audio_track_key || null,
     podcast_source_key: draft.podcast_source_key || null, podcast_mode: draft.podcast_mode === true,
     podcast_cutaway_mode: draft.podcast_cutaway_mode || "verified_and_pixabay", podcast_display_mode: draft.podcast_display_mode || "showcase_panel",
@@ -134,7 +135,8 @@ export async function checkPreviewCapacity(client: SupabaseClient) {
 export async function safeInsertVideo(client: SupabaseClient, approved: unknown, userId?: string, jobId?: string, revision?: VideoRevision) {
   if (jobId && await archivedUpload(client, jobId)) throw new StudioRequestError("This production is already uploaded to YouTube and its Studio files were cleaned up.", 409);
   const normalized = normalizeDraft(approved);
-  const withPrompt = revision ? normalized : addViewerPrompt(normalized);
+  const skipViewerPrompt = Boolean(revision) || normalized.verbatim_script === true || (normalized.ai_cinema_mode === true && normalized.duration_seconds < MIN_VIDEO_SECONDS);
+  const withPrompt = skipViewerPrompt ? normalized : addViewerPrompt(normalized);
   const draft = ensureFullCinemaBeats(withPrompt);
   if (!draft.title.trim() || draft.scenes.length < 1 || draft.scenes.some(scene => !scene.narration.trim())) {
     throw new StudioRequestError("A title and narration for every scene are required.", 400);
@@ -144,7 +146,7 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
   }
   if (draft.ai_cinema_mode === true && draft.custom_creation !== true && draft.podcast_mode !== true &&
       !validAiCinemaDuration(draft.duration_seconds)) {
-    throw new StudioRequestError("AI Cinema supports durations from 1 to 10 minutes.", 400);
+    throw new StudioRequestError("AI Cinema supports durations from 15 seconds to 10 minutes.", 400);
   }
   const customFillMode = normalizeCustomFillMode(draft.custom_fill_mode, draft.footage_fill_mode || draft.template?.footage_fill_mode);
   if (draft.custom_creation === true && draft.podcast_mode !== true && customFillMode === "strict_manual") {
@@ -154,18 +156,25 @@ export async function safeInsertVideo(client: SupabaseClient, approved: unknown,
     }
   }
   if (draft.scenes.length > MAX_VIDEO_SCENES) throw new StudioRequestError(`Maximum ${MAX_VIDEO_SCENES} scenes per video.`, 400);
-  if (!Number.isFinite(draft.duration_seconds) || draft.duration_seconds < MIN_VIDEO_SECONDS ||
+  const minDurationSeconds = draft.ai_cinema_mode === true ? MIN_AI_CINEMA_SECONDS : MIN_VIDEO_SECONDS;
+  if (!Number.isFinite(draft.duration_seconds) || draft.duration_seconds < minDurationSeconds ||
       (draft.podcast_mode !== true && draft.duration_seconds > MAX_VIDEO_SECONDS)) {
-    throw new StudioRequestError(`Set a target duration between 1 and ${MAX_VIDEO_MINUTES} minutes.`, 400);
+    throw new StudioRequestError(
+      draft.ai_cinema_mode === true
+        ? "AI Cinema supports durations from 15 seconds to 10 minutes."
+        : `Set a target duration between 1 and ${MAX_VIDEO_MINUTES} minutes.`,
+      400,
+    );
   }
   await checkPreviewCapacity(client);
   const packed = scriptPayload(draft);
   const metadata = { ...packed.metadata, custom_creation: draft.custom_creation === true, podcast_mode: draft.podcast_mode === true,
     thumbnail_mode: draft.thumbnail_mode === "video_frame" ? "video_frame" : "brand",
     ...(draft.ai_cinema_mode === true ? { ai_cinema_mode: true, ai_video_tier: draft.ai_video_tier || "eco_480p",
-      ai_strategy: draft.ai_strategy || "hybrid", ai_style_bible: draft.ai_style_bible || "",
+      ai_strategy: draft.ai_strategy || "full_cinema", ai_style_bible: draft.ai_style_bible || "",
       ai_fallback_on_cap: draft.ai_fallback_on_cap !== false, ai_include_presenter: draft.ai_include_presenter === true,
-      ai_lipsync_enabled: draft.ai_lipsync_enabled === true } : {}),
+      ai_lipsync_enabled: draft.ai_lipsync_enabled === true,
+      ...(draft.verbatim_script === true ? { verbatim_script: true } : {}) } : {}),
     podcast_cutaway_mode: draft.podcast_cutaway_mode || "verified_and_pixabay", podcast_display_mode: draft.podcast_display_mode || "showcase_panel",
     podcast_script_mode: draft.podcast_script_mode || (draft.podcast_source_key ? "uploaded_audio" : "dual_kokoro"),
     lipsync_enabled: draft.podcast_mode === true ? draft.lipsync_enabled !== false : draft.lipsync_enabled === true,

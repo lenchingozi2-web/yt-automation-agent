@@ -12,7 +12,7 @@ import { errorResponse, statusFor, studioContext } from "@/src/lib/studio-server
 
 export const dynamic = "force-dynamic";
 
-function remainingVideos(remainingUsd: number, durationMinutes: 1 | 10, quality: "eco_480p" | "hd_720p") {
+function remainingVideos(remainingUsd: number, durationMinutes: 1 | 10, quality: "eco_480p" | "balanced" | "hd_720p") {
   const estimate = estimateModalVideo({ durationMinutes, quality, mode: "full_cinema" });
   return { count: Math.floor((remainingUsd + Number.EPSILON) / estimate.reserved_usd),
     estimated_reserved_usd_each: estimate.reserved_usd };

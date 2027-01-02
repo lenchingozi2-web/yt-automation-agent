@@ -451,8 +451,9 @@ def video_encoder(custom_creation=False, ai_cinema=False):
     # Preserve B-frame and timestamp behavior for frame-accurate stitching.
     preset = "fast" if custom_creation else "medium"
     crf = "17" if ai_cinema else ("19" if custom_creation else "18")
+    gop = ["-g", "60", "-keyint_min", "60", "-sc_threshold", "0"] if ai_cinema else []
     return ["-c:v", "libx264", "-threads", "2", "-preset", preset, "-crf", crf,
-            "-bf", "0", "-pix_fmt", "yuv420p",
+            "-bf", "0", *gop, "-pix_fmt", "yuv420p",
             "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
             "-video_track_timescale", "90000"]
 
@@ -1112,14 +1113,13 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
                        if start_frame > 0 else f"trim=end_frame={length}")
         pan_phase = i + variant * 1.3
         if is_ai_clip:
-            # Clean aspect-preserving Lanczos upscale into explicit BT.709 TV range +
-            # detail-preserving Contrast Adaptive Sharpening (no texture-smearing deband)
-            # and crisp black-point discipline, keeping Wan2.2's own camera movement rock-steady.
+            # Pure clean aspect-preserving Lanczos upscale into explicit BT.709 TV range
+            # with ZERO aggressive sharpening/saturation distortion so native 720p Wan2.2
+            # cinema detail and color grading stay razor-sharp and faithful.
             crop_expr = f"crop={width}:{height}:(iw-ow)/2:(ih-oh)/2"
-            cinema_polish = "cas=0.35,eq=contrast=1.05:brightness=-0.012:saturation=1.05,"
             filters.append(
                 f"[{i}:v:0]{ai_pts_stretch}scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos:out_color_matrix=bt709:out_range=tv,"
-                f"{crop_expr},{cinema_polish}setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=0.2,"
+                f"{crop_expr},setsar=1,fps=30,tpad=stop_mode=clone:stop_duration=0.2,"
                 f"{trim_filter},setpts=PTS-STARTPTS,format=yuv420p[v{i}]"
             )
         else:
@@ -1947,7 +1947,7 @@ def storage_preview(path: Path, timeline=()) -> Path:
     # deterministic emergency ladder for long or unusually complex sources.
     for fraction in (1.0, .82, .65, .50, .35):
         bitrate, audio = preview_bitrates(seconds, fraction)
-        target_short_side = (1080 if bitrate >= 3500 else 720 if bitrate >= 1150 else
+        target_short_side = (1080 if bitrate >= 2500 else 720 if bitrate >= 1150 else
                              540 if bitrate >= 570 else 480 if bitrate >= 320 else
                              360 if bitrate >= 175 else 270 if bitrate >= 105 else 180)
         scale = min(1, target_short_side / short_side)
@@ -2779,9 +2779,11 @@ def process(video: dict[str, Any], supabase) -> None:
                                                        os.getenv("SUPABASE_VIDEO_BUCKET", "renders"))
             bitrate = min(bitrate, storage_cap) if storage_cap is not None else bitrate
             print(f"[storage] final scene bitrate ceiling: {bitrate} kb/s; voice unchanged", flush=True)
-    full_cinema = details.get("ai_cinema_mode") is True and str(details.get("ai_strategy") or "hybrid") == "full_cinema"
+    full_cinema = details.get("ai_cinema_mode") is True and str(details.get("ai_strategy") or "full_cinema") == "full_cinema"
     ai_cinema_active = details.get("ai_cinema_mode") is True
-    max_shot_seconds = min(SHOT_SECONDS, 4.95) if ai_cinema_active else SHOT_SECONDS
+    ai_tier_selected = str(details.get("ai_video_tier") or "eco_480p").strip().lower()
+    # Eco uses 97 frames (~4.04s @ 24fps) at native 720p; balanced/cinema use 121 frames (~5.04s @ 24fps).
+    max_shot_seconds = (4.0 if ai_tier_selected in ("eco", "eco_480p") else 4.95) if ai_cinema_active else SHOT_SECONDS
 
     # Pre-plan exact scene audio, retimed captions, and shot windows before dispatching
     # Modal AI beats so Full Cinema covers 100% of actual spoken windows (plus any CTA).
@@ -2960,7 +2962,14 @@ def process(video: dict[str, Any], supabase) -> None:
                 if details.get("ai_fallback_on_cap") is False:
                     raise
                 ai_cap_fallback_active = True
-                save_fields(supabase, video, progress_note="Modal $26.50 budget cap reached; remaining AI beats use Pixabay fallback")
+                save_fields(
+                    supabase,
+                    video,
+                    fallback_used=True,
+                    fallback_reason="Modal $26.50 monthly safe cap reached; remaining scenes used stock footage.",
+                    progress_note="Modal $26.50 budget cap reached; remaining AI beats use Pixabay fallback",
+                )
+                print("[ai-cinema] FALLBACK_USED reason=modal_budget_cap", flush=True)
                 break
     ledger = None if mode == "audio" else read_footage_ledger(supabase)
     recent_footage = set() if mode == "audio" else footage_history(supabase, video_id)
@@ -3131,7 +3140,29 @@ def process(video: dict[str, Any], supabase) -> None:
             sum(entry["subscription_presenter_seconds"] for entry in replacement_timeline),
             allow_ai_cinema_cta=full_cinema,
         )
-        save_fields(supabase, video, visual_quality=quality)
+        extra_meta: dict[str, Any] = {"visual_quality": quality}
+        if ai_cinema_active:
+            all_clip_ids = [cid for entry in replacement_timeline for cid in (entry.get("footage") or [])]
+            ai_clips = [cid for cid in all_clip_ids if str(cid).startswith("ai:")]
+            stock_clips = [cid for cid in all_clip_ids if not str(cid).startswith("ai:")]
+            used_fallback = bool(ai_cap_fallback_active or (full_cinema and len(stock_clips) > 0))
+            extra_meta["fallback_used"] = used_fallback
+            extra_meta["fallback_clip_count"] = len(stock_clips) if used_fallback else 0
+            if used_fallback and not details.get("fallback_reason"):
+                extra_meta["fallback_reason"] = "Stock footage fallback was used for one or more AI Cinema scenes."
+            extra_meta["ai_cinema_telemetry"] = {
+                "tier": ai_tier_selected,
+                "strategy": str(details.get("ai_strategy") or "full_cinema"),
+                "ai_clip_count": len(ai_clips),
+                "stock_clip_count": len(stock_clips),
+                "fallback_used": used_fallback,
+            }
+            print(
+                f"[ai-cinema] summary tier={ai_tier_selected} ai_clips={len(ai_clips)} "
+                f"stock_clips={len(stock_clips)} fallback_used={used_fallback}",
+                flush=True,
+            )
+        save_fields(supabase, video, **extra_meta)
     phase_started = time.monotonic()
     save_fields(supabase, video, progress_note="Joining scenes")
     if parent:

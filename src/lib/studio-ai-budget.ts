@@ -20,21 +20,26 @@ export const MUSETALK_GPU_SEC_PER_SPEAKING_SEC = 0.75;
 export const MUSETALK_COLD_START_SECONDS = 18;
 export const MODAL_CONTAINER_COLD_START_SECONDS = 27;
 export const MODAL_L40S_SECONDS_PER_CLIP: Record<ModalQuality, number> = {
-  eco_480p: 16.6,
+  eco_480p: 31.0,
+  balanced: 37.7,
   hd_720p: 37.7,
 };
 export const MODAL_MAX_CLIPS_PER_CHUNK: Record<ModalQuality, number> = {
-  eco_480p: 10,
+  eco_480p: 5,
+  balanced: 5,
   hd_720p: 5,
 };
 export const MODAL_QUALITY_DIMENSIONS: Record<ModalQuality, { width: number; height: number; portrait?: { width: number; height: number } }> = {
-  eco_480p: { width: 832, height: 480 },
+  // Wan2.2-TI2V-5B-Turbo is strictly 720p-native (1280x704 / 704x1280).
+  // NEVER drop eco below native 720p (480x832 produces melted rainbow distortion).
+  eco_480p: { width: 1280, height: 704, portrait: { width: 704, height: 1280 } },
+  balanced: { width: 1280, height: 704, portrait: { width: 704, height: 1280 } },
   hd_720p: { width: 1280, height: 704, portrait: { width: 704, height: 1280 } },
 };
 
 export type ModalGpuType = "L40S";
 export type MuseTalkGpuType = "L4" | "T4";
-export type ModalQuality = "eco_480p" | "hd_720p";
+export type ModalQuality = "eco_480p" | "balanced" | "hd_720p";
 export type ModalCinemaMode = "hook_only" | "hybrid" | "full_cinema";
 
 export type MuseTalkEstimateInput = {
@@ -85,8 +90,8 @@ export function chunkBeatsForModal<T extends ModalBeatForChunk>(
   beats: readonly T[],
   quality: ModalQuality,
 ): T[][] {
-  if (quality !== "eco_480p" && quality !== "hd_720p") {
-    throw new TypeError("quality must be eco_480p or hd_720p.");
+  if (quality !== "eco_480p" && quality !== "balanced" && quality !== "hd_720p") {
+    throw new TypeError("quality must be eco_480p, balanced, or hd_720p.");
   }
   const maxClips = MODAL_MAX_CLIPS_PER_CHUNK[quality];
   const groups: T[][] = [];
@@ -127,6 +132,7 @@ export function chunkBeatsForModal<T extends ModalBeatForChunk>(
 
 export type ModalEstimateInput = {
   durationMinutes: number;
+  durationSeconds?: number;
   quality: ModalQuality;
   mode: ModalCinemaMode;
   gpuType?: ModalGpuType;
@@ -226,8 +232,8 @@ function positiveInteger(value: number, label: string): void {
 export function estimateModalVideo(input: ModalEstimateInput): ModalVideoEstimate {
   positiveInteger(input.durationMinutes, "durationMinutes");
   if (input.durationMinutes > 10) throw new RangeError("durationMinutes must be between 1 and 10.");
-  if (input.quality !== "eco_480p" && input.quality !== "hd_720p") {
-    throw new TypeError("quality must be eco_480p or hd_720p.");
+  if (input.quality !== "eco_480p" && input.quality !== "balanced" && input.quality !== "hd_720p") {
+    throw new TypeError("quality must be eco_480p, balanced, or hd_720p.");
   }
   if (input.mode !== "hook_only" && input.mode !== "hybrid" && input.mode !== "full_cinema") {
     throw new TypeError("mode must be hook_only, hybrid, or full_cinema.");
@@ -235,7 +241,10 @@ export function estimateModalVideo(input: ModalEstimateInput): ModalVideoEstimat
   const gpuType = input.gpuType ?? "L40S";
   if (gpuType !== "L40S") throw new TypeError("gpuType must be L40S.");
 
-  const totalBeats = Math.ceil((input.durationMinutes * 60) / MODAL_BEAT_SECONDS);
+  const effectiveSeconds = typeof input.durationSeconds === "number" && Number.isFinite(input.durationSeconds) && input.durationSeconds >= 15
+    ? Math.min(600, Math.round(input.durationSeconds))
+    : input.durationMinutes * 60;
+  const totalBeats = Math.ceil(effectiveSeconds / MODAL_BEAT_SECONDS);
   const aiBeats = input.aiBeatCount === undefined
     ? input.mode === "hook_only"
       ? Math.min(totalBeats, 2)
@@ -252,7 +261,7 @@ export function estimateModalVideo(input: ModalEstimateInput): ModalVideoEstimat
   const estimatedUsd = roundUsd(gpuSeconds * MODAL_L40S_GPU_RATE_USD_PER_SEC);
   const reservedUsd = roundUsd(estimatedUsd * RESERVATION_SAFETY_MULTIPLIER);
   const dimensions = MODAL_QUALITY_DIMENSIONS[input.quality];
-  const { width, height } = input.quality === "hd_720p" && input.format === "9:16" && dimensions.portrait
+  const { width, height } = input.format === "9:16" && dimensions.portrait
     ? dimensions.portrait : dimensions;
 
   return {

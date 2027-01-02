@@ -418,13 +418,13 @@ class Wan22Engine:
         kf_vae = AutoencoderKL.from_pretrained(
             str(KEYFRAME_MODEL_DIR),
             subfolder="vae",
-            torch_dtype=self.torch.float32,
+            torch_dtype=self.torch.bfloat16,
             local_files_only=True,
         )
         pipe = StableDiffusionXLPipeline.from_pretrained(
             str(KEYFRAME_MODEL_DIR),
             vae=kf_vae,
-            torch_dtype=self.torch.float16,
+            torch_dtype=self.torch.bfloat16,
             variant="fp16",
             use_safetensors=True,
             add_watermarker=False,
@@ -462,8 +462,6 @@ class Wan22Engine:
         kf_neg = f"{KEYFRAME_NEGATIVE_PROMPT}, {negative_prompt}"[:900]
         try:
             pipe.to(self.device)
-            # Keep SDXL VAE in float32 to guarantee zero NaN/black-box decode glitches
-            pipe.vae.to(dtype=self.torch.float32)
             generator = self.torch.Generator(device=self.device).manual_seed(int(seed))
             start_ev.record()
             with self.torch.inference_mode():

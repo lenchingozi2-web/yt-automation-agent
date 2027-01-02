@@ -29,12 +29,12 @@ export async function POST(request: Request) {
     let aiBudgetNote = "";
     let aiSettings: { quality: AiVideoTier; strategy: AiCinemaStrategy; includePresenter: boolean } | undefined;
     if (aiCinemaMode) {
-      if (!validAiCinemaDuration(draft.duration_seconds)) throw new StudioRequestError("AI Cinema supports durations from 1 to 10 minutes.", 400);
-      const quality: AiVideoTier = draft.ai_video_tier === "hd_720p" ? "hd_720p" : "eco_480p";
-      const strategy: AiCinemaStrategy = draft.ai_strategy === "hook_only" || draft.ai_strategy === "full_cinema" ? draft.ai_strategy : "hybrid";
+      if (!validAiCinemaDuration(draft.duration_seconds)) throw new StudioRequestError("AI Cinema supports durations from 15 seconds to 10 minutes.", 400);
+      const quality: AiVideoTier = draft.ai_video_tier === "hd_720p" ? "hd_720p" : draft.ai_video_tier === "balanced" ? "balanced" : "eco_480p";
+      const strategy: AiCinemaStrategy = draft.ai_strategy === "hook_only" || draft.ai_strategy === "hybrid" || draft.ai_strategy === "full_cinema" ? draft.ai_strategy : "full_cinema";
       const includePresenter = draft.ai_include_presenter === true;
       aiSettings = { quality, strategy, includePresenter };
-      const gate = await evaluateModalBudgetGate({ durationMinutes: Math.ceil(draft.duration_seconds / 60), quality, mode: strategy, format: draft.format,
+      const gate = await evaluateModalBudgetGate({ durationMinutes: Math.max(1, Math.ceil(draft.duration_seconds / 60)), durationSeconds: draft.duration_seconds, quality, mode: strategy, format: draft.format,
         requestId: modalRequestId("import", userId, body.requestId, { title: draft.title, duration: draft.duration_seconds,
           scenes: draft.scenes.map(scene => scene.narration), quality, strategy }),
         ai_fallback_on_cap: draft.ai_fallback_on_cap !== false }, client);
@@ -50,7 +50,8 @@ export async function POST(request: Request) {
     const enriched = await enrichImportedDraft(draft, notes);
     enriched.draft = { ...enriched.draft, thumbnail_mode: draft.thumbnail_mode };
     if (aiSettings) enriched.draft = await directAiCinema({ ...enriched.draft, ai_cinema_mode: true,
-      ai_video_tier: aiSettings.quality, ai_strategy: aiSettings.strategy, ai_include_presenter: aiSettings.includePresenter, thumbnail_mode: draft.thumbnail_mode }, aiSettings);
+      ai_video_tier: aiSettings.quality, ai_strategy: aiSettings.strategy, ai_style_bible: draft.ai_style_bible || "",
+      ai_include_presenter: aiSettings.includePresenter, verbatim_script: true, thumbnail_mode: draft.thumbnail_mode }, aiSettings);
     if (enriched.draft.custom_creation === true && enriched.draft.podcast_mode !== true) {
       const matched = await matchCustomVideoDraftServer(client, enriched.draft);
       enriched.draft = { ...matched.draft, thumbnail_mode: draft.thumbnail_mode };

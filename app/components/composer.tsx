@@ -18,7 +18,7 @@ import { estimateModalVideo, estimateMuseTalkLipSync, estimatePodcastSpeakingSec
 import { DEFAULT_TEMPLATE, type ClipAudioMode, type CustomVideoTemplate, type FootageFillMode, validateTemplate } from "@/src/lib/custom-video-templates";
 import { normalizeCustomFillMode, toLegacyFootageFillMode } from "@/src/lib/studio-custom-match";
 
-const DURATIONS = [[60, "1m"], [90, "90s"], [180, "3m"], [300, "5m"], [480, "8m"], [600, "10m"], [720, "12m"], [900, "15m"], [1200, "20m"], [1500, "25m"], [1800, "30m"], [0, "Custom"]] as const;
+const DURATIONS = [[30, "30s"], [60, "1m"], [90, "90s"], [180, "3m"], [300, "5m"], [480, "8m"], [600, "10m"], [720, "12m"], [900, "15m"], [1200, "20m"], [1500, "25m"], [1800, "30m"], [0, "Custom"]] as const;
 
 export type ComposerPodcastSettings = {
   host_a_voice: string;
@@ -62,8 +62,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   const cinemaMode = workflowMode === "cinema";
   const podcastMode = workflowMode === "podcast";
   const [aiTier, setAiTier] = useState<NonNullable<Draft["ai_video_tier"]>>("eco_480p");
-  const [aiStrategy, setAiStrategy] = useState<NonNullable<Draft["ai_strategy"]>>("hybrid");
-  const [styleBible, setStyleBible] = useState("Documentary realism: crisp optical focus, clean motivated lighting, deep rich blacks, crystal-clear air, expressive human faces and varied cinematic shot sizes.");
+  const [aiStrategy, setAiStrategy] = useState<NonNullable<Draft["ai_strategy"]>>("full_cinema");
+  const [styleBible, setStyleBible] = useState("Cinematic 35mm film realism: razor-sharp optical focus, motivated volumetric lighting, deep rich shadows, cohesive natural color grading, physically grounded camera motion, and literal visual fidelity to the spoken story world.");
   const [fallbackOnCap, setFallbackOnCap] = useState(true);
   const [includePresenter, setIncludePresenter] = useState(false);
   const [aiLipsyncEnabled, setAiLipsyncEnabled] = useState(false);
@@ -117,7 +117,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       setImporting(true);
       try {
         const imported = parseFullScript(script, {
-          format: resolvedFormat, formatChosen, durationSeconds: durationChosen ? seconds : undefined,
+          format: resolvedFormat, formatChosen, durationSeconds: durationChosen ? seconds : undefined, aiCinemaMode: cinemaMode,
         });
         setPasteError("");
         const importedFormat: Draft["format"] = podcastMode && !formatChosen && imported.drafts[0].format !== "9:16"
@@ -183,8 +183,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       </div>
     </fieldset>
     {cinemaMode && <section className="cinema-controls" aria-label="AI Cinema controls">
-      <div className="control-grid"><fieldset><legend>Visual tier</legend><div className="duration-chips">{([["eco_480p", "Eco 480p"], ["hd_720p", "Cinema 720p"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={aiTier === value} onClick={() => setAiTier(value)}>{label}</button>)}</div></fieldset>
-      <fieldset><legend>AI strategy</legend><div className="duration-chips">{([["hook_only", "Hook Only"], ["hybrid", "Smart Hybrid"], ["full_cinema", "Full Cinema"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={aiStrategy === value} onClick={() => setAiStrategy(value)}>{label}</button>)}</div></fieldset></div>
+      <div className="control-grid"><fieldset><legend>Visual tier</legend><div className="duration-chips">{([["eco_480p", "Eco 720p"], ["balanced", "Balanced 720p"], ["hd_720p", "Cinema 720p"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={aiTier === value} onClick={() => setAiTier(value)}>{label}</button>)}</div></fieldset>
+      <fieldset><legend>AI strategy</legend><div className="duration-chips">{([["full_cinema", "Full Cinema"], ["hybrid", "Smart Hybrid"], ["hook_only", "Hook Only"]] as const).map(([value, label]) => <button type="button" key={value} aria-pressed={aiStrategy === value} onClick={() => setAiStrategy(value)}>{label}</button>)}</div></fieldset></div>
       <label>Style Bible <small>Editable visual direction</small><textarea rows={3} value={styleBible} onChange={(event) => setStyleBible(event.target.value)} /></label>
       <div className="style-presets">{["Documentary Realism", "Neo-Noir Drama", "Clean Tech Explainer", "Warm Historical"].map((preset) => <button type="button" key={preset} className="text-button" onClick={() => setStyleBible(preset + ": consistent palette, deliberate framing, coherent visual motifs.")}>{preset}</button>)}</div>
       <label className="checkbox"><input type="checkbox" checked={fallbackOnCap} onChange={(event) => setFallbackOnCap(event.target.checked)} /> <span>Fallback to Pixabay if the $26.50 cap is reached</span></label>
@@ -314,8 +314,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
           </div>
           <small>{thumbnailMode === "brand" ? "LenxiQ branded cover art" : "Picks the sharpest, cleanest frame from the rendered video"}</small>
         </fieldset>
-        {!podcastMode && <fieldset className="duration-picker"><legend>Approximate duration <small>{cinemaMode ? "1–10 min" : "up to 30 min"}</small></legend><div className="duration-chips scrollbar-none [&::-webkit-scrollbar]:hidden" role="group" aria-label="Approximate duration">
-          {DURATIONS.filter(([value]) => !cinemaMode || (value > 0 && value <= MAX_AI_CINEMA_SECONDS)).map(([value, label]) => <button type="button" key={value} aria-pressed={duration === value} onClick={() => { setDurationChosen(true); setDuration(value); }}>{label}</button>)}
+        {!podcastMode && <fieldset className="duration-picker"><legend>Approximate duration <small>{cinemaMode ? "30s–10 min" : "up to 30 min"}</small></legend><div className="duration-chips scrollbar-none [&::-webkit-scrollbar]:hidden" role="group" aria-label="Approximate duration">
+          {DURATIONS.filter(([value]) => cinemaMode ? (value >= 30 && value <= MAX_AI_CINEMA_SECONDS) : (value === 0 || value >= 60)).map(([value, label]) => <button type="button" key={value} aria-pressed={duration === value} onClick={() => { setDurationChosen(true); setDuration(value); }}>{label}</button>)}
         </div></fieldset>}
         {podcastMode ? <p className="workflow-help">Dual-Host Kokoro script-driven (or optional uploaded audio) · no duration cap</p> : duration === 0 && <label>Minutes<input type="number" min="1" max={MAX_VIDEO_MINUTES} step="any" value={custom} onChange={(event) => setCustom(event.target.value)} required /></label>}
       </div>
@@ -339,7 +339,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         const durationLabel = podcastMode ? "Source audio" : activeSeconds < 120 ? `${activeSeconds}s` : `${Math.round(activeSeconds / 60)}m`;
         const submitLabel = importing ? "Preparing…" : busy ? (cinemaMode ? "Queueing…" : "Generating…") : mode === "paste" ? "Parse & review" : workflowMode === "podcast" ? "Prepare Podcast" : workflowMode === "custom" ? "Create Custom" : cinemaMode ? "Generate / Queue" : review ? "Generate script" : "Create Auto Video";
         const submitDisabled = disabled || busy || importing || (mode === "generate" ? prompt.trim().length < 3 : !script.trim());
-        const cinemaEstimate = cinemaMode && mode === "generate" ? estimateModalVideo({ durationMinutes: Math.max(1, Math.ceil(activeSeconds / 60)), quality: aiTier, mode: aiStrategy, format }) : null;
+        const cinemaEstimate = cinemaMode && mode === "generate" ? estimateModalVideo({ durationMinutes: Math.max(1, Math.ceil(activeSeconds / 60)), durationSeconds: activeSeconds, quality: aiTier, mode: aiStrategy, format }) : null;
         const cinemaTalkingCount = (prompt.match(/\[\s*TALK\s*\]/gi) || []).length;
         const cinemaLipsyncAddon = cinemaEstimate && aiLipsyncEnabled
           ? estimateMuseTalkLipSync({ talkingBeatCount: Math.max(1, cinemaTalkingCount || Math.min(2, cinemaEstimate.ai_beats)), visibleHostRatio: 1, gpuType: "L4" })

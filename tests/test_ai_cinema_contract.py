@@ -98,7 +98,8 @@ class AiCinemaContractTests(unittest.TestCase):
         self.assertEqual([slot for slot, _ in filtered], [0, 2])
         ai_only = [beat for _, beat in filtered]
 
-        for quality in ("eco_480p", "hd_720p"):
+        for quality in ("eco_480p", "balanced", "hd_720p"):
+            expected_frames = 97 if quality == "eco_480p" else 121
             for portrait in (False, True):
                 payload = modal_client.build_modal_submit_payload(
                     "81cc5198-e9eb-5a20-9c12-c59af2bb01be",
@@ -116,9 +117,12 @@ class AiCinemaContractTests(unittest.TestCase):
                     "81cc5198-e9eb-5a20-9c12-c59af2bb01be-1-1",
                     "81cc5198-e9eb-5a20-9c12-c59af2bb01be-1-3",
                 ])
+                expected_dims = (704, 1280) if portrait else (1280, 704)
+                self.assertTrue(all((job["width"], job["height"]) == expected_dims for job in parsed))
                 self.assertTrue(all(job["width"] % 32 == 0 and job["height"] % 32 == 0 for job in parsed))
-                self.assertTrue(all(job["fps"] == 24 and job["frames"] == 121 for job in parsed))
+                self.assertTrue(all(job["fps"] == 24 and job["frames"] == expected_frames for job in parsed))
                 self.assertEqual([job["seed"] for job in parsed], [1, 3])
+                self.assertEqual(self.wan._flow_shift_for(expected_dims[0], expected_dims[1]), 5.0)
 
     def test_modal_http_endpoints_return_structured_json_errors_and_redact_secrets(self):
         try:

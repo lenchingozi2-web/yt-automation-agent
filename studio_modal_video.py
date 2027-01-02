@@ -24,8 +24,12 @@ GPU_RATE_USD_PER_SEC = 0.000553
 SAFETY_MULTIPLIER = 1.25
 MAX_CONCURRENT_CHUNKS = 4
 MAX_RETRIES = 2
-MAX_CLIPS = {"eco_480p": 10, "hd_720p": 5}
-DIMENSIONS = {"eco_480p": (832, 480), "hd_720p": (1280, 704)}
+MAX_CLIPS = {"eco_480p": 5, "balanced": 5, "hd_720p": 5}
+# Wan2.2-TI2V-5B-Turbo is strictly 720p-native (1280x704 landscape / 704x1280 portrait).
+# Never run eco below native 720p — 480x832 causes melted rainbow/oil-paint corruption.
+DIMENSIONS = {"eco_480p": (1280, 704), "balanced": (1280, 704), "hd_720p": (1280, 704)}
+TIER_FRAMES = {"eco_480p": 97, "balanced": 121, "hd_720p": 121}
+TIER_GPU_SECONDS = {"eco_480p": 31.0, "balanced": 37.7, "hd_720p": 37.7}
 FPS = 24
 FRAMES = 121
 AI_BEAT_SOURCES = frozenset({"ai_t2v", "ai_i2v_chain"})
@@ -104,10 +108,20 @@ def filter_ai_beats(beats: Iterable[Beat | dict[str, Any]]) -> list[tuple[int, d
     return selected
 
 
+def normalize_quality(quality: str) -> str:
+    q = str(quality or "").strip().lower()
+    if q in ("hd_720p", "cinema", "cinema_720p"):
+        return "hd_720p"
+    if q in ("balanced", "balanced_720p"):
+        return "balanced"
+    if q in ("eco_480p", "eco", "eco_720p"):
+        return "eco_480p"
+    raise ValueError("quality must be eco_480p, balanced, or hd_720p")
+
+
 def chunk_beats(beats: Iterable[Beat | dict[str, Any]], quality: str) -> list[list[dict[str, Any]]]:
     """Split beats while keeping each t2v seed and following i2v chain together."""
-    if quality not in MAX_CLIPS:
-        raise ValueError("quality must be eco_480p or hd_720p")
+    quality = normalize_quality(quality)
     items = [b if isinstance(b, dict) else b.__dict__.copy() for b in beats]
     groups: list[list[dict[str, Any]]] = []
     index = 0
@@ -140,8 +154,12 @@ def chunk_beats(beats: Iterable[Beat | dict[str, Any]], quality: str) -> list[li
 
 
 def _dimensions(quality: str, portrait: bool = False) -> tuple[int, int]:
-    width, height = DIMENSIONS[quality]
+    width, height = DIMENSIONS[normalize_quality(quality)]
     return (height, width) if portrait else (width, height)
+
+
+def _frames_for(quality: str) -> int:
+    return TIER_FRAMES[normalize_quality(quality)]
 
 
 def _safe_id(value: str) -> str:
@@ -151,9 +169,10 @@ def _safe_id(value: str) -> str:
 
 
 ANTI_HAZE_NEGATIVE_PROMPT = (
-    "hazy, foggy, misty, smoky, blurry, out of focus, soft focus, muddy, washed out, "
-    "low contrast, grainy smear, distant tiny figures, faceless, deformed face, "
-    "black bar, horizontal stripe, overlay box, subtitle, watermark, legible text"
+    "blurry, hazy, melted, psychedelic, rainbow glitch, oil painting, distorted, "
+    "distant tiny figures, faceless, deformed face, extra limbs, low quality, oversaturated, "
+    "morphing blobs, cartoon, text, watermark, compression artifacts, foggy, misty, muddy, "
+    "washed out, black bar, horizontal stripe, overlay box, subtitle, legible text"
 )
 _SHOT_PROFILES = (
     (
@@ -222,15 +241,23 @@ def build_cinema_beat_prompt(
             "Lighting: clean directional key light illuminating the frontal face evenly, crisp catchlights in the eyes, deep clean blacks, and cohesive color palette. "
             f"Style: {clean_bible} Ultra-sharp 24fps cinematic documentary portrait, razor-sharp facial clarity, coherent anatomy, clean frame with no legible text, overlays, or signage."
         )[:2200]
-    # Never inject "No presenter;" on story beats — that suppresses human faces and close-ups.
-    presenter_cue = "A composed documentary presenter may appear naturally in frame; " if include_presenter else ""
+    # Literal visual fidelity: stay inside microscopic/cellular worlds when narrating biology.
+    if re.search(r"\b(?:bloodstream|neutrophil|white blood cell|red blood cell|bacteria|dna|nucleus|netosis|enzyme|macrophage|platelet|cell|virus|pathogen)\b", clean_spoken + " " + subject_title, re.I):
+        return (
+            "Camera move: smooth slow macro 100mm 3D cinema dolly gliding steadily through the microscopic environment with shallow depth of field. "
+            f"Subject & action: photorealistic 3D medical visualization literally depicting {clean_spoken}, with crisp translucent cellular membranes, sharp red blood cells, finely resolved fibrous strands, and physically grounded fluid motion (no human lab coats or microscopes). "
+            f"Setting: deep dark crimson anatomical interior matching {subject_title}, with volumetric depth and zero murky haze. "
+            "Lighting: dramatic volumetric rim lighting, luminous translucent cellular glow, deep obsidian shadows, and crisp micro-contrast. "
+            f"Style: {clean_bible} Photorealistic 24fps medical cinema, razor-sharp optical focus, clean fine textures, smooth natural motion, no legible text, watermarks, or stock lab clichés."
+        )[:2200]
+    presenter_cue = "A composed presenter may appear naturally in frame; " if include_presenter else ""
     move, framing_cue = _SHOT_PROFILES[abs(int(beat_offset)) % len(_SHOT_PROFILES)]
     return (
         f"Camera move: {move}. "
-        f"Subject & action: {presenter_cue}depict {clean_spoken} using {framing_cue}, with lifelike natural physical motion, clearly visible faces and expressions when people are present, and no talking-to-camera lip movement. "
-        f"Setting: a credible, richly detailed, uncluttered environment consistent with the visual world of {subject_title}, with crystal-clear air and zero fog, smoke, or haze. "
-        "Lighting: crisp motivated key light illuminating faces and fine textures, deep clean blacks, high cinematic contrast, and cohesive color palette. "
-        f"Style: {clean_bible} Ultra-sharp 24fps cinematic documentary, razor-sharp optical focus, crisp surface textures, coherent anatomy, smooth continuous movement, clean frame with no legible text, overlays, or signage."
+        f"Subject & action: {presenter_cue}literally depict {clean_spoken} using {framing_cue}, with lifelike natural physical motion, realistic skin texture and eyes when people belong in the scene, and no stock lab clichés. "
+        f"Setting: a credible, richly detailed, uncluttered environment matching the exact spoken beat in {subject_title}, with crystal-clear air and zero fog, smoke, or haze. "
+        "Lighting: crisp motivated practical and volumetric key lighting, deep clean blacks, high 35mm cinema contrast, and cohesive color palette. "
+        f"Style: {clean_bible} Ultra-sharp 35mm 24fps cinema, razor-sharp optical focus, crisp surface textures, coherent anatomy, smooth continuous movement, clean frame with no legible text, overlays, or signage."
     )[:2200]
 
 
@@ -249,6 +276,7 @@ def build_modal_job(
     if not prompt:
         raise ModalVideoError(f"AI beat {index} in scene {scene_number} is missing a prompt.")
     width, height = _dimensions(quality, portrait)
+    frames = _frames_for(quality)
     mode = "i2v" if item.get("source") == "ai_i2v_chain" else "t2v"
     negative_prompt = str(item.get("negative_prompt") or ANTI_HAZE_NEGATIVE_PROMPT).strip()[:1200]
     return {
@@ -258,7 +286,7 @@ def build_modal_job(
         "mode": mode,
         "width": width,
         "height": height,
-        "frames": FRAMES,
+        "frames": frames,
         "fps": FPS,
         "r2_put_url": r2_put_url,
         "r2_put_headers": {"Content-Type": "video/mp4"},
@@ -456,7 +484,7 @@ def _reconcile(client: Any, reservation_id: str | None, gpu_seconds: float, actu
 def _reserve(client: Any, video_id: str, scene_number: int, beat_index: int, quality: str) -> str | None:
     if client is None:
         return None
-    seconds = 16.6 if quality == "eco_480p" else 37.7
+    seconds = TIER_GPU_SECONDS[normalize_quality(quality)]
     request_id = f"stage3:{video_id}:{scene_number}:{beat_index}"
     result = client.rpc("reserve_modal_usage", {
         "p_month_key": datetime.now(timezone.utc).strftime("%Y-%m"), "p_request_id": request_id,
@@ -479,8 +507,7 @@ def render_ai_beats(video_id: str, beats: Iterable[Beat | dict[str, Any]], quali
     function never deletes staging on failure; callers purge only after both
     final master and review uploads validate.
     """
-    if quality not in MAX_CLIPS:
-        raise ValueError("quality must be eco_480p or hd_720p")
+    quality = normalize_quality(quality)
     if s3 is None:
         s3, bucket = _r2_client()
     if not bucket:
@@ -559,6 +586,16 @@ def render_ai_beats(video_id: str, beats: Iterable[Beat | dict[str, Any]], quali
                     if result.get("status") != "uploaded":
                         detail = _sanitize_error_detail(str(result.get("error") or result.get("status") or "unknown beat error"))
                         raise ModalVideoError(f"Modal beat {beat_id} failed: {detail}")
+                    print(
+                        f"[ai-cinema] beat={beat_id} tier={quality} mode={result.get('mode_used', item.get('source'))} "
+                        f"dims={result.get('width', expected[0])}x{result.get('height', expected[1])} "
+                        f"frames={result.get('frames', _frames_for(quality))} fps={result.get('fps', FPS)} "
+                        f"shift={result.get('flow_shift', 5.0)} steps={result.get('num_inference_steps', 4)} "
+                        f"cfg={result.get('guidance_scale', 1.0)} vae_tiling={result.get('vae_tiling', False)} "
+                        f"gpu_s={float(result.get('gpu_seconds') or 0):.2f} vram={float(result.get('peak_vram_gb') or 0):.2f}GB "
+                        f"ckpt={result.get('checkpoint_id', 'yetter-ai/Wan2.2-TI2V-5B-Turbo-Diffusers')}",
+                        flush=True,
+                    )
                     key = str(item["_key"])
                     ready[int(item["beat_index"])] = key
                     if db is not None:
