@@ -17,6 +17,7 @@ on:
           - diagnose_ditto
           - smoke_musetalk
           - smoke_ditto
+          - smoke_cinema
           - benchmark
           - benchmark_h100
 
@@ -166,6 +167,29 @@ jobs:
         with:
           name: ditto-smoke-visual-check
           path: smoke_ditto_compare.png
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Run Phase 3 AI Cinema visual benchmark gate (Clip A 9:16 Macro + Clip B 16:9 Human)
+        if: inputs.action == 'smoke_cinema'
+        env:
+          MODAL_ENDPOINT_URL: ${{ secrets.MODAL_ENDPOINT_URL }}
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET_NAME: ${{ secrets.CLOUDFLARE_R2_BUCKET_NAME }}
+        run: |
+          set +x
+          command -v ffmpeg >/dev/null || (sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg >/dev/null)
+          python -m pip install --disable-pip-version-check -q boto3 requests pillow numpy
+          python scripts/gate-ai-cinema.py --out-dir cinema_gate_out --frames 97
+
+      - name: Upload AI Cinema Phase 3 visual gate frames and report
+        if: always() && inputs.action == 'smoke_cinema'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cinema-gate-visual-check
+          path: cinema_gate_out
           if-no-files-found: ignore
           retention-days: 3
 

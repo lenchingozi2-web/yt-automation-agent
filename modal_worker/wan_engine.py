@@ -57,15 +57,22 @@ MAX_JOBS_PER_CHUNK = 12
 MAX_PROMPT_CHARS = 4000
 MAX_NEGATIVE_PROMPT_CHARS = 1200
 DEFAULT_NEGATIVE_PROMPT = (
-    "hazy, foggy, misty, smoky, blurry, out of focus, soft focus, muddy, washed out, "
-    "low contrast, grainy smear, distant tiny figures, faceless, deformed face, "
-    "black bar, horizontal stripe, overlay box, subtitle, watermark, legible text"
+    "blurry, hazy, melted, psychedelic, rainbow glitch, oil painting, distorted, "
+    "deformed face, extra limbs, low quality, oversaturated, morphing blobs, cartoon, "
+    "text, watermark, compression artifacts, foggy, misty, muddy, washed out, "
+    "black bar, horizontal stripe, overlay box, subtitle, legible text"
 )
 
 
 def _flow_shift_for(width: int, height: int) -> float:
-    """Use 3.0 for 480p-class clips and 5.0 for 720p-class clips per Diffusers Wan guidance."""
-    return 3.0 if max(width, height) <= 864 else 5.0
+    """Pin flow_shift=5.0 strictly per yetter-ai/Wan2.2-TI2V-5B-Turbo-Diffusers scheduler_config.json.
+
+    Wan2.2-TI2V-5B-Turbo is Self-Forcing distilled at 720p (1280x704 / 704x1280) with flow_shift=5.0.
+    Lowering flow_shift to 3.0 (a Wan2.1 480p setting) shifts the 4 distilled sigmas off-manifold
+    and produces melted rainbow/oil-paint corruption.
+    """
+    _ = (width, height)
+    return 5.0
 
 app = modal.App(APP_NAME)
 MODEL_VOL = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
@@ -171,6 +178,12 @@ def _validate_job(job: object) -> dict[str, Any]:
     negative_prompt = job.get("negative_prompt")
     if negative_prompt is not None and (not isinstance(negative_prompt, str) or len(negative_prompt) > MAX_NEGATIVE_PROMPT_CHARS):
         raise ValueError(f"negative_prompt must be a string of at most {MAX_NEGATIVE_PROMPT_CHARS} characters.")
+    num_inference_steps = job.get("num_inference_steps", 4)
+    if type(num_inference_steps) is not int or not 1 <= num_inference_steps <= 50:
+        raise ValueError("num_inference_steps must be an integer between 1 and 50.")
+    guidance_scale = job.get("guidance_scale", 1.0)
+    if isinstance(guidance_scale, bool) or not isinstance(guidance_scale, (int, float)) or not 0.0 <= float(guidance_scale) <= 12.0:
+        raise ValueError("guidance_scale must be a number between 0.0 and 12.0.")
 
     return {
         **job,
@@ -183,6 +196,8 @@ def _validate_job(job: object) -> dict[str, Any]:
         "fps": fps,
         "seed": seed,
         "dry_run": dry_run,
+        "num_inference_steps": num_inference_steps,
+        "guidance_scale": float(guidance_scale),
         "r2_put_headers": headers,
         **({"mode": mode} if mode is not None else {}),
     }
@@ -219,7 +234,8 @@ def _encode_h264(frames: list[Any], path: Path, width: int, height: int, fps: in
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s:v", f"{width}x{height}", "-r", str(fps),
         "-i", "pipe:0", "-an",
         "-vf", "scale=in_range=pc:out_color_matrix=bt709:out_range=tv",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "17",
+        "-r", str(fps), "-fps_mode", "cfr",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "17", "-bf", "0",
         "-pix_fmt", "yuv420p",
         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
         "-movflags", "+faststart", "-frames:v", str(len(frames)), str(path),
@@ -302,27 +318,24 @@ class Wan22Engine:
         # Load the 3D video VAE in float32 per Diffusers Wan guidance to prevent
         # bfloat16 VAE decode haze, shadow banding, and soft detail, while keeping
         # the 5B transformer in bfloat16 for fast L40S throughput.
+        # IMPORTANT: Do NOT call vae.enable_tiling() or vae.enable_slicing() on
+        # AutoencoderKLWan — tiled 3D causal VAE decoding causes tile-boundary
+        # color/normalization corruption and mosaic seams. Single-pipeline CPU offload
+        # gives >35 GB L40S VRAM headroom for clean full-frame FP32 VAE decode.
         vae = AutoencoderKLWan.from_pretrained(
             str(MODEL_DIR),
             subfolder="vae",
             torch_dtype=torch.float32,
             local_files_only=True,
         )
-        if hasattr(vae, "enable_tiling"):
-            vae.enable_tiling()
-        if hasattr(vae, "enable_slicing"):
-            vae.enable_slicing()
         self.t2v = WanPipeline.from_pretrained(
             str(MODEL_DIR),
             vae=vae,
             torch_dtype=torch.bfloat16,
             local_files_only=True,
         )
-        self.schedulers = {
-            3.0: UniPCMultistepScheduler.from_config(self.t2v.scheduler.config, flow_shift=3.0),
-            5.0: UniPCMultistepScheduler.from_config(self.t2v.scheduler.config, flow_shift=5.0),
-        }
-        scheduler = self.schedulers[5.0]
+        scheduler = UniPCMultistepScheduler.from_config(self.t2v.scheduler.config, flow_shift=5.0)
+        self.schedulers = {5.0: scheduler}
         self.t2v.scheduler = scheduler
         # Share the loaded 5B transformer, float32 VAE, tokenizer and text encoder
         # rather than keeping duplicate T2V/I2V weights resident on the GPU.
@@ -404,13 +417,14 @@ class Wan22Engine:
                 if isinstance(schedulers, dict) and shift in schedulers:
                     self.t2v.scheduler = schedulers[shift]
                     self.i2v.scheduler = schedulers[shift]
-                guidance_scale = 1.0
+                guidance_scale = float(job.get("guidance_scale", 1.0))
+                num_inference_steps = int(job.get("num_inference_steps", 4))
                 parameters = {
                     "prompt": job["prompt"],
                     "height": height,
                     "width": width,
                     "num_frames": frame_count,
-                    "num_inference_steps": 4,
+                    "num_inference_steps": num_inference_steps,
                     "guidance_scale": guidance_scale,
                     "generator": generator,
                     "output_type": "np",
@@ -473,6 +487,16 @@ class Wan22Engine:
                     "width": width,
                     "height": height,
                     "frames": frame_count,
+                    "fps": job["fps"],
+                    "checkpoint_id": HF_REPO_ID,
+                    "mode_used": "i2v" if use_i2v else "t2v",
+                    "flow_shift": shift,
+                    "num_inference_steps": num_inference_steps,
+                    "guidance_scale": guidance_scale,
+                    "vae_tiling": False,
+                    "vae_dtype": "float32",
+                    "transformer_dtype": "bfloat16",
+                    "cpu_offload": high_res,
                     "error": None,
                     "peak_vram_gb": round(peak_vram_gb, 3),
                 })
