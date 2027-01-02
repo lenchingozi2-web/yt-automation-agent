@@ -108,7 +108,7 @@ DITTO_IMAGE = _attach_local_package(
     .pip_install(
         "torch==2.5.1",
         "torchvision==0.20.1",
-        "onnxruntime-gpu==1.20.1",
+        "onnxruntime-gpu==1.20.2",
         "mediapipe==0.10.21",
         "cython==3.0.11",
         "librosa==0.10.2.post1",
