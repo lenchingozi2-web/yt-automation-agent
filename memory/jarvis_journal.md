@@ -236,3 +236,8 @@
 - GitHub Actions scheduled slot finished with status `success`.
 - Last run: 2027-01-02T21:29:26.302945+01:00 | Next run: 2027-01-03T01:00:00+01:00.
 - Run id: 53353805947.
+
+## Zero-Downtime Gemini TTS Fallback on `/api/tts/v1` — 2027-01-02 20:45 UTC
+- Diagnosed Boss Lenchi's Jarvis voice dropping to Android fallback: Cloudflare Workers AI (`@cf/deepgram/aura-1`) hit its daily 10,000-Neuron free quota (`HTTP 429`), causing `/api/tts/v1/audio/speech` to return `HTTP 502`.
+- Upgraded `src/lib/studio-tts.ts` (explicitly authorized by Boss Lenchi) to keep `@cf/deepgram/aura-1` (`zeus`, etc.) as primary and automatically fall back to Gemini TTS (`gemini-3.8-flash-lite-tts` returning direct `audio/wav`, then `gemini-2.5-flash-preview-tts` with pure-JS 44-byte PCM16→WAV wrapper) via the existing `GEMINI_API_KEY` Worker secret, mapping `zeus` → `Charon`. Added `X-LenxiQ-TTS-Provider` response header and expanded unit tests in `tests/studio-tts.test.ts` (5/5 pass, `tsc --noEmit` + ESLint clean).
+- Zero bytes changed in podcast/video audio pipelines; `production_paused: true` preserved; `.github/workflows/nightly_research.yml` left unstaged and untouched.
