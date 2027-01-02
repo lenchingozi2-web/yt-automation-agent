@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-02T11:04:28.205818+00:00",
+  "updated_at": "2027-01-02T11:28:00+00:00",
   "timezone": "Africa/Lagos",
   "safety": {
     "allow_promotions": false,
@@ -238,6 +238,11 @@
         "WAT slot 05:00: auto_short",
         "Production paused: Boss Lenchi paused automated production renders until Podcast Studio is broadcast-grade (host-loop upgrade in progress). — Phase 0 sweep only; no new podcasts/Auto-Long/Auto-Short queued."
       ]
+    },
+    {
+      "at": "2027-01-02T11:28:00+00:00",
+      "type": "host_loops_v2_ditto_video_avatar_and_desk_grounding",
+      "summary": "Fixed final 2 visual issues (frozen statue bodies/hands + 9:16 floating gap & 16:9 UI default) with 0 bytes changed across all 4 audio files (commits d5f0f0f, 3c3d969, c080432, b9b0e91; Studio checks 53290284085, Cloudflare preview 53290284136, integration probe 53290284086, sw.js studio-v9 live). Fix 1 & Gate 1: added 720p single-pipeline CPU-offload + tiled FP32 VAE to Wan22Engine (peak 18.5-22.6GB VRAM on L40S) + Modal GFPGAN v1.4 full-face loop polish endpoint (/lipsync/polish, weight=0.45, randomize_noise=False, deploy 53288922446). Generated 4 permanent 720p (1280x704@25fps) waist-up loops under R2 podcast-assets/host-loops-v2/ (runs 53287794961 + 53288960888, total one-time Modal cost $0.1770 = $0.1694 Wan2.2 + $0.0076 GFPGAN, all 5 R2 objects HeadObject-verified). Gate 1 4-frame + 2.5x face/2x hand contact sheet visually passed all 4 clips. Fix 2 & Gate 2: enabled native Ditto video-avatar mode (source_kind=video, use_d_keys={exp:1.0}, drive_eye=False, t_scale=0.0, pitch 0.18x +/-1.8deg 21-frame smooth, LRU source_info RAM cache), wired host-loops-v2 into worker.py and studio_podcast.py (including Dedicated Presentation Slide speaker camera card). Live Gate 2 smoke (53290286929) PASSED in 64.1s (23.233 GPU-s, $0.007109, 826x454 181f 25fps): body_hand_motion_mad=22.54 (avg 17.84), damped_pitch_range_deg=1.296 (-0.773..+0.523), damped_pitch_vel_p95=2.238 deg/s (-90.1%), luma_delta=2.5, sharpness_ratio=0.906, mouth_motion_mad=27.17, visually verified. Fix 3 & Gate 3: anchored seated hosts behind desk edge in BOTH 16:9 and 9:16 (_ground_host_y, +39..+85px behind desk, Gate 3 visually verified) and locked Podcast Create UI default cleanly to 16:9 (composer.tsx + sw.js studio-v9 live). MCP create_podcast_job remains at 5/5 rolling 24h cap (not bypassed); ready for 1-tap UI 45s 16:9 verification render. production_paused stays true; nightly_research.yml untouched."
     }
   ],
   "production_paused": true,
