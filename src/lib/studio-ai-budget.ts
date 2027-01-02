@@ -20,9 +20,9 @@ export const MUSETALK_GPU_SEC_PER_SPEAKING_SEC = 0.75;
 export const MUSETALK_COLD_START_SECONDS = 18;
 export const MODAL_CONTAINER_COLD_START_SECONDS = 27;
 export const MODAL_L40S_SECONDS_PER_CLIP: Record<ModalQuality, number> = {
-  eco_480p: 31.0,
-  balanced: 37.7,
-  hd_720p: 37.7,
+  eco_480p: 51.2,
+  balanced: 62.5,
+  hd_720p: 62.5,
 };
 export const MODAL_MAX_CLIPS_PER_CHUNK: Record<ModalQuality, number> = {
   eco_480p: 5,

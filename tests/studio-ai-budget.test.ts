@@ -36,7 +36,7 @@ test("uses the verified L40S constants and exact tier dimensions and chunk ceili
   assert.equal(MODAL_BEAT_SECONDS, 5);
   assert.equal(MODAL_FRAMES_PER_BEAT, 121);
   assert.ok(Math.abs(MODAL_FRAME_DERIVED_CLIP_SECONDS - 5.04) < 0.01);
-  assert.deepEqual(MODAL_L40S_SECONDS_PER_CLIP, { eco_480p: 31.0, balanced: 37.7, hd_720p: 37.7 });
+  assert.deepEqual(MODAL_L40S_SECONDS_PER_CLIP, { eco_480p: 51.2, balanced: 62.5, hd_720p: 62.5 });
   assert.deepEqual(MODAL_MAX_CLIPS_PER_CHUNK, { eco_480p: 5, balanced: 5, hd_720p: 5 });
   assert.deepEqual(MODAL_QUALITY_DIMENSIONS.eco_480p, {
     width: 1280,
@@ -60,9 +60,9 @@ test("one-minute estimates include L40S clip time and one-container cold start",
   assert.equal(hook.total_beats, 12);
   assert.equal(hook.ai_beats, 2);
   assert.equal(hook.containers, 1);
-  assert.equal(hook.gpu_seconds, 2 * 31.0 + 27);
-  assert.equal(hook.estimated_usd, 0.0492);
-  assert.equal(hook.reserved_usd, 0.0615);
+  assert.equal(hook.gpu_seconds, 2 * 51.2 + 27);
+  assert.equal(hook.estimated_usd, 0.0716);
+  assert.equal(hook.reserved_usd, 0.0895);
   assert.equal(hook.width, 1280);
   assert.equal(hook.height, 704);
   assert.equal(hook.frames_per_beat, 121);
@@ -77,9 +77,9 @@ test("one-minute estimates include L40S clip time and one-container cold start",
   assert.equal(full.total_beats, 12);
   assert.equal(full.ai_beats, 12);
   assert.equal(full.containers, 2);
-  assert.equal(full.gpu_seconds, 12 * 37.7 + 2 * 27);
-  assert.equal(full.estimated_usd, 0.28);
-  assert.equal(full.reserved_usd, 0.35);
+  assert.equal(full.gpu_seconds, 12 * 62.5 + 2 * 27);
+  assert.equal(full.estimated_usd, 0.4446);
+  assert.equal(full.reserved_usd, 0.5558);
   assert.equal(full.width, 1280);
   assert.equal(full.height, 704);
 });
@@ -88,7 +88,7 @@ test("targeted clip estimates and portrait HD geometry use measured per-clip con
   const revision = estimateModalVideo({ durationMinutes: 1, quality: "hd_720p", mode: "full_cinema", aiBeatCount: 3, format: "9:16" });
   assert.equal(revision.ai_beats, 3);
   assert.equal(revision.containers, 1);
-  assert.equal(revision.gpu_seconds, 3 * 37.7 + 27);
+  assert.equal(revision.gpu_seconds, 3 * 62.5 + 27);
   assert.equal(revision.width, 704);
   assert.equal(revision.height, 1280);
   assert.throws(() => estimateModalVideo({ durationMinutes: 1, quality: "eco_480p", mode: "hybrid", aiBeatCount: 13 }), /between zero and the video's beat count/);
@@ -103,14 +103,14 @@ test("ten-minute mode allocations and reservations use adaptive containers", () 
   assert.equal(hook.ai_beats, 2);
   assert.equal(hybrid.ai_beats, 60);
   assert.equal(hybrid.containers, 3);
-  assert.equal(hybrid.gpu_seconds, 60 * 31.0 + 3 * 27);
-  assert.equal(hybrid.estimated_usd, 1.0734);
-  assert.equal(hybrid.reserved_usd, 1.3418);
+  assert.equal(hybrid.gpu_seconds, 60 * 51.2 + 3 * 27);
+  assert.equal(hybrid.estimated_usd, 1.7436);
+  assert.equal(hybrid.reserved_usd, 2.1795);
   assert.equal(full.ai_beats, 120);
   assert.equal(full.containers, 4);
-  assert.equal(full.gpu_seconds, 120 * 37.7 + 4 * 27);
-  assert.equal(full.estimated_usd, 2.5615);
-  assert.equal(full.reserved_usd, 3.2019);
+  assert.equal(full.gpu_seconds, 120 * 62.5 + 4 * 27);
+  assert.equal(full.estimated_usd, 4.2072);
+  assert.equal(full.reserved_usd, 5.259);
 });
 
 test("adaptive container count respects every boundary and never exceeds four", () => {
@@ -185,7 +185,7 @@ test("the reservation safety multiplier is included before the hard-cap decision
   const tenMinuteFullHd = estimateModalVideo({ durationMinutes: 10, quality: "hd_720p", mode: "full_cinema" });
   const result = decideModalBudget(24, tenMinuteFullHd.reserved_usd, false);
   assert.equal(result.allowed, false);
-  assert.equal(result.projected_usage_usd, 27.2019);
+  assert.equal(result.projected_usage_usd, 29.259);
 });
 
 test("duplicate request IDs are counted once, preferring the greatest recorded amount", () => {

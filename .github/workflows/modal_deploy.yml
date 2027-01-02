@@ -19,6 +19,7 @@ on:
           - smoke_musetalk
           - smoke_ditto
           - smoke_cinema
+          - verify_cinema_live
           - benchmark
           - benchmark_h100
 
@@ -195,6 +196,53 @@ jobs:
         with:
           name: cinema-gate-visual-check
           path: cinema_gate_out
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Setup Node for Phase 4 live AI Cinema proof
+        if: inputs.action == 'verify_cinema_live'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Node dependencies for Phase 4 live AI Cinema proof
+        if: inputs.action == 'verify_cinema_live'
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Restore verified FP32 Kokoro model for Phase 4 live AI Cinema proof
+        if: inputs.action == 'verify_cinema_live'
+        uses: actions/cache@v4
+        with:
+          path: .kokoro-models
+          key: studio-kokoro-v1-fp32-signed-20270102
+
+      - name: Run Phase 4 live 30s AI Cinema proof (Eco tier, 9:16, verbatim NETosis)
+        if: inputs.action == 'verify_cinema_live'
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MODAL_ENDPOINT_URL: ${{ secrets.MODAL_ENDPOINT_URL }}
+          LENXIQ_MODAL_AUTH_TOKEN: ${{ secrets.LENXIQ_MODAL_AUTH_TOKEN }}
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET_NAME: ${{ secrets.CLOUDFLARE_R2_BUCKET_NAME }}
+        run: |
+          set +x
+          command -v ffmpeg >/dev/null || (sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg fonts-dejavu-core >/dev/null)
+          python -m pip install --disable-pip-version-check -q -r requirements.txt -r requirements-kokoro.txt
+          python studio_kokoro.py --prepare
+          python scripts/verify-live-ai-cinema.py --out-dir live_cinema_proof
+
+      - name: Upload Phase 4 live AI Cinema master + review frames and report
+        if: always() && inputs.action == 'verify_cinema_live'
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-ai-cinema-proof
+          path: live_cinema_proof
           if-no-files-found: ignore
           retention-days: 3
 

@@ -29,7 +29,7 @@ MAX_CLIPS = {"eco_480p": 5, "balanced": 5, "hd_720p": 5}
 # Never run eco below native 720p — 480x832 causes melted rainbow/oil-paint corruption.
 DIMENSIONS = {"eco_480p": (1280, 704), "balanced": (1280, 704), "hd_720p": (1280, 704)}
 TIER_FRAMES = {"eco_480p": 97, "balanced": 121, "hd_720p": 121}
-TIER_GPU_SECONDS = {"eco_480p": 31.0, "balanced": 37.7, "hd_720p": 37.7}
+TIER_GPU_SECONDS = {"eco_480p": 51.2, "balanced": 62.5, "hd_720p": 62.5}
 FPS = 24
 FRAMES = 121
 AI_BEAT_SOURCES = frozenset({"ai_t2v", "ai_i2v_chain"})
