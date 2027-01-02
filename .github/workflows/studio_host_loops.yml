@@ -6,6 +6,10 @@ on:
         description: Regenerate loops even if the R2 manifest already exists (spends Modal credit again)
         type: boolean
         default: false
+      reuse_raw:
+        description: Reuse existing R2 _raw clips without re-running Modal Wan2.2 ($0 spend)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,8 +37,7 @@ jobs:
           python3 -m pip install --quiet requests==2.32.3 boto3==1.35.0 Pillow==10.4.0 numpy==1.26.4
       - name: Generate permanent seated-host loops (idempotent unless forced)
         run: |
-          if [ "${{ inputs.force }}" = "true" ]; then
-            python3 scripts/generate-studio-host-loops.py --force
-          else
-            python3 scripts/generate-studio-host-loops.py
-          fi
+          ARGS=""
+          if [ "${{ inputs.force }}" = "true" ]; then ARGS="$ARGS --force"; fi
+          if [ "${{ inputs.reuse_raw }}" = "true" ]; then ARGS="$ARGS --reuse-raw"; fi
+          python3 scripts/generate-studio-host-loops.py $ARGS

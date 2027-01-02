@@ -100,7 +100,7 @@ jobs:
           CLOUDFLARE_R2_BUCKET_NAME: ${{ secrets.CLOUDFLARE_R2_BUCKET_NAME }}
         run: |
           set +x
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          command -v ffmpeg >/dev/null || (sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg >/dev/null)
           python -m pip install --disable-pip-version-check -q boto3 requests pillow numpy
           python scripts/smoke-musetalk.py --save-compare smoke_musetalk_compare.png
 

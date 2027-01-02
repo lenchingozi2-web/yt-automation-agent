@@ -233,28 +233,30 @@ def _seamless_loop(
     mask_path = target.with_name(f"{target.stem}_mask.png")
     _head_composite_mask(cw, ch, mask_path)
     # Slightly gentler cadence (1.12x slower) for listening loops reinforces calm, unhurried attentiveness.
-    pts_factor = "1.12*PTS" if is_listening else "1.0*PTS"
+    slow = 1.12 if is_listening else 1.0
+    total_frames = max(2, best_end + max(1, best_end - 2))
+    loop_dur = (total_frames / float(FPS)) * slow
     fc = (
         f"[0:v]trim=start_frame=0:end_frame={best_end},setpts=PTS-STARTPTS,split=2[fwd][rev_in];"
         f"[rev_in]trim=start_frame=1:end_frame={max(2, best_end - 1)},reverse,setpts=PTS-STARTPTS[rev];"
-        f"[fwd][rev]concat=n=2:v=1:a=0,setpts={pts_factor},fps={FPS},"
+        f"[fwd][rev]concat=n=2:v=1:a=0,setpts={slow:.2f}*PTS,fps={FPS},"
         f"scale={cw}:{ch}:flags=lanczos,unsharp=5:5:0.40:5:5:0.0,format=rgba[head_rgb];"
         f"[2:v]format=gray[head_mask];"
         f"[head_rgb][head_mask]alphamerge[head_a];"
         f"[1:v]fps={FPS},format=rgba[body];"
-        f"[body][head_a]overlay=x={x}:y={y}:shortest=1:format=auto,"
+        f"[body][head_a]overlay=x={x}:y={y}:eof_action=endall:format=auto,"
         f"scale=in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p[v]"
     )
     subprocess.run(
         ["ffmpeg", "-y", "-v", "error",
          "-i", str(source),
          "-loop", "1", "-framerate", str(FPS), "-i", str(full_seated_base),
-         "-loop", "1", "-framerate", str(FPS), "-i", str(mask_path),
+         "-i", str(mask_path),
          "-filter_complex", fc,
-         "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17",
+         "-map", "[v]", "-t", f"{loop_dur:.3f}", "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17",
          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
          "-movflags", "+faststart", str(target)],
-        check=True, timeout=600,
+        check=True, timeout=180,
     )
     mask_path.unlink(missing_ok=True)
     return target, best_end
@@ -263,6 +265,7 @@ def _seamless_loop(
 def main() -> int:
     parser = argparse.ArgumentParser(description="One-time Wan2.2 seated-host loop generation")
     parser.add_argument("--force", action="store_true", help="Regenerate even if manifest.json already exists in R2")
+    parser.add_argument("--reuse-raw", action="store_true", help="Composite existing R2 _raw clips without re-spending Modal GPU")
     args = parser.parse_args()
 
     from studio_modal_video import ModalHttpClient, _r2_client
@@ -315,42 +318,58 @@ def main() -> int:
         ref_urls[host] = s3.generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=3600)
         print(f"[host-loops] tight head-and-shoulders reference staged for {host} rect={rect} ({still.stat().st_size} bytes)")
 
-    jobs = []
-    raw_keys: dict[str, str] = {}
-    for spec in LOOP_SPECS:
-        raw_key = f"{PREFIX}/_raw/{spec['name']}_raw.mp4"
-        raw_keys[spec["name"]] = raw_key
-        put_url = s3.generate_presigned_url(
-            "put_object", Params={"Bucket": bucket, "Key": raw_key, "ContentType": "video/mp4"}, ExpiresIn=3600,
-        )
-        jobs.append({
-            "beat_id": f"hostloop-{spec['name']}",
-            "prompt": spec["prompt"],
-            "negative_prompt": spec["negative"],
-            "mode": "i2v",
-            "image_url": ref_urls[spec["host"]],
-            "width": WIDTH, "height": HEIGHT, "frames": FRAMES, "fps": FPS,
-            "seed": int(spec["seed"]),
-            "r2_put_url": put_url,
-            "r2_put_headers": {"Content-Type": "video/mp4"},
-        })
+    raw_keys: dict[str, str] = {spec["name"]: f"{PREFIX}/_raw/{spec['name']}_raw.mp4" for spec in LOOP_SPECS}
+    by_beat: dict[str, dict] = {}
+    reusing_raw = False
+    if args.reuse_raw:
+        all_present = True
+        for spec in LOOP_SPECS:
+            try:
+                s3.head_object(Bucket=bucket, Key=raw_keys[spec["name"]])
+            except Exception:
+                all_present = False
+                break
+        if all_present:
+            reusing_raw = True
+            print("[host-loops] --reuse-raw: reusing all 4 existing R2 _raw clips ($0 additional Modal spend)")
+            for spec in LOOP_SPECS:
+                by_beat[f"hostloop-{spec['name']}"] = {"beat_id": f"hostloop-{spec['name']}", "status": "uploaded", "gpu_seconds": 0.0, "estimated_cost_usd": 0.0}
 
-    client = ModalHttpClient()
-    call_id = client.submit(jobs)
-    print(f"[host-loops] submitted 4 Wan2.2 jobs (call_id prefix={call_id[:8]})")
-    deadline = time.monotonic() + 1500
-    results: list[dict] = []
-    while True:
-        try:
-            results = client.status(call_id)
-            break
-        except TimeoutError:
-            if time.monotonic() >= deadline:
-                print("[host-loops] ERROR: Modal generation timed out after 1500s.")
-                return 1
-            time.sleep(10)
+    if not reusing_raw:
+        jobs = []
+        for spec in LOOP_SPECS:
+            raw_key = raw_keys[spec["name"]]
+            put_url = s3.generate_presigned_url(
+                "put_object", Params={"Bucket": bucket, "Key": raw_key, "ContentType": "video/mp4"}, ExpiresIn=3600,
+            )
+            jobs.append({
+                "beat_id": f"hostloop-{spec['name']}",
+                "prompt": spec["prompt"],
+                "negative_prompt": spec["negative"],
+                "mode": "i2v",
+                "image_url": ref_urls[spec["host"]],
+                "width": WIDTH, "height": HEIGHT, "frames": FRAMES, "fps": FPS,
+                "seed": int(spec["seed"]),
+                "r2_put_url": put_url,
+                "r2_put_headers": {"Content-Type": "video/mp4"},
+            })
 
-    by_beat = {str(r.get("beat_id") or ""): r for r in results if isinstance(r, dict)}
+        client = ModalHttpClient()
+        call_id = client.submit(jobs)
+        print(f"[host-loops] submitted 4 Wan2.2 jobs (call_id prefix={call_id[:8]})")
+        deadline = time.monotonic() + 1500
+        results: list[dict] = []
+        while True:
+            try:
+                results = client.status(call_id)
+                break
+            except TimeoutError:
+                if time.monotonic() >= deadline:
+                    print("[host-loops] ERROR: Modal generation timed out after 1500s.")
+                    return 1
+                time.sleep(10)
+
+        by_beat = {str(r.get("beat_id") or ""): r for r in results if isinstance(r, dict)}
     total_gpu = 0.0
     total_cost = 0.0
     manifest_loops: dict[str, Any] = {}
