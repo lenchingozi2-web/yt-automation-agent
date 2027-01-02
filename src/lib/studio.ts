@@ -11,23 +11,24 @@ export type AiBeat = { beat_index: number; source: AiBeatSource; prompt: string;
 export type Scene = { scene_number: number; narration: string; search_queries: string[]; estimated_duration?: number; source_ids?: number[]; chapter_title?: string; visual_notes?: string; footage_override?: boolean; custom_image?: string; custom_clip?: string; r2_asset_key?: string; asset_manual_pin?: boolean; asset_match_source?: SceneAssetMatchSource; asset_match_score?: number; asset_match_reason?: string; avatar_full?: boolean; pixabay_fallback?: boolean; source_override?: "custom_image" | "custom_clip" | "avatar_full" | "pixabay_fallback"; ai_beats?: AiBeat[] };
 export const DEFAULT_USER_HOST_AVATAR_KEY = "avatars/user_host_avatar.jpg";
 export const DEFAULT_FEMALE_CO_HOST_AVATAR_KEY = "avatars/female_co_presenter.jpg";
-export const DEFAULT_HOST_A_VOICE = "am_michael";
-export const DEFAULT_HOST_B_VOICE = "af_heart";
+export const DEFAULT_HOST_A_VOICE = "bm_george";
+export const DEFAULT_HOST_B_VOICE = "bf_emma";
 export const KOKORO_MALE_VOICES = [
+  { id: "bm_george", label: "George (UK Male · Posh Documentary)" },
+  { id: "bm_daniel", label: "Daniel (UK Male · Posh Broadcast)" },
   { id: "am_michael", label: "Michael (US Male · Warm)" },
   { id: "am_fenrir", label: "Fenrir (US Male · Deep)" },
   { id: "am_puck", label: "Puck (US Male · Energetic)" },
-  { id: "bm_george", label: "George (UK Male · Documentary)" },
 ] as const;
 export const KOKORO_FEMALE_VOICES = [
+  { id: "bf_emma", label: "Emma (UK Female · Posh Studio)" },
   { id: "af_heart", label: "Heart (US Female · Expressive)" },
+  { id: "bf_isabella", label: "Isabella (UK Female · Warm)" },
   { id: "af_bella", label: "Bella (US Female · Conversational)" },
   { id: "af_sarah", label: "Sarah (US Female · Crisp)" },
   { id: "af_nicole", label: "Nicole (US Female · Calm)" },
   { id: "af_aoede", label: "Aoede (US Female · Bright)" },
   { id: "af_kore", label: "Kore (US Female · Clear)" },
-  { id: "bf_emma", label: "Emma (UK Female · Studio)" },
-  { id: "bf_isabella", label: "Isabella (UK Female · Warm)" },
 ] as const;
 export const KOKORO_VOICE_IDS: readonly string[] = [
   ...KOKORO_MALE_VOICES.map((v) => v.id),

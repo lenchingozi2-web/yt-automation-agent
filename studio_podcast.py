@@ -114,9 +114,11 @@ def broadcast_layout_geometry(
                 "host_plate": f"{speaker}_lower",
                 "safe_zones": zones,
             }
-        # 16:9 Over-the-Shoulder Showcase Panel: ~47% opposite speaking host.
-        panel_w = _even(width * 0.47)
-        panel_h = _even(min(avail_h, height * 0.60))
+        # 16:9 Broadcast Speaker + Slide Layout: active speaker occupies the left third
+        # (or right third for Host B) with ZERO co-host behind the graphic; the verified
+        # medical diagram renders cleanly in the remaining ~60% dark showcase panel.
+        panel_w = _even(width * 0.58)
+        panel_h = _even(min(avail_h, height * 0.62))
         panel_y = int(top_safe + max(0, (avail_h - panel_h) // 2))
         if speaker == "host_a":
             panel_x = int(width - margin_x - panel_w)
@@ -471,10 +473,10 @@ def direct_cameras_from_turns(
     for idx, turn in enumerate(turns):
         t_start = max(cursor, float(turn.get("start_sec", cursor)))
         t_end = min(total, float(turn.get("end_sec", t_start)))
-        if t_start > cursor + 0.04:
+        if t_start > cursor:
             prev_cam = segments[-1]["camera"] if segments else "wide"
             segments.append({"start": cursor, "end": t_start, "camera": prev_cam})
-        if t_end <= t_start + 0.04:
+        if t_end <= t_start:
             continue
 
         speaker = "host_a" if (speaker_count == 1 or speaker_layout == "solo_host" or turn.get("speaker") != "host_b") else "host_b"
@@ -495,29 +497,37 @@ def direct_cameras_from_turns(
             segments.append({"start": t_start, "end": intro_cut, "camera": "wide"})
             t_start = intro_cut
 
-        # Check if a cutaway overlaps this turn; split cleanly so the host plate matches the display mode.
+        # Check if a cutaway overlaps this turn; split cleanly with ZERO dropped micro-gaps
+        # so camera cuts stay millisecond-locked to overlay enable='between(t,start,end)'.
         overlapping = [
             cut for cut in cutaway_list
-            if float(cut.get("end", 0.0)) > t_start + 0.05 and float(cut.get("start", 0.0)) < t_end - 0.05
+            if float(cut.get("end", 0.0)) > t_start + 0.01 and float(cut.get("start", 0.0)) < t_end - 0.01
         ]
         if overlapping:
             sub_cursor = t_start
             for cut in sorted(overlapping, key=lambda item: float(item.get("start", 0.0))):
+                mode = str(cut.get("display_mode") or "showcase_panel")
+                cut_speaker = "host_b" if (cut.get("speaker") == "host_b" and speaker_count == 2 and speaker_layout != "solo_host") else speaker
+                if mode == "showcase_panel":
+                    ots_cam = f"{cut_speaker}_lower" if portrait else ("host_a_ots_left" if cut_speaker == "host_a" else "host_b_ots_right")
+                elif mode == "popup_callout":
+                    ots_cam = "wide"
+                else:
+                    ots_cam = f"{cut_speaker}_med"
                 c_start = max(sub_cursor, float(cut.get("start", sub_cursor)))
                 c_end = min(t_end, float(cut.get("end", t_end)))
-                if c_start > sub_cursor + 0.08:
+                # For showcase_panel diagrams, absorb short (<0.45s) pre/post lead-in edges into
+                # the dedicated single-speaker plate so the co-host NEVER flashes behind the slide.
+                if mode == "showcase_panel" and (c_start - sub_cursor) <= 0.45:
+                    c_start = sub_cursor
+                if mode == "showcase_panel" and (t_end - c_end) <= 0.45:
+                    c_end = t_end
+                if c_start > sub_cursor:
                     segments.append({"start": sub_cursor, "end": c_start, "camera": base_cam})
-                if c_end > c_start + 0.08:
-                    mode = str(cut.get("display_mode") or "showcase_panel")
-                    if mode == "showcase_panel":
-                        ots_cam = f"{speaker}_lower" if portrait else ("host_a_ots_left" if speaker == "host_a" else "host_b_ots_right")
-                    elif mode == "popup_callout":
-                        ots_cam = "wide"
-                    else:
-                        ots_cam = f"{speaker}_med"
+                if c_end > c_start:
                     segments.append({"start": c_start, "end": c_end, "camera": ots_cam})
                 sub_cursor = max(sub_cursor, c_end)
-            if t_end > sub_cursor + 0.08:
+            if t_end > sub_cursor:
                 segments.append({"start": sub_cursor, "end": t_end, "camera": base_cam})
         else:
             span = t_end - t_start
@@ -535,18 +545,55 @@ def direct_cameras_from_turns(
     if cursor < total:
         segments.append({"start": cursor, "end": total, "camera": "wide"})
 
-    # Merge adjacent identical cameras cleanly.
+    # Enforce strict contiguous partition (ZERO dropped gaps, ZERO drift relative to overlay timestamps).
     merged: list[dict[str, Any]] = []
     for seg in segments:
-        if seg["end"] <= seg["start"] + 0.02:
+        s0, s1 = float(seg["start"]), float(seg["end"])
+        if s1 <= s0:
             continue
-        if merged and merged[-1]["camera"] == seg["camera"] and abs(merged[-1]["end"] - seg["start"]) < 0.05:
-            merged[-1]["end"] = seg["end"]
+        if merged and merged[-1]["camera"] == seg["camera"]:
+            merged[-1]["end"] = max(merged[-1]["end"], s1)
         else:
-            merged.append({"start": float(seg["start"]), "end": float(seg["end"]), "camera": seg["camera"]})
+            if merged:
+                s0 = merged[-1]["end"]
+            if s1 <= s0:
+                continue
+            merged.append({"start": s0, "end": s1, "camera": seg["camera"]})
     if not merged:
         return [{"start": 0.0, "end": total, "camera": "wide"}]
+    merged[0]["start"] = 0.0
     merged[-1]["end"] = total
+    # Final safety pass: ensure EVERY showcase_panel cutaway window is strictly backed by its
+    # single-host Speaker+Slide plate (never wide 2-host shot), even across overlapping turn boundaries.
+    for cut in cutaway_list:
+        if str(cut.get("display_mode") or "showcase_panel") != "showcase_panel":
+            continue
+        cs = max(0.0, float(cut.get("start", 0.0)))
+        ce = min(total, float(cut.get("end", 0.0)))
+        if ce <= cs:
+            continue
+        cut_spk = "host_b" if (cut.get("speaker") == "host_b" and speaker_count == 2 and speaker_layout != "solo_host") else "host_a"
+        required_cam = f"{cut_spk}_lower" if portrait else ("host_a_ots_left" if cut_spk == "host_a" else "host_b_ots_right")
+        rebuilt: list[dict[str, Any]] = []
+        for seg in merged:
+            s0, s1, cam = seg["start"], seg["end"], seg["camera"]
+            if s1 <= cs or s0 >= ce:
+                rebuilt.append(seg)
+                continue
+            if s0 < cs:
+                rebuilt.append({"start": s0, "end": cs, "camera": cam})
+            rebuilt.append({"start": max(s0, cs), "end": min(s1, ce), "camera": required_cam})
+            if s1 > ce:
+                rebuilt.append({"start": ce, "end": s1, "camera": cam})
+        # Coalesce adjacent identical cameras cleanly
+        merged = []
+        for seg in rebuilt:
+            if seg["end"] <= seg["start"]:
+                continue
+            if merged and merged[-1]["camera"] == seg["camera"]:
+                merged[-1]["end"] = seg["end"]
+            else:
+                merged.append(seg)
     # Tag every segment with its active speaker (by midpoint) so loop-plate bases can
     # play the speaking host's loop while the co-host listens.
     for seg in merged:
@@ -621,11 +668,11 @@ def host_slot_rect(
     elif cam == "host_a_ots_left":
         if spk != "host_a":
             return None
-        cx, cy, max_w_frac, max_h_frac = 0.26, 0.55, 0.48, 0.68
+        cx, cy, max_w_frac, max_h_frac = 0.195, 0.55, 0.36, 0.68
     elif cam == "host_b_ots_right":
         if spk != "host_b":
             return None
-        cx, cy, max_w_frac, max_h_frac = 0.74, 0.55, 0.48, 0.68
+        cx, cy, max_w_frac, max_h_frac = 0.805, 0.55, 0.36, 0.68
     elif cam == "host_a_lower":
         if spk != "host_a":
             return None
@@ -886,29 +933,33 @@ def _desk_strip_image(size: tuple[int, int], theme: str = "warm_studio", camera:
                 accent=accent,
             )
     elif cam == "host_a_ots_left":
-        _draw_studio_laptop(dd, x=sw * 0.04, y=table_y + 10 * hw_scale, width_px=195 * hw_scale, height_px=112 * hw_scale, tilt="right")
+        _draw_studio_laptop(dd, x=sw * 0.02, y=table_y + 10 * hw_scale, width_px=175 * hw_scale, height_px=100 * hw_scale, tilt="right")
         _draw_broadcast_mic(
             dd,
-            tip_x=sw * 0.365,
-            tip_y=desk_top - 48 * hw_scale,
-            base_x=sw * 0.435,
+            tip_x=sw * 0.30,
+            tip_y=desk_top - 44 * hw_scale,
+            base_x=sw * 0.355,
             base_y=table_y,
-            scale=hw_scale,
+            scale=hw_scale * 0.92,
             facing="left",
             accent=accent,
         )
+        # Keep the right 60% showcase diagram zone completely dark and clean (no desk edge peeking under slide).
+        dd.rectangle((int(sw * 0.385), desk_top - shadow_band, sw, front_edge + max(4, ss * 2)), fill=(10, 12, 17, 255))
     elif cam == "host_b_ots_right":
-        _draw_studio_laptop(dd, x=sw * 0.855, y=table_y + 10 * hw_scale, width_px=195 * hw_scale, height_px=112 * hw_scale, tilt="left")
+        _draw_studio_laptop(dd, x=sw * 0.89, y=table_y + 10 * hw_scale, width_px=175 * hw_scale, height_px=100 * hw_scale, tilt="left")
         _draw_broadcast_mic(
             dd,
-            tip_x=sw * 0.635,
-            tip_y=desk_top - 48 * hw_scale,
-            base_x=sw * 0.565,
+            tip_x=sw * 0.70,
+            tip_y=desk_top - 44 * hw_scale,
+            base_x=sw * 0.645,
             base_y=table_y,
-            scale=hw_scale,
+            scale=hw_scale * 0.92,
             facing="right",
             accent=accent,
         )
+        # Keep the left 60% showcase diagram zone completely dark and clean (no desk edge peeking under slide).
+        dd.rectangle((0, desk_top - shadow_band, int(sw * 0.615), front_edge + max(4, ss * 2)), fill=(10, 12, 17, 255))
     elif cam.startswith("host_a"):
         if not portrait:
             _draw_studio_laptop(dd, x=sw * 0.14, y=table_y + 12 * hw_scale, width_px=220 * hw_scale, height_px=122 * hw_scale, tilt="right")
@@ -1012,9 +1063,9 @@ def _plate(
             (hosts[1], "right", .72, .55, False, .43 if not portrait else .44, .67 if not portrait else .48),
         ]
     elif camera == "host_a_ots_left":
-        targets = [(hosts[0], "left", .26, .55, True, .48, .68)]
+        targets = [(hosts[0], "left", .195, .55, True, .36, .68)]
     elif camera == "host_b_ots_right":
-        targets = [(hosts[1], "right", .74, .55, True, .48, .68)]
+        targets = [(hosts[1], "right", .805, .55, True, .36, .68)]
     elif camera == "host_a_lower":
         targets = [(hosts[0], "left", .50, .61, True, .74, .36)]
     elif camera == "host_b_lower":
@@ -1331,13 +1382,18 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
     title = assert_zero_speaker_leak(str(cut.get("concept_title") or cut.get("title") or "Key Concept"), context="card_title", auto_clean=True).strip()[:52]
 
     margin_x = max(24, int(inner_w * 0.055))
-    y = accent_h + max(16, int(inner_h * 0.055))
-
-    # Micro-kicker + clean modern sans headline
+    # Generous top padding below the gold top accent bar so the micro-kicker never clips
+    # against the accent border across DejaVuSans, LiberationSans, or Roboto metrics.
     kicker_size = max(11, min(15, int(inner_h * 0.038)))
     kicker_font = _font(kicker_size, True)
+    kb = cd.textbbox((0, 0), kicker, font=kicker_font)
+    kicker_top_offset = max(0, -int(kb[1]))
+    y = accent_h + max(24, int(inner_h * 0.085)) + kicker_top_offset
+
+    # Micro-kicker + clean modern sans headline
     cd.text((margin_x, y), kicker, font=kicker_font, fill=(*accent, 235))
-    y += int(kicker_size * 1.55)
+    kicker_h = max(kicker_size, int(kb[3] - kb[1]))
+    y += int(kicker_h * 1.55)
 
     title_size = max(18, min(36, int(min(inner_h * 0.095, inner_w * 0.055))))
     title_font = _font(title_size, True)
@@ -1372,7 +1428,7 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
             cd.rounded_rectangle((cx, y, cx + col_w, y + col_h), radius=12, fill=(20, 25, 36, 220), outline=(*col_acc, 72), width=1)
             cd.rectangle((cx + 12, y, cx + col_w - 12, y + 3), fill=(*col_acc, 220))
             col_title = assert_zero_speaker_leak(str(col_data.get("header") or ""), context="card_col", auto_clean=True).strip()[:28]
-            cy = y + 14
+            cy = y + max(18, int(col_h * 0.08))
             cd.text((cx + 14, cy), col_title, font=head_font, fill=(*col_acc, 255))
             cy += int(head_size * 1.45)
             pts = [
@@ -2348,12 +2404,13 @@ def render_podcast_studio(
         )
         _stage("picture_encode")
 
-        # Dual-Host Kokoro master is already mastered; uploaded audio still gets full mastering.
+        # Dual-Host Kokoro master is already mastered; uploaded audio still gets full broadcast polish.
         if turns_timeline and turns_timeline.get("engine") == "dual_kokoro":
             mastered = audio
         else:
+            from studio_audio_master import broadcast_voice_polish_filters, ffmpeg_resample_48k_filter
             mastered = root / "mastered.wav"
-            af = "highpass=f=65,lowpass=f=19000,aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11" if audio_mastering else "aresample=48000"
+            af = ",".join(broadcast_voice_polish_filters(include_resample=True, include_limiter=True, include_loudnorm=True)) if audio_mastering else ffmpeg_resample_48k_filter()
             subprocess.run(
                 ["ffmpeg", "-y", "-v", "error", "-i", str(audio), "-af", af, "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", str(mastered)],
                 check=True,

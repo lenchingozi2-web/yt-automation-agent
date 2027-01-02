@@ -12,6 +12,12 @@ import time
 from pathlib import Path
 import wave
 
+from studio_audio_master import (
+    BROADCAST_AAC_BITRATE,
+    broadcast_voice_polish_filters,
+    ffmpeg_resample_48k_filter,
+    measure_audio_mastering_metrics,
+)
 from studio_retry import TemporaryRenderError
 from studio_speech_backup import SpeechProviderError, generate as generate_gemini_speech
 from studio_kokoro import generate as generate_kokoro_speech, voice_profile as kokoro_voice_profile
@@ -20,7 +26,7 @@ VOICE = os.getenv("EDGE_TTS_VOICE", "en-US-AndrewMultilingualNeural")
 BACKUP_VOICE = os.getenv("EDGE_TTS_BACKUP_VOICE", "en-US-AndrewNeural")
 RATE = os.getenv("EDGE_TTS_RATE", "+0%")
 PITCH = os.getenv("EDGE_TTS_PITCH", "+0Hz")
-AUDIO_VERSION = "natural-phrases-v8-visemes"
+AUDIO_VERSION = "natural-phrases-v9-broadcast-polish"
 MIN_NARRATION_WPM = 140
 
 
@@ -52,7 +58,7 @@ def validate_audio(path: Path, expected: float | None = None, words: int = 0) ->
 
 def narration_gain(path: Path, filters: list[str]) -> float:
     """Measure each segment once, then apply a constant gain with true-peak headroom."""
-    meter = ",".join([*filters, "loudnorm=I=-17:TP=-2.5:LRA=8:print_format=json"])
+    meter = ",".join([*filters, "loudnorm=I=-16:TP=-1.5:LRA=9:print_format=json"])
     measured = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostats", "-v", "info", "-xerror", "-i", str(path),
          "-map", "0:a:0", "-af", meter, "-f", "null", "-"],
@@ -66,8 +72,8 @@ def narration_gain(path: Path, filters: list[str]) -> float:
     if not math.isfinite(peak):
         return 0
     if not math.isfinite(loudness):
-        return min(0, -2.5 - peak)
-    return min(8, max(-8, -17 - loudness), -2.5 - peak)
+        return min(0, -1.8 - peak)
+    return min(8, max(-8, -16 - loudness), -1.8 - peak)
 
 
 def srt_stamp(seconds: float) -> str:

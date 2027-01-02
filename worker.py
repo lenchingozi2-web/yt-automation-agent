@@ -940,9 +940,12 @@ def r2_store_render(db, video_id: str, path: Path) -> None:
 
 
 def prepare_scene_audio(audio, path, duration, *, normalize=True, tempo=1):
+    from studio_audio_master import broadcast_voice_polish_filters, ffmpeg_resample_48k_filter
+
+    resample_48k = ffmpeg_resample_48k_filter()
     filters = []
     if normalize:
-        filters += ["highpass=f=65", "bass=g=0.8:f=180", "equalizer=f=3400:t=q:w=1.2:g=-1.3"]
+        filters += broadcast_voice_polish_filters(include_resample=True, include_limiter=False, include_loudnorm=False)
     if abs((tempo - 1) * duration) > 1 / 30:
         while tempo > 2:
             filters.append("atempo=2")
@@ -952,11 +955,12 @@ def prepare_scene_audio(audio, path, duration, *, normalize=True, tempo=1):
             tempo *= 2
         filters.append(f"atempo={tempo:.6f}")
     if normalize:
-        filters += ["aresample=48000", "aformat=channel_layouts=stereo"]
+        filters += [resample_48k, "aformat=channel_layouts=stereo"]
         gain = narration_gain(audio, filters)
         filters.append(f"volume={gain:.3f}dB")
+        filters.append("alimiter=limit=-1.5dB:attack=5:release=50:level=0")
     samples = round(duration * 48000)
-    filters += ["aresample=48000", f"apad=whole_len={samples}", f"atrim=end_sample={samples}", "asetpts=N/SR/TB"]
+    filters += [resample_48k, f"apad=whole_len={samples}", f"atrim=end_sample={samples}", "asetpts=N/SR/TB"]
     if normalize:
         filters += ["afade=t=in:d=0.015", f"afade=t=out:st={max(0, duration - .028):.6f}:d=0.028"]
     run(["ffmpeg", "-y", "-v", "error", "-xerror", "-i", str(audio), "-map", "0:a:0", "-af", ",".join(filters),
@@ -1151,11 +1155,11 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
         narration_input += 1
         filters += [f"[{music_input}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=-20dB[background]",
                     f"[background][{narration_input}:a:0]sidechaincompress=threshold=0.025:ratio=12:attack=20:release=700[ducked]",
-                    f"[{narration_input}:a:0][ducked]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[aout]"]
+                    f"[{narration_input}:a:0][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[aout]"]
     audio_label = "[aout]" if music and not native_audio else f"{narration_input}:a:0"
     if native_audio:
         pcm_input = narration_input + 1 if music else narration_input
-        filters.append("[0:a:0]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11[native]")
+        filters.append("[0:a:0]aresample=48000,aformat=channel_layouts=stereo,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[native]")
         if clip_audio_mode == "hybrid":
             filters.append(f"[native][{pcm_input}:a:0]amix=inputs=2:duration=first:normalize=0,afade=t=in:d=0.15,afade=t=out:st={max(0, duration - .15):.6f}:d=.15[voice]")
         else:
@@ -1167,7 +1171,7 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
             filters.extend([
                 f"[{music_input}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=-20dB[background_native]",
                 f"[background_native][voice]sidechaincompress=threshold=0.025:ratio=12:attack=20:release=700[ducked_native]",
-                "[voice][ducked_native]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[aout_native]",
+                "[voice][ducked_native]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[aout_native]",
             ])
             audio_label = "[aout_native]"
     watermark_path = resolve_watermark_asset()
@@ -1178,7 +1182,7 @@ def render_scene(scene: dict[str, Any], raw: Path | list[Path], audio: Path, srt
     video_label = "[vfinal]"
     command += ["-i", str(pcm), "-i", str(watermark_path), "-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
                 "-map", video_label, "-map", audio_label, "-frames:v", str(frames), "-r", "30", "-fps_mode", "cfr",
-                *video_encoder(custom_creation, ai_cinema=ai_cinema), *bitrate_args, "-c:a", "aac", "-b:a", "160k", str(output)]
+                *video_encoder(custom_creation, ai_cinema=ai_cinema), *bitrate_args, "-c:a", "aac", "-b:a", "192k", str(output)]
     run(command, timeout=max(300, int(duration * 20)))
     validate_audio(output, expected=duration)
     mixed_pcm = output.with_suffix(".mixed.wav")
@@ -1236,11 +1240,13 @@ def _rebuild_stitched_picture(rendered: list[Path], lengths: list[float], narrat
         filters.extend([
             f"[{narration_index + 1}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume={music_volume:.3f}[musicbus]",
             f"[musicbus][{narration_index}:a:0]sidechaincompress=threshold=0.025:ratio={music_ducking:.1f}:attack=20:release=700[duckedmusic]",
-            f"[{narration_index}:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[finalbus]",
+            f"[{narration_index}:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[finalbus]",
         ])
         audio_map = "[finalbus]"
     else:
         independent += ["-i", str(narration)]
+        filters.append(f"[{narration_index}:a:0]alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[finalbus]")
+        audio_map = "[finalbus]"
     frame_count = sum(round(length * 30) for length in lengths)
     run([*independent, "-filter_complex_threads", "1", "-filter_complex", ";".join(filters),
          "-map", "[picture]", "-map", audio_map, "-r", "30", "-fps_mode", "cfr",
@@ -1275,10 +1281,13 @@ def stitch(rendered: list[Path], directory: Path, *, music: Path | None = None,
         inputs += ["-stream_loop", "-1", "-i", str(music)]
         audio_filter = [f"[2:a:0]aresample=48000,aformat=channel_layouts=stereo,volume={music_volume:.3f}[musicbus]",
                         f"[musicbus][1:a:0]sidechaincompress=threshold=0.025:ratio={music_ducking:.1f}:attack=20:release=700[duckedmusic]",
-                        "[1:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[finalbus]"]
+                        "[1:a:0][duckedmusic]amix=inputs=2:duration=first:normalize=0,alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[finalbus]"]
+        audio_map = "[finalbus]"
+    else:
+        audio_filter = ["[1:a:0]alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9[finalbus]"]
         audio_map = "[finalbus]"
     inputs += ["-map", "0:v:0", "-map", audio_map]
-    output = ["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(final)]
+    output = ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(final)]
     picture_clock = [] if picture_track(rendered[0]).get("has_b_frames") else [
         "-bsf:v", "setts=pts=N*3000:dts=N*3000:duration=3000:time_base=1/90000",
         "-video_track_timescale", "90000",

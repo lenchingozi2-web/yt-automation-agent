@@ -216,15 +216,17 @@ def blend_lipsync_face(
     synth_face_rgb: Any,
     bbox: tuple[int, int, int, int],
     *,
-    feather_ratio: float = 0.10,
-    lower_face_start: float = 0.46,
+    feather_ratio: float = 0.085,
+    lower_face_start: float = 0.50,
 ) -> Any:
     """Blend a lip-synced face crop smoothly onto ``base_rgb`` preserving upper-face stability.
 
-    Only the lower face (nose tip, mouth, jaw, chin below ``lower_face_start`` of the face box)
-    receives the synthesized pixels through a soft Gaussian-feathered elliptical mask. The eyes,
+    Only the lower face (below nose bridge ``lower_face_start`` down to chin) receives
+    synthesized pixels through a soft Gaussian-feathered elliptical mask. The eyes,
     forehead, hairline, and background remain 100% locked to the original frame, eliminating
-    rectangular seam artifacts and upper-face jitter.
+    rectangular seam artifacts and upper-face jitter. Color harmonization samples ONLY the
+    outer feathered skin boundary ring so open-mouth interior, teeth, and natural lip color
+    are never washed out.
     """
     import numpy as np
     from PIL import Image, ImageDraw, ImageFilter
@@ -250,15 +252,15 @@ def blend_lipsync_face(
     if mask_arr is None:
         mask_img = Image.new("L", (bw, bh), 0)
         draw = ImageDraw.Draw(mask_img)
-        pad_x = max(2, int(round(bw * 0.13)))
+        pad_x = max(2, int(round(bw * 0.14)))
         top_y = max(1, int(round(bh * lower_face_start)))
-        bot_y = max(top_y + 2, int(round(bh * 0.93)))
+        bot_y = max(top_y + 2, int(round(bh * 0.94)))
         draw.ellipse((pad_x, top_y, max(pad_x + 2, bw - pad_x), bot_y), fill=255)
         blur_radius = max(2.0, min(bw, bh) * float(feather_ratio))
         mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
         # Zero out upper-face lock zone (eyes/forehead) and outer 2px border so edges stay seamless.
         mask_arr = np.asarray(mask_img, dtype=np.float32) / 255.0
-        upper_lock_y = int(round(bh * 0.28))
+        upper_lock_y = int(round(bh * 0.36))
         if upper_lock_y > 0:
             mask_arr[:upper_lock_y, :] = 0.0
         if bw > 6 and bh > 6:
@@ -272,18 +274,18 @@ def blend_lipsync_face(
 
     out = base.copy()
     roi = out[y1:y2, x1:x2].astype(np.float32)
-    # Subtle local luminance/color harmonization inside the lower-face blend mask so
-    # VAE decode gamma never creates a visible patch border against the studio plate.
-    active_region = mask_arr > 0.25
-    if np.any(active_region):
+    # Harmonize subtle VAE skin gamma strictly on the outer feathered cheek/jaw ring
+    # (never across the mouth interior) so lips/teeth keep full natural contrast.
+    skin_ring = (mask_arr > 0.08) & (mask_arr < 0.55)
+    if np.count_nonzero(skin_ring) >= 24:
         for ch in range(3):
-            ref_vals = roi[:, :, ch][active_region]
-            syn_vals = synth_arr[:, :, ch][active_region]
+            ref_vals = roi[:, :, ch][skin_ring]
+            syn_vals = synth_arr[:, :, ch][skin_ring]
             ref_mean, ref_std = float(ref_vals.mean()), float(ref_vals.std())
             syn_mean, syn_std = float(syn_vals.mean()), float(syn_vals.std())
             if syn_std > 4.0 and ref_std > 4.0:
-                gain = max(0.85, min(1.18, ref_std / syn_std))
-                bias = max(-18.0, min(18.0, ref_mean - syn_mean * gain))
+                gain = max(0.92, min(1.08, ref_std / syn_std))
+                bias = max(-10.0, min(10.0, ref_mean - syn_mean * gain))
                 synth_arr[:, :, ch] = np.clip(synth_arr[:, :, ch] * gain + bias, 0.0, 255.0)
     blended = roi * (1.0 - alpha) + synth_arr * alpha
     out[y1:y2, x1:x2] = np.clip(np.rint(blended), 0, 255).astype(np.uint8)
@@ -472,10 +474,22 @@ def detect_frontal_face_bbox(frame_rgb: Any, *, bbox_shift: int = 0) -> tuple[in
     if min(bw, bh) < MIN_FACE_SIZE_PX:
         return None
 
-    # Expand slightly to MuseTalk's standard square face crop margin + optional bbox_shift.
+    # Align square crop cleanly with MuseTalk v1.5 training geometry:
+    # vertical midpoint (y=128 in 256x256) sits on the nose bridge so the masked lower half
+    # covers nose-tip -> lips -> chin (with extra_margin below chin), keeping face at full scale.
     cx = int(round((box.xmin + box.width * 0.5) * w))
-    cy = int(round((box.ymin + box.height * 0.5) * h)) + int(bbox_shift)
-    side = int(round(max(bw, bh) * 1.28))
+    chin_y = int(round((box.ymin + box.height) * h))
+    kps = list(getattr(best.location_data, "relative_keypoints", None) or [])
+    if len(kps) >= 3:
+        eye_y = int(round(min(kps[0].y, kps[1].y) * h))
+        nose_y = int(round(kps[2].y * h))
+        mid_y = int(round(eye_y * 0.35 + nose_y * 0.65)) + int(bbox_shift)
+        half_h = max(int(round((chin_y - mid_y) * 1.12)), int(round(bh * 0.54)))
+        side = max(int(round(bw * 1.08)), half_h * 2)
+        cy = mid_y
+    else:
+        cy = int(round((box.ymin + box.height * 0.48) * h)) + int(bbox_shift)
+        side = int(round(max(bw, bh) * 1.14))
     half = side // 2
     x1 = max(0, cx - half)
     y1 = max(0, cy - half)
@@ -577,10 +591,13 @@ class MuseTalkRuntime:
         if repo_str not in sys.path:
             sys.path.insert(0, repo_str)
 
+        # Keep SD-VAE in FP32 to prevent FP16 decode overflow / grey desaturation artifacts
+        # while running UNet & Whisper in FP16 for high GPU throughput.
+        self.vae_dtype = torch.float32
         self.vae = AutoencoderKL.from_pretrained(
             str(paths["vae_dir"]),
             local_files_only=True,
-        ).to(device=self.device, dtype=self.dtype)
+        ).to(device=self.device, dtype=self.vae_dtype)
         self.vae.eval()
 
         self.whisper = WhisperModel.from_pretrained(
@@ -589,11 +606,11 @@ class MuseTalkRuntime:
         ).to(device=self.device, dtype=self.dtype)
         self.whisper.eval()
 
-        # Load MuseTalk v1.5 UNet directly from pre-cached volume in FP16 (no external download).
+        # Load MuseTalk v1.5 UNet directly from pre-cached volume in FP16 (strict key check).
         unet_config = json.loads(paths["config_path"].read_text(encoding="utf-8"))
         self.unet = UNet2DConditionModel(**unet_config)
         state = torch.load(str(paths["unet_path"]), map_location="cpu", weights_only=True)
-        self.unet.load_state_dict(state)
+        self.unet.load_state_dict(state, strict=True)
         self.unet = self.unet.to(device=self.device, dtype=self.dtype)
         self.unet.eval()
 
@@ -696,6 +713,7 @@ class MuseTalkRuntime:
             return source_frames
 
         # Pre-encode source face latents (deduplicated for static host image plates).
+        vae_dtype = getattr(self, "vae_dtype", self.vae.dtype)
         latent_cache: dict[bytes, Any] = {}
         latents_seq: list[Any] = []
         for idx in range(num_frames):
@@ -705,31 +723,48 @@ class MuseTalkRuntime:
             cache_key = hashlib.blake2b(crop.tobytes(), digest_size=12).digest()
             cached_latent = latent_cache.get(cache_key)
             if cached_latent is None:
-                crop_t = torch.from_numpy(crop).permute(2, 0, 1).unsqueeze(0).to(self.device, dtype=self.dtype)
-                crop_t = (crop_t / 127.5) - 1.0
-                # Masked lower half + reference crop concatenated to 8-channel MuseTalk input.
-                masked_t = crop_t.clone()
-                masked_t[:, :, 128:, :] = 0.0
+                # Official MuseTalk v1.5 preprocess_img(half_mask=True):
+                # zero the lower half in [0, 1] BEFORE Normalize(0.5, 0.5), so the masked lower
+                # region is -1.0 (pure black), NEVER 0.0 (mid-grey #808080 which caused the grey mask!).
+                crop_01 = torch.from_numpy(crop).permute(2, 0, 1).unsqueeze(0).to(self.device, dtype=vae_dtype) / 255.0
+                crop_t = crop_01 * 2.0 - 1.0
+                masked_01 = crop_01.clone()
+                masked_01[:, :, 128:, :] = 0.0
+                masked_t = masked_01 * 2.0 - 1.0
                 with torch.inference_mode():
                     ref_lat = self.vae.encode(crop_t).latent_dist.mode() * self.vae.config.scaling_factor
                     mask_lat = self.vae.encode(masked_t).latent_dist.mode() * self.vae.config.scaling_factor
-                cached_latent = torch.cat([mask_lat, ref_lat], dim=1)
+                cached_latent = torch.cat([mask_lat, ref_lat], dim=1).to(dtype=self.dtype)
                 latent_cache[cache_key] = cached_latent
             latents_seq.append(cached_latent)
 
+        diag_idx = num_frames // 2
         out_frames: list[Any] = []
         with torch.inference_mode():
             for start in range(0, num_frames, batch_size):
                 end = min(num_frames, start + batch_size)
-                latent_batch = torch.cat(latents_seq[start:end], dim=0)
+                latent_batch = torch.cat(latents_seq[start:end], dim=0).to(device=self.device, dtype=self.dtype)
                 whisper_batch = torch.stack(list(whisper_chunks[start:end]), dim=0).to(self.device, dtype=self.dtype)
                 audio_feat = self.pe(whisper_batch)
                 pred_latents = self.unet(latent_batch, self.timesteps, encoder_hidden_states=audio_feat).sample
-                decoded = self.vae.decode((pred_latents / self.vae.config.scaling_factor).to(self.vae.dtype)).sample
-                decoded = ((decoded / 2.0 + 0.5).clamp(0.0, 1.0) * 255.0).permute(0, 2, 3, 1).to(torch.uint8).cpu().numpy()
+                if not torch.isfinite(pred_latents).all():
+                    raise RuntimeError("MuseTalk UNet produced non-finite latents.")
+                decoded = self.vae.decode((pred_latents.to(dtype=vae_dtype) / self.vae.config.scaling_factor)).sample
+                decoded = ((decoded / 2.0 + 0.5).clamp(0.0, 1.0) * 255.0).permute(0, 2, 3, 1).round().to(torch.uint8).cpu().numpy()
                 for offset, pred_rgb in enumerate(decoded):
                     idx = start + offset
                     blended = blend_lipsync_face(source_frames[idx], pred_rgb, bboxes[idx])
+                    if idx == diag_idx:
+                        upper_rgb = pred_rgb[64:120, 64:192].astype(np.float32)
+                        lower_rgb = pred_rgb[140:220, 64:192].astype(np.float32)
+                        w_std = float(whisper_batch[offset].float().std().item())
+                        print(
+                            f"[musetalk:diag] frame={idx}/{num_frames} whisper_std={w_std:.4f} "
+                            f"pred_upper_rgb={[round(float(v), 1) for v in upper_rgb.mean(axis=(0, 1))]} "
+                            f"pred_lower_rgb={[round(float(v), 1) for v in lower_rgb.mean(axis=(0, 1))]} "
+                            f"pred_lower_std={float(lower_rgb.std()):.1f}",
+                            flush=True,
+                        )
                     out_frames.append(blended)
 
         # Pad tail cleanly if source had 1 extra frame due to rounding.

@@ -24,15 +24,16 @@ FILES = {
     "kokoro-v1.0.fp16.onnx": ("f3a290d384fbb27966d462905c71a46cef9e5fd00516b40df32a0b4afe77ac96", 120_000_000),
     "voices-v1.0.bin": ("bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d", 20_000_000),
 }
-DEFAULT_VOICE = "am_michael"
-DEFAULT_SPEED = 1.0
-SENTENCE_PAUSE = 0.23
-CLAUSE_PAUSE = 0.085
-FRAGMENT_PAUSE = 0.07
-VOICE_PROFILE = "studio-natural-v5"
+DEFAULT_VOICE = "bm_george"
+DEFAULT_SPEED = 1.08
+SENTENCE_PAUSE = 0.21
+CLAUSE_PAUSE = 0.08
+FRAGMENT_PAUSE = 0.065
+VOICE_PROFILE = "studio-broadcast-v6"
 VOICE_ALLOWLIST = {
     "af_heart", "af_bella", "af_sarah", "af_nicole", "af_aoede", "af_kore",
-    "am_michael", "am_fenrir", "am_puck", "bf_emma", "bf_isabella", "bm_george",
+    "am_michael", "am_fenrir", "am_puck",
+    "bf_emma", "bf_isabella", "bm_george", "bm_daniel",
 }
 ROOT = Path(os.getenv("STUDIO_KOKORO_MODEL_DIR", ".kokoro-models")).expanduser()
 MAX_FRAGMENT_WORDS = 58
@@ -237,14 +238,17 @@ def generate(text: str, wav: Path, voice: str = DEFAULT_VOICE,
         spoken.append(audio)
         elapsed += fragment_seconds
     joined = np.concatenate(spoken)
-    # Remove a small DC offset before PCM conversion; use symmetric endpoint
-    # ramps to avoid clicks from abrupt changes at the scene boundaries.
+    # Remove a small DC offset before PCM conversion; use smooth raised-cosine 12ms
+    # endpoint ramps to eliminate clicks/pops at silence and turn/scene boundaries.
     joined -= np.mean(joined, dtype=np.float64)
     ramp = min(int(sample_rate * .012), len(joined) // 2)
-    if ramp:
-        fade = np.linspace(0, 1, ramp, dtype=np.float32)
+    if ramp > 1:
+        t_ramp = np.linspace(0.0, 1.0, ramp, dtype=np.float32)
+        fade = (0.5 - 0.5 * np.cos(np.pi * t_ramp)).astype(np.float32)
         joined[:ramp] *= fade
         joined[-ramp:] *= fade[::-1]
+        joined[0] = 0.0
+        joined[-1] = 0.0
     # Scale over-range speech as a unit before PCM conversion to preserve peaks.
     peak = float(np.max(np.abs(joined)))
     if peak > .92:

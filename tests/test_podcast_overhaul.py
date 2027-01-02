@@ -305,5 +305,100 @@ class Phase4VisualDirectorTests(unittest.TestCase):
                 self.assertEqual(im.size, (748, 410))
 
 
+class BroadcastPolishPassTests(unittest.TestCase):
+    def test_fix1_musetalk_uses_black_mask_and_fp32_vae(self) -> None:
+        mt_src = (ROOT / "modal_worker/musetalk_engine.py").read_text(encoding="utf-8")
+        self.assertIn("masked_01[:, :, 128:, :] = 0.0", mt_src)
+        self.assertIn("masked_t = masked_01 * 2.0 - 1.0", mt_src)
+        self.assertNotIn("masked_t[:, :, 128:, :] = 0.0", mt_src)
+        self.assertIn("self.vae_dtype = torch.float32", mt_src)
+
+    def test_fix2_speaker_slide_layout_zero_host_overlap_and_contiguous_timeline(self) -> None:
+        from studio_podcast import direct_cameras_from_turns, rects_overlap
+
+        # 16:9 Speaker + Slide: speaker occupies left third, diagram occupies right ~58% with ZERO overlap.
+        host_a = _cutout(ROOT / "public/assets/avatars/user_host_avatar.jpg")
+        geom_a = broadcast_layout_geometry(1920, 1080, "showcase_panel", "host_a")
+        rect_a = host_slot_rect((1920, 1080), host_a.size, "host_a_ots_left", "host_a")
+        self.assertIsNotNone(rect_a)
+        assert rect_a is not None
+        self.assertFalse(rects_overlap(rect_a, geom_a["panel"]), f"Host A overlaps showcase diagram: {rect_a} vs {geom_a['panel']}")
+        self.assertIsNone(host_slot_rect((1920, 1080), host_a.size, "host_a_ots_left", "host_b"))
+
+        geom_b = broadcast_layout_geometry(1920, 1080, "showcase_panel", "host_b")
+        rect_b = host_slot_rect((1920, 1080), host_a.size, "host_b_ots_right", "host_b")
+        self.assertIsNotNone(rect_b)
+        assert rect_b is not None
+        self.assertFalse(rects_overlap(rect_b, geom_b["panel"]), f"Host B overlaps showcase diagram: {rect_b} vs {geom_b['panel']}")
+        self.assertIsNone(host_slot_rect((1920, 1080), host_a.size, "host_b_ots_right", "host_a"))
+
+        # Strict contiguous zero-drift timeline partition: showcase_panel window ALWAYS maps to OTS plate.
+        timeline = {
+            "turns": [
+                {"index": 1, "speaker": "host_a", "start_sec": 0.0, "end_sec": 6.0, "rms_peak": 0.3},
+                {"index": 2, "speaker": "host_b", "start_sec": 5.8, "end_sec": 12.0, "rms_peak": 0.3},
+                {"index": 3, "speaker": "host_a", "start_sec": 11.82, "end_sec": 22.0, "rms_peak": 0.35},
+                {"index": 4, "speaker": "host_b", "start_sec": 21.8, "end_sec": 28.0, "rms_peak": 0.3},
+            ]
+        }
+        cutaways = [
+            {"start": 12.07, "end": 21.85, "display_mode": "showcase_panel", "speaker": "host_a", "source": "verified_asset"},
+        ]
+        cams = direct_cameras_from_turns(timeline, duration=28.0, ratio="16:9", cutaways=cutaways)
+        self.assertAlmostEqual(cams[0]["start"], 0.0, places=4)
+        self.assertAlmostEqual(cams[-1]["end"], 28.0, places=4)
+        for prev, nxt in zip(cams, cams[1:]):
+            self.assertAlmostEqual(prev["end"], nxt["start"], places=4, msg=f"Timeline gap/overlap: {prev} -> {nxt}")
+        # Every millisecond inside [12.07, 21.85] must be on host_a_ots_left (never wide!).
+        for seg in cams:
+            if seg["end"] > 12.07 and seg["start"] < 21.85:
+                self.assertEqual(seg["camera"], "host_a_ots_left")
+
+    def test_fix4_global_posh_voices_and_zero_clipping_broadcast_master(self) -> None:
+        from studio_audio_master import broadcast_voice_polish_filters, measure_audio_mastering_metrics
+        from studio_kokoro import DEFAULT_SPEED, DEFAULT_VOICE, VOICE_ALLOWLIST
+
+        self.assertEqual(DEFAULT_VOICE, "bm_george")
+        self.assertEqual(DEFAULT_HOST_A_VOICE, "bm_george")
+        self.assertEqual(DEFAULT_HOST_B_VOICE, "bf_emma")
+        self.assertIn("bm_daniel", VOICE_ALLOWLIST)
+        self.assertAlmostEqual(DEFAULT_SPEED, 1.08, places=2)
+
+        chain = ",".join(broadcast_voice_polish_filters())
+        for expected in ("highpass=f=75", "equalizer=f=180", "equalizer=f=3200", "equalizer=f=6800", "acompressor=", "alimiter=limit=-1.5dB", "loudnorm=I=-16:TP=-1.5:LRA=9"):
+            self.assertIn(expected, chain)
+
+        turns = parse_podcast_dialogue(ASPIRIN_SCRIPT_CLEAN)
+        with tempfile.TemporaryDirectory() as tmp:
+            synth = synthesize_dual_host_turns(turns[:4], Path(tmp), synthesizer=_fake_kokoro, audio_mastering=True)
+            metrics = measure_audio_mastering_metrics(Path(synth["master_audio"]))
+            self.assertEqual(metrics["clipped_samples"], 0, f"Master audio clipped: {metrics}")
+            self.assertLessEqual(metrics["true_peak_dbfs"], -1.0, f"Peak exceeded -1.0 dBFS: {metrics}")
+            self.assertTrue(-19.5 <= metrics["integrated_lufs"] <= -13.5, f"LUFS out of broadcast window: {metrics}")
+
+    def test_fix5_mandatory_welcome_and_topic_overview_in_brain_and_generators(self) -> None:
+        brain = (ROOT / "JARVIS_BRAIN.md").read_text(encoding="utf-8")
+        orch = (ROOT / "jarvis/orchestrator.py").read_text(encoding="utf-8")
+        research = (ROOT / "src/lib/studio-research.ts").read_text(encoding="utf-8")
+        for label, doc in (("JARVIS_BRAIN.md", brain), ("jarvis/orchestrator.py", orch), ("src/lib/studio-research.ts", research)):
+            self.assertIn("Warm Natural Welcome", doc, f"Missing Step 1 welcome rule in {label}")
+            self.assertIn("Clear Topic Overview", doc, f"Missing Step 2 topic overview rule in {label}")
+            self.assertIn("LenxiQ", doc, f"Missing LenxiQ welcome anchor in {label}")
+
+        welcome_script = """
+HOST_A: Welcome back to LenxiQ! Good to be back in the studio with you today.
+HOST_B: Great to be here! Today we are unpacking one of the highest-yield pharmacology traps on MBBS exams: why low-dose aspirin protects the heart better than high doses.
+HOST_A: Exactly — in the next couple of minutes we'll cover platelet COX-1 acetylation, why platelets cannot regenerate enzymes, and the classic ibuprofen timing trap. Let's dive right in.
+HOST_B: [interrupt] Wait, pause — shouldn't a bigger aspirin dose block clotting even harder?
+HOST_A: Aspirin irreversibly acetylates COX-1 inside platelets, shutting down thromboxane A2 synthesis for their entire 7 to 10 day lifespan.
+""".strip()
+        turns = parse_podcast_dialogue(welcome_script)
+        self.assertEqual(len(turns), 5)
+        self.assertIn("Welcome back to LenxiQ", turns[0]["text"])
+        self.assertIn("Today we are unpacking", turns[1]["text"])
+        for t in turns:
+            assert_zero_speaker_leak(t["text"], context="welcome_flow_test", auto_clean=False)
+
+
 if __name__ == "__main__":
     unittest.main()

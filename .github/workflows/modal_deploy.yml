@@ -102,7 +102,16 @@ jobs:
           set +x
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
           python -m pip install --disable-pip-version-check -q boto3 requests pillow numpy
-          python scripts/smoke-musetalk.py
+          python scripts/smoke-musetalk.py --save-compare smoke_musetalk_compare.png
+
+      - name: Upload MuseTalk smoke visual check frame
+        if: always() && inputs.action == 'smoke_musetalk'
+        uses: actions/upload-artifact@v4
+        with:
+          name: musetalk-smoke-visual-check
+          path: smoke_musetalk_compare.png
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Benchmark L40S
         if: inputs.action == 'benchmark'

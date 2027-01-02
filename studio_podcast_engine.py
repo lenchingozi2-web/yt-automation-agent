@@ -20,21 +20,22 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
-from studio_kokoro import VOICE_ALLOWLIST
+from studio_audio_master import broadcast_voice_polish_filters, ffmpeg_resample_48k_filter, measure_audio_mastering_metrics
+from studio_kokoro import VOICE_ALLOWLIST, speech_speed as kokoro_speech_speed
 
-DEFAULT_HOST_A_VOICE = "am_michael"
-DEFAULT_HOST_B_VOICE = "af_heart"
+DEFAULT_HOST_A_VOICE = "bm_george"
+DEFAULT_HOST_B_VOICE = "bf_emma"
 
-MALE_KOKORO_VOICES: tuple[str, ...] = ("am_michael", "am_fenrir", "am_puck", "bm_george")
+MALE_KOKORO_VOICES: tuple[str, ...] = ("bm_george", "bm_daniel", "am_michael", "am_fenrir", "am_puck")
 FEMALE_KOKORO_VOICES: tuple[str, ...] = (
+    "bf_emma",
     "af_heart",
+    "bf_isabella",
     "af_bella",
     "af_sarah",
     "af_nicole",
     "af_aoede",
     "af_kore",
-    "bf_emma",
-    "bf_isabella",
 )
 
 VALID_DISPLAY_MODES: frozenset[str] = frozenset({"showcase_panel", "popup_callout", "detail_pip"})
@@ -522,6 +523,24 @@ def _resample_linear(samples: np.ndarray, src_rate: int, dst_rate: int) -> np.nd
     return np.interp(x_new, x_old, samples).astype(np.float32)
 
 
+def _apply_micro_fades(samples: np.ndarray, sample_rate: int, fade_ms: float = 12.0) -> np.ndarray:
+    """Apply smooth raised-cosine 12ms micro fade-in/fade-out to kill turn-boundary clicks/pops."""
+    if samples.size < 4 or sample_rate <= 0:
+        return samples
+    out = samples.astype(np.float32, copy=True)
+    # Remove any slight DC bias before fade
+    out -= float(np.mean(out, dtype=np.float64))
+    ramp = min(int(round(sample_rate * (fade_ms / 1000.0))), out.size // 2)
+    if ramp > 1:
+        t = np.linspace(0.0, 1.0, ramp, dtype=np.float32)
+        curve = (0.5 - 0.5 * np.cos(np.pi * t)).astype(np.float32)
+        out[:ramp] *= curve
+        out[-ramp:] *= curve[::-1]
+        out[0] = 0.0
+        out[-1] = 0.0
+    return out
+
+
 def _turn_energy_stats(samples: np.ndarray, sample_rate: int, fps: int = 30) -> tuple[float, float, list[float]]:
     if samples.size == 0 or sample_rate <= 0:
         return 0.0, 0.0, []
@@ -728,6 +747,8 @@ def synthesize_dual_host_turns(
             target_rate = src_rate
         elif src_rate != target_rate:
             samples = _resample_linear(samples, src_rate, target_rate)
+        # Apply 12ms micro fade-in/fade-out on every turn before overlap mixing/concatenation.
+        samples = _apply_micro_fades(samples, target_rate, fade_ms=12.0)
 
         rms_mean, rms_peak, energy_curve = _turn_energy_stats(samples, target_rate, fps=30)
         prepared.append({
@@ -823,8 +844,8 @@ def synthesize_dual_host_turns(
             "word_timings": shifted_words,
         })
     peak = float(np.max(np.abs(joined))) if joined.size else 0.0
-    if peak > 0.94:
-        joined = joined * (0.94 / peak)
+    if peak > 0.88:
+        joined = joined * (0.88 / peak)
 
     raw_master = work_dir / "podcast_raw_master.wav"
     with wave.open(str(raw_master), "wb") as out_wf:
@@ -835,14 +856,16 @@ def synthesize_dual_host_turns(
 
     total_duration = round(joined.size / float(target_rate), 4)
     master_wav = work_dir / "podcast_master.wav"
+    resample_48k = ffmpeg_resample_48k_filter()
 
     if bed_audio and bed_audio.is_file():
-        norm_step = ",loudnorm=I=-14:TP=-1.5:LRA=11" if audio_mastering else ""
+        vox_polish = ",".join(broadcast_voice_polish_filters(include_resample=True, include_limiter=True, include_loudnorm=False)) if audio_mastering else resample_48k
+        bus_final = ",alimiter=limit=-1.5dB:attack=5:release=50:level=0,loudnorm=I=-16:TP=-1.5:LRA=9" if audio_mastering else ""
         fc = (
-            "[0:a]highpass=f=65,lowpass=f=19000,aresample=48000,aformat=channel_layouts=stereo,asplit=2[vox_mix][vox_sc];"
-            "[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=-24dB[bed];"
+            f"[0:a]{vox_polish},aformat=channel_layouts=stereo,asplit=2[vox_mix][vox_sc];"
+            f"[1:a]{resample_48k},aformat=channel_layouts=stereo,volume=-24dB[bed];"
             "[bed][vox_sc]sidechaincompress=threshold=0.02:ratio=10:attack=25:release=650[bed_duck];"
-            f"[vox_mix][bed_duck]amix=inputs=2:duration=first:normalize=0{norm_step}[aout]"
+            f"[vox_mix][bed_duck]amix=inputs=2:duration=first:normalize=0{bus_final}[aout]"
         )
         subprocess.run(
             [
@@ -859,7 +882,7 @@ def synthesize_dual_host_turns(
             timeout=max(120, round(total_duration * 6)),
         )
     else:
-        af = "highpass=f=65,lowpass=f=19000,aresample=48000,loudnorm=I=-14:TP=-1.5:LRA=11" if audio_mastering else "aresample=48000"
+        af = ",".join(broadcast_voice_polish_filters(include_resample=True, include_limiter=True, include_loudnorm=True)) if audio_mastering else resample_48k
         subprocess.run(
             [
                 "ffmpeg", "-y", "-v", "error",
@@ -870,6 +893,22 @@ def synthesize_dual_host_turns(
             ],
             check=True,
             timeout=max(120, round(total_duration * 5)),
+        )
+
+    master_metrics: dict[str, Any] = {}
+    if audio_mastering:
+        try:
+            master_metrics = measure_audio_mastering_metrics(master_wav)
+        except Exception:
+            master_metrics = {}
+    cur_speed = kokoro_speech_speed()
+    if master_metrics:
+        print(
+            f"[podcast:audio] lufs={master_metrics.get('integrated_lufs')} "
+            f"true_peak_dbfs={master_metrics.get('true_peak_dbfs')} "
+            f"clipped={master_metrics.get('clipped_samples')} "
+            f"voices={voice_a}+{voice_b} speed={cur_speed:.2f}",
+            flush=True,
         )
 
     host_a_turns = [t for t in timeline_turns if t["speaker"] == "host_a"]
@@ -910,6 +949,8 @@ def synthesize_dual_host_turns(
             "host_b": {"name": host_b_name, "voice": voice_b},
         },
         "speaker_stats": speaker_stats,
+        "audio_metrics": master_metrics,
+        "speech_speed": cur_speed,
         "turns": timeline_turns,
     }
     timeline_path = work_dir / "turns_timeline.json"

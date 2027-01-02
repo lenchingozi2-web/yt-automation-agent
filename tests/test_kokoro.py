@@ -95,8 +95,8 @@ class LocalKokoroTests(unittest.TestCase):
             self.assertEqual(read_phonemes(second), marks)
 
     def test_faster_voice_settings_invalidate_previous_audio_cache(self):
-        self.assertAlmostEqual(speech_speed(), 1.0, places=2)
-        self.assertIn("speed=1.000", voice_profile())
+        self.assertAlmostEqual(speech_speed(), 1.08, places=2)
+        self.assertIn("speed=1.080", voice_profile())
         model = FakeKokoro()
         scene = {"scene_number": 18, "narration": "A slightly faster but consistent narrator.", "format": "16:9"}
         with tempfile.TemporaryDirectory() as tmp, patch("studio_kokoro._model", return_value=model):
