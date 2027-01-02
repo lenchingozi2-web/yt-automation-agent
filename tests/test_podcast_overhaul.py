@@ -269,6 +269,21 @@ class Phase4VisualDirectorTests(unittest.TestCase):
         self.assertEqual(by_turn[6]["fallback_mode"], "studio_only")  # Hold on question
         self.assertEqual(by_turn[8]["fallback_mode"], "studio_only")  # Ohhh, that clicks
 
+        # Regression guard: "Wait, pause — that always felt completely backwards to me! Shouldn't a bigger dose block clotting even harder?"
+        reg_res = resolve_podcast_cutaways(
+            [{
+                "index": 1,
+                "speaker": "host_b",
+                "start_sec": 0.0,
+                "end_sec": 6.5,
+                "text": "Wait, pause — that always felt completely backwards to me! Shouldn't a bigger dose block clotting even harder?",
+            }],
+            [],
+            cutaway_mode="verified_and_pixabay",
+        )
+        self.assertEqual(reg_res["decisions"][0]["fallback_mode"], "studio_only")
+        self.assertEqual(reg_res["cutaways"], [])
+
         # (c) Mechanism / exam contrast beats produce valid distilled editorial graphics (ZERO raw dialogue/filler)
         cards = [c for c in res["cutaways"] if c["source"] == "concept_card"]
         self.assertGreaterEqual(len(cards), 2)

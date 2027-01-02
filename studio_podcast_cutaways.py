@@ -49,7 +49,7 @@ _SPECIFIC_MEDICAL_RE = re.compile(
 )
 
 
-# Generic tokens that alone can never justify a visual match (the classic "cell"/"blood" trap).
+# Generic & conversational tokens that alone can never justify a visual match or card headline.
 _GENERIC_SUBJECT_TOKENS: frozenset[str] = frozenset({
     "cell", "cells", "blood", "tissue", "level", "levels", "pathway", "patient", "body",
     "work", "works", "block", "blocks", "blocked", "effect", "effects", "drug", "drugs",
@@ -57,6 +57,12 @@ _GENERIC_SUBJECT_TOKENS: frozenset[str] = frozenset({
     "vessel", "vessels", "protein", "enzyme", "receptor", "membrane", "acid", "organ",
     "system", "factor", "mechanism", "process", "response", "change", "rate", "time",
     "exam", "question", "trap", "student", "point", "thing", "way", "part", "type",
+    "wait", "pause", "always", "alway", "felt", "feel", "backwards", "backward",
+    "completely", "harder", "bigger", "smaller", "better", "worse", "think", "thought",
+    "know", "mean", "literally", "basically", "actually", "totally", "honestly",
+    "seriously", "look", "listen", "remember", "never", "every", "single", "year",
+    "wild", "crazy", "weird", "shouldn", "doesn", "didn", "won", "can", "could",
+    "would", "might", "going", "want", "need", "right", "exact", "exactly", "click",
 })
 
 _ORGAN_SYSTEM_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -119,8 +125,8 @@ _BANTER_FILLER_RE = re.compile(
 
 _CONVERSATIONAL_CARD_REJECT_RE = re.compile(
     r"(?:\bHOST[_\s-]?[AB]\b|\bHost[\s-][AB]\b|\[\s*(?:interrupt|backchannel|overlap|pause|laughs?)\s*\]|"
-    r"^(?:yes|yeah|mhm|wait|pause|hold on|right|exactly|oh+|wow|okay|so|well|hey|listen|look)\b[!,.\s]*$|"
-    r"\b(?:i\s+literally|you\s+know|let's\s+talk|i\s+got\s+burned|wait,\s*pause|hold\s+on)\b)",
+    r"^(?:yes|yeah|mhm|wait|pause|hold\s+on|right|exactly|oh+|wow|okay|so|well|hey|listen|look)\b|"
+    r"\b(?:i\s+literally|you\s+know|let's\s+talk|i\s+got\s+burned|wait,\s*pause|hold\s+on|felt\s+completely)\b)",
     re.IGNORECASE,
 )
 
@@ -145,17 +151,25 @@ def _is_banter_or_question_beat(text: str, required_stems: Sequence[str]) -> boo
     # Short volleys, reactions, and backchannels NEVER get cards.
     if len(words) < (8 if specific_med else 12):
         return True
-    # Pure question beats without a substantive declarative explanation stay on studio hosts.
+    # Conversational interruptions ending in a question are ALWAYS banter/questions (studio_only).
+    if _BANTER_FILLER_RE.match(clean) and clean.endswith("?"):
+        return True
+    # Pure question beats without a substantive non-conversational declarative teaching sentence stay on studio hosts.
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean) if s.strip()]
-    declarative = [s for s in sentences if not s.endswith("?") and len(s.split()) >= 7]
+    declarative = [
+        s for s in sentences
+        if not s.endswith("?")
+        and len(s.split()) >= 7
+        and not _BANTER_FILLER_RE.match(s)
+        and not re.search(r"\b(?:i|i'm|me|my|you|your)\b", s, re.IGNORECASE)
+    ]
     if clean.endswith("?") and not declarative:
         return True
     # Must contain concrete medical teaching mechanism or specific anatomy/pathology concepts.
-    has_mech = bool(_MECHANISM_SIGNAL_RE.search(clean)) or is_specific_medical_concept(clean)
+    has_mech = bool(_MECHANISM_SIGNAL_RE.search(clean)) or specific_med
     if not has_mech or len(required_stems) < 2:
         return True
-    # If every declarative sentence is short conversational banter, keep studio_only.
-    if declarative and all(_BANTER_FILLER_RE.match(s) and len(s.split()) < 10 for s in declarative):
+    if not declarative and len(words) < 18:
         return True
     return False
 
