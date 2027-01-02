@@ -2512,18 +2512,19 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
             else "Rendering Podcast Studio hosts & broadcast cutaways"
         ),
     )
-    # Permanent 480p Wan2.2 host loops are DISABLED by default: 480p diffusion warps human
-    # eyes and creates erratic torso fidgeting. Composite crisp full-res studio portraits
-    # directly onto the unified 16:9 dark room + GFPGAN-restored MuseTalk v1.5 lip-sync.
+    # Permanent 720p GFPGAN-polished waist-up seated host loops (R2 podcast-assets/host-loops-v2/)
+    # provide natural hand gestures, shoulder breathing, and crisp untouched eyes; Ditto TalkingHead
+    # runs in native video-avatar mode on top so moving hands/body + calmed lip-sync render together.
+    # Falls back cleanly to crisp static studio portraits if R2 loops are unreachable or opted out.
     host_loops: dict[str, dict[str, Path]] | None = None
-    if details.get("use_legacy_wan_loops") is True:
+    if details.get("disable_host_loops_v2") is not True:
         try:
             downloaded_loops: dict[str, dict[str, Path]] = {}
             for speaker_key in ("host_a", "host_b"):
                 entry: dict[str, Path] = {}
-                for kind, loop_name in (("listening", f"{speaker_key}_listening"), ("speaking", f"{speaker_key}_speaking_base")):
+                for kind, loop_name in (("listening", f"{speaker_key}_listening_body"), ("speaking", f"{speaker_key}_speaking_body")):
                     try:
-                        loop_file = r2_download_asset(f"podcast-assets/host-loops/{loop_name}.mp4", directory)
+                        loop_file = r2_download_asset(f"podcast-assets/host-loops-v2/{loop_name}.mp4", directory)
                         if loop_file is not None and Path(loop_file).is_file():
                             entry[kind] = Path(loop_file)
                     except Exception:
@@ -2532,11 +2533,14 @@ def process_podcast(video: dict[str, Any], supabase, directory: Path, details: d
                     downloaded_loops[speaker_key] = entry
             host_loops = downloaded_loops or None
             if host_loops:
-                print(f"[podcast:loops] loaded legacy opt-in host loops for {sorted(host_loops)}", flush=True)
-        except Exception:
+                print(f"[podcast:loops] loaded 720p host-loops-v2 for {sorted(host_loops)}", flush=True)
+            else:
+                print("[podcast:studio] host-loops-v2 unavailable in R2; falling back to static studio portraits", flush=True)
+        except Exception as loop_dl_err:
+            print(f"[podcast:studio] host-loops-v2 load skipped ({loop_dl_err}); falling back to static studio portraits", flush=True)
             host_loops = None
     else:
-        print("[podcast:studio] using crisp full-resolution studio portraits (480p Wan2.2 loops disabled)", flush=True)
+        print("[podcast:studio] host-loops-v2 disabled by job flag; using static studio portraits", flush=True)
 
     final = directory / "final_video.mp4"
     render_podcast_studio(

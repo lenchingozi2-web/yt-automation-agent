@@ -78,6 +78,12 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     if (next === "podcast") { setFormat("16:9"); setFormatChosen(false); }
     onWorkflowModeChange?.(next);
   }
+  function chooseScriptSource(next: "generate" | "paste") {
+    setMode(next);
+    if (workflowMode === "podcast" && !formatChosen) {
+      setFormat("16:9");
+    }
+  }
   const request = useRef<{ signature: string; id: string } | null>(null);
   function importTemplate(event: ChangeEvent<HTMLInputElement>) { const file = event.target.files?.[0]; if (!file) return; void file.text().then((text) => { const next = validateTemplate(JSON.parse(text)); setTemplates((current) => [next, ...current.filter((item) => item.name !== next.name)]); setTemplate(next); setClipAudioMode(next.clip_audio_mode); setCustomFillMode(normalizeCustomFillMode(undefined, next.footage_fill_mode)); }).catch(() => setPasteError("That template JSON could not be imported.")); event.target.value = ""; }
   function exportTemplate() { const url = URL.createObjectURL(new Blob([JSON.stringify(template, null, 2)], { type: "application/json" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = template.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".json"; anchor.click(); URL.revokeObjectURL(url); }
@@ -105,25 +111,29 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const seconds = mode === "generate" && !durationChosen ? durationFromBrief(prompt) ?? duration : duration || Math.round(Number(custom) * 60);
+    const resolvedFormat: Draft["format"] = podcastMode && !formatChosen ? "16:9" : format;
     if (mode === "paste") {
       if (importing) return;
       setImporting(true);
       try {
         const imported = parseFullScript(script, {
-          format, formatChosen, durationSeconds: durationChosen ? seconds : undefined,
+          format: resolvedFormat, formatChosen, durationSeconds: durationChosen ? seconds : undefined,
         });
         setPasteError("");
+        const importedFormat: Draft["format"] = podcastMode && !formatChosen && imported.drafts[0].format !== "9:16"
+          ? "16:9"
+          : imported.drafts[0].format;
         // Explicit JSON drafts already contain creator-selected visual searches.
         const customFields = customCreation ? { template, template_id: template.id, clip_audio_mode: clipAudioMode, footage_fill_mode: footageFillMode, custom_fill_mode: customFillMode } : {};
         const podcastFields = podcastMode ? { ...activePodcastSettings, show_captions: true } : {};
         const commonFields = { ...customFields, ...podcastFields, thumbnail_mode: thumbnailMode, custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, ai_cinema_mode: cinemaMode, ai_video_tier: aiTier, ai_strategy: aiStrategy, ai_style_bible: styleBible, ai_fallback_on_cap: fallbackOnCap, ai_include_presenter: includePresenter, ai_lipsync_enabled: cinemaMode && aiLipsyncEnabled };
-        if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit({ ...imported.drafts[0], ...commonFields }, imported.notes);
+        if (script.trim().startsWith("{") || script.trim().startsWith("[")) edit({ ...imported.drafts[0], ...commonFields, format: importedFormat }, imported.notes);
         else {
           try {
-            const prepared = await enrich({ ...imported.drafts[0], ...commonFields }, imported.notes);
-            edit({ ...commonFields, ...prepared.draft, thumbnail_mode: thumbnailMode }, prepared.notes);
+            const prepared = await enrich({ ...imported.drafts[0], ...commonFields, format: importedFormat }, imported.notes);
+            edit({ ...commonFields, ...prepared.draft, format: importedFormat, thumbnail_mode: thumbnailMode }, prepared.notes);
           } catch {
-            edit({ ...imported.drafts[0], ...commonFields }, [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
+            edit({ ...imported.drafts[0], ...commonFields, format: importedFormat }, [...imported.notes, "AI visual planning unavailable; review the contextual fallback searches."]);
           }
         }
       } catch (error) {
@@ -133,13 +143,14 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
     }
     const safeSeconds = cinemaMode ? Math.min(seconds, MAX_AI_CINEMA_SECONDS) : seconds;
     const needsReview = review || customCreation || cinemaMode || podcastMode;
-    const signature = JSON.stringify([prompt.trim(), safeSeconds, format, needsReview, customCreation, podcastMode, cinemaMode, customCreation ? template.name : "", customCreation ? clipAudioMode : "", customCreation ? customFillMode : "", aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter, aiLipsyncEnabled, thumbnailMode, podcastMode ? activePodcastSettings : null]);
+    const submitFormat: Draft["format"] = customCreation ? template.aspect_ratio : resolvedFormat;
+    const signature = JSON.stringify([prompt.trim(), safeSeconds, submitFormat, needsReview, customCreation, podcastMode, cinemaMode, customCreation ? template.name : "", customCreation ? clipAudioMode : "", customCreation ? customFillMode : "", aiTier, aiStrategy, styleBible, fallbackOnCap, includePresenter, aiLipsyncEnabled, thumbnailMode, podcastMode ? activePodcastSettings : null]);
     if (request.current?.signature !== signature) request.current = { signature, id: crypto.randomUUID() };
     const current = request.current;
     void generate(
       prompt.trim(),
       safeSeconds,
-      customCreation ? template.aspect_ratio : format,
+      submitFormat,
       needsReview,
       current.id,
       customCreation,
@@ -162,8 +173,8 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
       <div><h2 id="compose-title">Create a video</h2></div>
     </div>
     <div className="mode-switch" role="group" aria-label="Script source">
-      <button type="button" aria-pressed={mode === "generate"} onClick={() => setMode("generate")}><Sparkles size={16} /> Generate script</button>
-      <button type="button" aria-pressed={mode === "paste"} onClick={() => setMode("paste")}><FileText size={16} /> Paste full content</button>
+      <button type="button" aria-pressed={mode === "generate"} onClick={() => chooseScriptSource("generate")}><Sparkles size={16} /> Generate script</button>
+      <button type="button" aria-pressed={mode === "paste"} onClick={() => chooseScriptSource("paste")}><FileText size={16} /> Paste full content</button>
     </div>
     <fieldset className="creation-mode workflow-picker">
       <legend>Studio mode</legend>
@@ -314,7 +325,7 @@ export function Composer({ id, busy, disabled, generate, edit, enrich, onWorkflo
         {mode === "generate"
           ? <label className="checkbox"><input type="checkbox" checked={review} onChange={(event) => setReview(event.target.checked)} /> Review the script before rendering</label>
           : <button type="button" className="text-button" disabled={disabled} onClick={() => edit({
-              title: "New production", description: "", tags: [], format,
+              title: "New production", description: "", tags: [], format: podcastMode && !formatChosen ? "16:9" : format,
               thumbnail_mode: thumbnailMode,
               duration_seconds: duration || Math.round(Number(custom) * 60) || 180,
               custom_creation: customCreation || podcastMode, podcast_mode: podcastMode, avatar_mode: "off",

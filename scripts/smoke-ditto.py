@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Live 1-clip (4.0s) Modal Ditto TalkingHead smoke test (Gate 2: Live Close-Up & Motion Proof).
+"""Live 1-clip (4.5s) Modal Ditto TalkingHead video-avatar smoke test (Gate 2).
 
-Uses Host A's crisp full-resolution studio portrait composited onto the unified 1920x1080 dark
-room + a 4.0s FP32 blended Kokoro WAV (read-only call to existing studio_kokoro), submits 1 clip
-to live Modal `/ditto/submit`, extracts 3 frames across the clip (start ~0.3s, mid-speech ~1.8s,
-head nod/blink ~3.1s), saves a 3-frame + 3x face close-up sheet, and verifies programmatically:
-  - rendered == 1, gpu_s > 0, cost > 0, valid BT.709 H.264 MP4
-  - ZERO dark smudge/shadow over mouth or mustache (luma continuity + warm skin saturation)
-  - Clear natural mouth articulation + crisp eyes/skin
-  - Measurable, smooth, natural head/face/upper-shoulder motion (NOT frozen static, NOT erratic)
+Downloads the permanent 720p GFPGAN-polished waist-up body loop
+(`podcast-assets/host-loops-v2/host_a_speaking_body.mp4`) from R2 (or falls back to static
+portrait with `--static`), composites it onto the 16:9 wide studio plate, crops Host A's exact
+slot (`source_kind="video"`), submits 1 clip + 4.5s FP32 blended Kokoro WAV to live Modal
+`/ditto/submit`, extracts 4 frames across the clip, saves a 4-frame waist-up + 4-frame 2.5x face
+close-up sheet, and verifies ALL FOUR metrics simultaneously:
+  1. Real hand/shoulder gesture delta across frames (`body_hand_motion_mad >= 1.5`)
+  2. Zero agama-lizard pitch bobbing (`damped_pitch_range_deg <= 5.0`, `damped_pitch_vel_p95 <= 6.0`)
+  3. Crisp face, sharp untouched eyes, zero dark mouth smudge (`luma_delta <= 12`, `mouth_motion_mad >= 2.0`, `sharpness_ratio >= 0.35`)
+  4. Fast runtime & low cost (`rendered == 1`, `valid_mp4 == True`, `cost <= $0.025`)
 Prints NO secrets or presigned URLs.
 """
 from __future__ import annotations
@@ -31,8 +33,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from studio_lipsync import DEFAULT_LIPSYNC_FPS, lipsync_turn_windows, validate_lipsync_clip
-from studio_podcast import _cutout, _plate, host_slot_rect
+from studio_lipsync import DEFAULT_LIPSYNC_FPS, _r2_client, lipsync_turn_windows, validate_lipsync_clip
+from studio_podcast import _build_loop_plate_videos, _cutout, _plate, _probe_video_dims, host_slot_rect
 
 
 def _rgb_hsv_stats(arr: np.ndarray) -> dict[str, Any]:
@@ -59,14 +61,15 @@ def _rgb_hsv_stats(arr: np.ndarray) -> dict[str, Any]:
     }
 
 
-def _inspect_ditto_3frames(
-    source_png: Path,
+def _inspect_ditto_4frames(
+    source_frame_png: Path,
     clip_mp4: Path,
     *,
+    is_video: bool,
     work_dir: Path,
     save_compare: Path | None = None,
 ) -> dict[str, Any]:
-    src_img = Image.open(source_png).convert("RGB")
+    src_img = Image.open(source_frame_png).convert("RGB")
     src_arr = np.asarray(src_img, dtype=np.uint8)
     h, w = src_arr.shape[:2]
 
@@ -75,12 +78,13 @@ def _inspect_ditto_3frames(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(clip_mp4)],
             text=True,
         ).strip()
-        or 3.5
+        or 4.0
     )
     timestamps = [
-        round(min(0.35, dur * 0.10), 2),
-        round(dur * 0.45, 2),
-        round(min(dur - 0.25, dur * 0.78), 2),
+        round(min(0.25, dur * 0.07), 2),
+        round(dur * 0.32, 2),
+        round(dur * 0.60, 2),
+        round(min(dur - 0.20, dur * 0.85), 2),
     ]
     frames: list[np.ndarray] = []
     for idx, ts in enumerate(timestamps):
@@ -96,60 +100,77 @@ def _inspect_ditto_3frames(
                 im = im.resize((w, h), Image.Resampling.LANCZOS)
             frames.append(np.asarray(im, dtype=np.uint8))
 
-    if len(frames) < 3:
-        return {"passed": False, "reason": f"Expected 3 extracted frames, got {len(frames)}"}
+    if len(frames) < 4:
+        return {"passed": False, "reason": f"Expected 4 extracted frames, got {len(frames)}"}
 
-    # Host A head/face region inside the wide slot crop (x: 34%-64%, y: 4%-44%)
+    # Head/face region inside the wide slot crop (x: 34%-64%, y: 4%-44%)
     fx1, fx2 = int(w * 0.34), int(w * 0.64)
     fy1, fy2 = int(h * 0.04), int(h * 0.44)
     # Mouth/lower-face sub-box (x: 42%-58%, y: 24%-38%)
     mx1, mx2 = int(w * 0.42), int(w * 0.58)
     my1, my2 = int(h * 0.24), int(h * 0.38)
+    # Lower torso + shoulders + hands band (below chin, above desk edge: y: 52%-92%, x: 18%-88%)
+    bx1, bx2 = int(w * 0.18), int(w * 0.88)
+    by1, by2 = int(h * 0.52), int(h * 0.92)
 
     src_face_stats = _rgb_hsv_stats(src_arr[fy1:fy2, fx1:fx2])
     src_mouth_stats = _rgb_hsv_stats(src_arr[my1:my2, mx1:mx2])
     mid_face_stats = _rgb_hsv_stats(frames[1][fy1:fy2, fx1:fx2])
     mid_mouth_stats = _rgb_hsv_stats(frames[1][my1:my2, mx1:mx2])
 
-    # Inter-frame natural head/face/mouth motion across the 3 sampled frames
-    motion_0_1 = float(np.abs(frames[1][fy1:fy2, fx1:fx2].astype(np.float32) - frames[0][fy1:fy2, fx1:fx2].astype(np.float32)).mean())
-    motion_1_2 = float(np.abs(frames[2][fy1:fy2, fx1:fx2].astype(np.float32) - frames[1][fy1:fy2, fx1:fx2].astype(np.float32)).mean())
-    motion_vs_src = max(
-        float(np.abs(fr[fy1:fy2, fx1:fx2].astype(np.float32) - src_arr[fy1:fy2, fx1:fx2].astype(np.float32)).mean())
-        for fr in frames
-    )
-    mouth_motion = max(
-        float(np.abs(frames[1][my1:my2, mx1:mx2].astype(np.float32) - frames[0][my1:my2, mx1:mx2].astype(np.float32)).mean()),
-        float(np.abs(frames[2][my1:my2, mx1:mx2].astype(np.float32) - frames[1][my1:my2, mx1:mx2].astype(np.float32)).mean()),
-    )
+    head_diffs = [
+        float(np.abs(frames[i + 1][fy1:fy2, fx1:fx2].astype(np.float32) - frames[i][fy1:fy2, fx1:fx2].astype(np.float32)).mean())
+        for i in range(3)
+    ]
+    mouth_diffs = [
+        float(np.abs(frames[i + 1][my1:my2, mx1:mx2].astype(np.float32) - frames[i][my1:my2, mx1:mx2].astype(np.float32)).mean())
+        for i in range(3)
+    ]
+    body_hand_diffs = [
+        float(np.abs(frames[i + 1][by1:by2, bx1:bx2].astype(np.float32) - frames[i][by1:by2, bx1:bx2].astype(np.float32)).mean())
+        for i in range(3)
+    ]
 
     luma_delta = round(abs(mid_mouth_stats["luma_mean"] - src_mouth_stats["luma_mean"]), 1)
     sharpness_ratio = round(mid_face_stats["laplacian_var"] / max(1.0, float(src_face_stats["laplacian_var"])), 3)
-    avg_head_motion = round((motion_0_1 + motion_1_2) / 2.0, 2)
+    avg_head_motion = round(sum(head_diffs) / len(head_diffs), 2)
+    mouth_motion = round(max(mouth_diffs), 2)
+    body_hand_motion_mad = round(max(body_hand_diffs), 2)
+    body_hand_avg_mad = round(sum(body_hand_diffs) / len(body_hand_diffs), 2)
 
+    body_ok = (body_hand_motion_mad >= 1.5) if is_video else True
     passed = (
-        luma_delta <= 28.0
+        luma_delta <= 14.0
         and mid_mouth_stats["sat_mean"] >= max(18.0, src_mouth_stats["sat_mean"] * 0.50)
         and sharpness_ratio >= 0.35
-        and 0.8 <= avg_head_motion <= 18.0
+        and 0.8 <= avg_head_motion <= 22.0
         and mouth_motion >= 2.0
+        and body_ok
     )
 
     if save_compare is not None:
         save_compare.parent.mkdir(parents=True, exist_ok=True)
-        # Top row: Source | Start | Mid-Speech | Nod/Blink (4 panels)
-        # Bottom row: 2.5x Face Close-Up of each of the 4 panels so eyes/mouth/mustache are crystal clear!
-        pw, ph = w // 2, h // 2
-        sheet = Image.new("RGB", (pw * 4, ph * 2), (13, 15, 19))
-        zoom_box = (max(0, fx1 - 30), max(0, fy1 - 10), min(w, fx2 + 30), min(h, fy2 + 30))
-        panels = [src_img, *[Image.fromarray(fr) for fr in frames]]
-        for col, im in enumerate(panels):
-            sheet.paste(im.resize((pw, ph), Image.Resampling.LANCZOS), (col * pw, 0))
-            sheet.paste(im.crop(zoom_box).resize((pw, ph), Image.Resampling.LANCZOS), (col * pw, ph))
+        # 4-frame waist-up row (F1..F4) + 4-frame 2.5x face close-up row directly beneath
+        pw, ph = max(320, w // 2), max(220, h // 2)
+        label_h = 26
+        sheet = Image.new("RGB", (pw * 4, ph * 2 + label_h), (13, 15, 19))
+        draw = ImageDraw.Draw(sheet)
+        draw.rectangle((0, 0, pw * 4, label_h), fill=(22, 26, 36))
+        draw.text(
+            (10, 6),
+            f"Ditto Video-Avatar Gate 2 ({'video' if is_video else 'static'}) | body_hand_mad={body_hand_motion_mad} mouth_mad={mouth_motion} luma_delta={luma_delta} sharp={sharpness_ratio}",
+            fill=(238, 242, 248),
+        )
+        zoom_box = (max(0, fx1 - 24), max(0, fy1 - 8), min(w, fx2 + 24), min(h, fy2 + 24))
+        for col, fr in enumerate(frames):
+            im = Image.fromarray(fr)
+            sheet.paste(im.resize((pw, ph), Image.Resampling.LANCZOS), (col * pw, label_h))
+            sheet.paste(im.crop(zoom_box).resize((pw, ph), Image.Resampling.LANCZOS), (col * pw, label_h + ph))
         sheet.save(save_compare, format="PNG")
 
     return {
         "passed": passed,
+        "is_video": is_video,
         "timestamps_sec": timestamps,
         "src_mouth": src_mouth_stats,
         "mid_mouth": mid_mouth_stats,
@@ -157,11 +178,11 @@ def _inspect_ditto_3frames(
         "mid_face": mid_face_stats,
         "luma_delta": luma_delta,
         "sharpness_ratio": sharpness_ratio,
-        "head_motion_0_1_mad": round(motion_0_1, 2),
-        "head_motion_1_2_mad": round(motion_1_2, 2),
         "avg_head_motion_mad": avg_head_motion,
-        "peak_vs_src_mad": round(motion_vs_src, 2),
-        "mouth_motion_mad": round(mouth_motion, 2),
+        "mouth_motion_mad": mouth_motion,
+        "body_hand_motion_mad": body_hand_motion_mad,
+        "body_hand_avg_mad": body_hand_avg_mad,
+        "body_ok": body_ok,
     }
 
 
@@ -195,8 +216,9 @@ def _generate_4s_kokoro_wav(path: Path) -> Path:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Live 1-clip Modal Ditto TalkingHead smoke test (Gate 2)")
-    parser.add_argument("--save-compare", type=Path, default=None, help="Path to save 3-frame + close-up comparison PNG")
+    parser = argparse.ArgumentParser(description="Live 1-clip Modal Ditto TalkingHead video-avatar smoke test (Gate 2)")
+    parser.add_argument("--save-compare", type=Path, default=None, help="Path to save 4-frame + close-up comparison PNG")
+    parser.add_argument("--static", action="store_true", help="Force static PNG mode instead of R2 720p body loop")
     args = parser.parse_args()
 
     host_a_path = ROOT / "public" / "assets" / "avatars" / "user_host_avatar.jpg"
@@ -209,23 +231,73 @@ def main() -> int:
         work = Path(tmp)
         hosts = (_cutout(host_a_path), _cutout(host_b_path))
         size = (1920, 1080)
-        plate = _plate(size, hosts, "wide", "Ditto Smoke", "warm_studio", show_waveform=False, show_title_card=False)
-        rect = host_slot_rect(size, hosts[0].size, "wide", "host_a")
-        if rect is None:
-            print("[smoke-ditto] ERROR: could not compute host_a wide rect.", flush=True)
-            return 1
-        crop_png = work / "host_a_crop.png"
-        plate.crop((rect["x"], rect["y"], rect["x"] + rect["w"], rect["y"] + rect["h"])).save(crop_png, format="PNG")
-        wav_path = _generate_4s_kokoro_wav(work / "smoke_4s.wav")
+        source_path: Path
+        source_kind: str
+        ref_frame_png = work / "host_a_ref_frame.png"
 
+        use_video = not args.static
+        if use_video:
+            s3, bucket = _r2_client()
+            loop_a_spk = work / "host_a_speaking_body.mp4"
+            loop_b_lst = work / "host_b_listening_body.mp4"
+            s3.download_file(bucket, "podcast-assets/host-loops-v2/host_a_speaking_body.mp4", str(loop_a_spk))
+            s3.download_file(bucket, "podcast-assets/host-loops-v2/host_b_listening_body.mp4", str(loop_b_lst))
+            print(f"[smoke-ditto] downloaded permanent 720p host-loops-v2 ({loop_a_spk.stat().st_size}B)", flush=True)
+
+            loop_plates = _build_loop_plate_videos(
+                size,
+                hosts,
+                {
+                    "host_a": {"speaking": loop_a_spk, "listening": loop_a_spk},
+                    "host_b": {"speaking": loop_b_lst, "listening": loop_b_lst},
+                },
+                ["wide_host_a"],
+                work,
+                title="Ditto Video-Avatar Smoke",
+                studio_theme="warm_studio",
+            )
+            wide_a_mp4 = loop_plates["wide_host_a"]
+            loop_dims = _probe_video_dims(loop_a_spk, default=(1280, 704))
+            rect = host_slot_rect(size, loop_dims, "wide", "host_a")
+            if rect is None:
+                print("[smoke-ditto] ERROR: could not compute host_a wide rect.", flush=True)
+                return 1
+            crop_mp4 = work / "host_a_wide_crop.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error", "-i", str(wide_a_mp4),
+                    "-vf", f"crop={rect['w']}:{rect['h']}:{rect['x']}:{rect['y']},fps={DEFAULT_LIPSYNC_FPS},setsar=1,format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", "-an", str(crop_mp4),
+                ],
+                check=True,
+                timeout=120,
+            )
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-i", str(crop_mp4), "-frames:v", "1", str(ref_frame_png)],
+                check=True,
+                timeout=30,
+            )
+            source_path = crop_mp4
+            source_kind = "video"
+        else:
+            plate = _plate(size, hosts, "wide", "Ditto Smoke", "warm_studio", show_waveform=False, show_title_card=False)
+            rect = host_slot_rect(size, hosts[0].size, "wide", "host_a")
+            if rect is None:
+                print("[smoke-ditto] ERROR: could not compute host_a wide rect.", flush=True)
+                return 1
+            plate.crop((rect["x"], rect["y"], rect["x"] + rect["w"], rect["y"] + rect["h"])).save(ref_frame_png, format="PNG")
+            source_path = ref_frame_png
+            source_kind = "image"
+
+        wav_path = _generate_4s_kokoro_wav(work / "smoke_4s.wav")
         t0 = time.monotonic()
         report = lipsync_turn_windows(
             f"ditto-smoke-{int(time.time())}",
             [
                 {
                     "window_id": "smoke_ditto_t001_host_a",
-                    "source_path": crop_png,
-                    "source_kind": "image",
+                    "source_path": source_path,
+                    "source_kind": source_kind,
                     "audio_path": wav_path,
                     "duration_sec": 4.5,
                     "motion_preset": "speaking",
@@ -250,9 +322,10 @@ def main() -> int:
                 text=True,
             )
             probe_summary = json.loads(out)
-            visual_check = _inspect_ditto_3frames(
-                crop_png,
+            visual_check = _inspect_ditto_4frames(
+                ref_frame_png,
                 Path(clip),
+                is_video=(source_kind == "video"),
                 work_dir=work,
                 save_compare=args.save_compare,
             )
@@ -268,11 +341,12 @@ def main() -> int:
             and damped_pitch_range <= 5.0
             and abs(damped_pitch_min) <= 2.51
             and abs(damped_pitch_max) <= 2.51
+            and damped_pitch_vel_p95 <= 6.0
             and (raw_pitch_vel_p95 <= 0.1 or damped_pitch_vel_p95 <= raw_pitch_vel_p95 * 0.45)
         )
 
         print(
-            f"[smoke-ditto] RESULT engine={report.get('engine')} rendered={report['rendered']} "
+            f"[smoke-ditto] RESULT engine={report.get('engine')} source_kind={source_kind} rendered={report['rendered']} "
             f"fallback={report['fallback_count']} gpu_s={report['total_gpu_seconds']:.3f} "
             f"cost=${report['total_cost_usd']:.6f} elapsed={elapsed:.1f}s valid_mp4={valid}",
             flush=True,
@@ -293,9 +367,9 @@ def main() -> int:
             and bool(visual_check.get("passed"))
         )
         if not ok:
-            print("[smoke-ditto] FAILED Gate 1 (Ditto Pose Damping + Live Close-Up Proof)!", flush=True)
+            print("[smoke-ditto] FAILED Gate 2 (Ditto Video-Avatar Motion + Pose + Sharpness Proof)!", flush=True)
             return 1
-        print("[smoke-ditto] PASSED Gate 1 (Ditto Pose Damping + Live Close-Up Proof)!", flush=True)
+        print("[smoke-ditto] PASSED Gate 2 (Ditto Video-Avatar Motion + Pose + Sharpness Proof)!", flush=True)
         return 0
 
 

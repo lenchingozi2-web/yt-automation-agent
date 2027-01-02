@@ -316,7 +316,8 @@ class BroadcastPolishPassTests(unittest.TestCase):
         self.assertIn("GFPGAN_FIDELITY_WEIGHT = 0.55", mt_src)
         self.assertIn("upper_lock_y = int(round(bh * 0.48))", mt_src)
         worker_src = (ROOT / "worker.py").read_text(encoding="utf-8")
-        self.assertIn("use_legacy_wan_loops", worker_src)
+        self.assertIn("podcast-assets/host-loops-v2", worker_src)
+        self.assertIn("disable_host_loops_v2", worker_src)
 
     def test_fix2_speaker_slide_layout_zero_host_overlap_and_contiguous_timeline(self) -> None:
         from studio_podcast import direct_cameras_from_turns, rects_overlap
@@ -629,6 +630,89 @@ HOST_A: Aspirin irreversibly acetylates COX-1 inside platelets, shutting down th
         self.assertIn("Today we are unpacking", turns[1]["text"])
         for t in turns:
             assert_zero_speaker_leak(t["text"], context="welcome_flow_test", auto_clean=False)
+
+    def test_ditto_video_avatar_preset_and_desk_grounding_both_aspect_ratios(self) -> None:
+        import sys
+        import types
+        from unittest.mock import patch
+        import numpy as np
+        from studio_podcast import _desk_top_y, host_slot_rect
+
+        # 1. Verify Ditto native video-avatar mode keeps eyes untouched (drive_eye=False),
+        # preserves moving neck/shoulders (t_scale=0.0, use_d_keys={'exp': 1.0}), and damps pitch.
+        fake_modal = types.ModuleType("modal")
+        fake_modal.Volume = types.SimpleNamespace(from_name=lambda *a, **k: None)
+        fake_modal.Image = types.SimpleNamespace(
+            debian_slim=lambda **k: types.SimpleNamespace(
+                apt_install=lambda *a, **kw: types.SimpleNamespace(
+                    pip_install=lambda *a2, **kw2: types.SimpleNamespace(
+                        pip_install=lambda *a3, **kw3: object()
+                    )
+                )
+            )
+        )
+        with patch.dict(sys.modules, {"modal": fake_modal}):
+            sys.modules.pop("modal_worker.ditto_engine", None)
+            sys.modules.pop("modal_worker.musetalk_engine", None)
+            from modal_worker.ditto_engine import (
+                DITTO_VIDEO_POSE_DAMPING,
+                _build_effective_ditto_preset,
+                validate_ditto_job,
+            )
+            from modal_worker.musetalk_engine import blend_polished_face_full, parse_polish_submit_payload
+
+            v_preset, v_pose, fi, fo = _build_effective_ditto_preset("speaking", is_video=True)
+            self.assertEqual(v_preset["use_d_keys"], {"exp": 1.0})
+            self.assertFalse(v_preset["drive_eye"])
+            self.assertEqual(v_preset["fade_out_keys"], ("exp",))
+            self.assertEqual(v_pose["t_scale"], 0.0)
+            self.assertLessEqual(v_pose["pitch_clamp_deg"], 2.5)
+            self.assertEqual(v_pose["pitch_scale"], DITTO_VIDEO_POSE_DAMPING["speaking"]["pitch_scale"])
+            self.assertGreater(fi, 0)
+            self.assertGreater(fo, 0)
+
+            norm = validate_ditto_job({
+                "turn_id": "turn-1",
+                "source_url": "https://example.com/host_a_speaking_body.mp4",
+                "audio_url": "https://example.com/t1.wav",
+                "r2_put_url": "https://example.com/out.mp4",
+            })
+            self.assertEqual(norm["source_kind"], "video")
+
+            polish = parse_polish_submit_payload({
+                "jobs": [{
+                    "clip_id": "host_a_speaking_body",
+                    "source_url": "https://example.com/raw.mp4",
+                    "r2_put_url": "https://example.com/pol.mp4",
+                    "weight": 0.45,
+                }]
+            })
+            self.assertEqual(len(polish), 1)
+            self.assertAlmostEqual(polish[0]["weight"], 0.45)
+
+            base = np.full((128, 128, 3), 80, dtype=np.uint8)
+            restored = np.full((64, 64, 3), 120, dtype=np.uint8)
+            out_rgb = blend_polished_face_full(base, restored, (32, 32, 96, 96))
+            self.assertEqual(out_rgb.shape, base.shape)
+            # Outer perimeter outside bbox must stay 100% untouched (zero box seam)
+            self.assertTrue(np.array_equal(out_rgb[:28, :, :], base[:28, :, :]))
+
+        # 2. Verify zero floating gap above the foreground desk in BOTH 16:9 and 9:16
+        # for BOTH full-res 3:2 portraits AND 720p (1280x704) waist-up body loops.
+        for size in ((1920, 1080), (1080, 1920)):
+            portrait = size[1] > size[0]
+            desk_top = _desk_top_y(size[1], portrait)
+            for host_dim in ((2304, 1536), (1280, 704)):
+                for cam, spk in (("wide", "host_a"), ("wide", "host_b"), ("host_a_med", "host_a"), ("host_b_med", "host_b")):
+                    rect = host_slot_rect(size, host_dim, cam, spk)
+                    self.assertIsNotNone(rect)
+                    assert rect is not None
+                    bottom = rect["y"] + rect["h"]
+                    self.assertGreaterEqual(
+                        bottom,
+                        desk_top + 28,
+                        f"Floating host above desk for size={size} dim={host_dim} cam={cam}: bottom={bottom} desk_top={desk_top}",
+                    )
 
 
 if __name__ == "__main__":

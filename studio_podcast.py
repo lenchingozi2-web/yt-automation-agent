@@ -771,6 +771,29 @@ def _render_presentation_card_bezel_png(
     return output_path
 
 
+def _desk_top_y(height: int, portrait: bool) -> int:
+    """Canonical y-coordinate of the shared studio desk top edge in 16:9 and 9:16."""
+    return int(round(height * (0.71 if portrait else 0.725)))
+
+
+def _ground_host_y(
+    y1_centered: int,
+    fh: int,
+    height: int,
+    portrait: bool,
+    camera: str,
+) -> int:
+    """Anchor seated hosts cleanly behind the shared foreground desk (zero floating gap in 16:9 & 9:16)."""
+    if camera in {"host_a_ots_left", "host_b_ots_right"} and not portrait:
+        return max(0, y1_centered)
+    desk_top = _desk_top_y(height, portrait)
+    # Tuck the host's lower waist/chair >= 3.6% of frame height behind the desk apron so
+    # zero black floating gap can ever appear between chairs/elbows and the desk top edge.
+    min_bottom = desk_top + max(28, int(round(height * (0.038 if portrait else 0.036))))
+    grounded_y1 = min_bottom - fh
+    return max(0, min(max(0, height - fh), max(y1_centered, grounded_y1)))
+
+
 def host_slot_rect(
     size: tuple[int, int],
     host_size: tuple[int, int],
@@ -805,24 +828,30 @@ def host_slot_rect(
             return card_rect
         cx, cy, max_w_frac, max_h_frac = 0.805, 0.55, 0.36, 0.68
     elif cam == "wide":
-        cx, cy = (0.28, 0.55) if spk == "host_a" else (0.72, 0.55)
-        max_w_frac, max_h_frac = (0.43, 0.67) if not portrait else (0.44, 0.48)
+        if portrait:
+            cx, cy = (0.255, 0.64) if spk == "host_a" else (0.745, 0.64)
+            max_w_frac, max_h_frac = 0.50, 0.48
+        else:
+            cx, cy = (0.28, 0.55) if spk == "host_a" else (0.72, 0.55)
+            max_w_frac, max_h_frac = 0.43, 0.67
     elif cam == "host_a_lower":
         if spk != "host_a":
             return None
-        cx, cy, max_w_frac, max_h_frac = 0.50, 0.61, 0.74, 0.36
+        cx, cy, max_w_frac, max_h_frac = 0.50, 0.61, 0.78, 0.38
     elif cam == "host_b_lower":
         if spk != "host_b":
             return None
-        cx, cy, max_w_frac, max_h_frac = 0.50, 0.61, 0.74, 0.36
+        cx, cy, max_w_frac, max_h_frac = 0.50, 0.61, 0.78, 0.38
     elif cam.startswith("host_a"):
         if spk != "host_a":
             return None
-        cx, cy, max_w_frac, max_h_frac = 0.50, 0.55, 0.68, (0.68 if not portrait else 0.48)
+        cx, cy = (0.50, 0.60 if portrait else 0.55)
+        max_w_frac, max_h_frac = (0.86 if portrait else 0.68), (0.52 if portrait else 0.68)
     elif cam.startswith("host_b"):
         if spk != "host_b":
             return None
-        cx, cy, max_w_frac, max_h_frac = 0.50, 0.55, 0.68, (0.68 if not portrait else 0.48)
+        cx, cy = (0.50, 0.60 if portrait else 0.55)
+        max_w_frac, max_h_frac = (0.86 if portrait else 0.68), (0.52 if portrait else 0.68)
     else:
         return None
 
@@ -831,8 +860,8 @@ def host_slot_rect(
         scale *= 1.08
     fw = max(64, round(hw * scale))
     fh = max(64, round(hh * scale))
-    x1 = max(0, round(width * cx - fw / 2))
-    y1 = max(0, round(height * cy - fh / 2))
+    x1 = max(0, min(max(0, width - fw), round(width * cx - fw / 2)))
+    y1 = _ground_host_y(round(height * cy - fh / 2), fh, height, portrait, cam)
     x2 = min(width, x1 + fw)
     y2 = min(height, y1 + fh)
     w = _even(max(64, x2 - x1), 64)
@@ -972,7 +1001,7 @@ def _desk_strip_image(size: tuple[int, int], theme: str = "warm_studio", camera:
     portrait = height > width
     ss = 2
     sw, sh = width * ss, height * ss
-    desk_top = int(sh * (0.71 if portrait else 0.725))
+    desk_top = _desk_top_y(sh, portrait)
     table_depth = max(24 * ss, int(sh * (0.055 if portrait else 0.072)))
     front_edge = desk_top + table_depth
 
@@ -1260,22 +1289,28 @@ def _plate(
     portrait = height > width
     both = camera in {"wide", "cutaway"}
     if both:
-        targets = [
-            (hosts[0], "left", .28, .55, False, .43 if not portrait else .44, .67 if not portrait else .48),
-            (hosts[1], "right", .72, .55, False, .43 if not portrait else .44, .67 if not portrait else .48),
-        ]
+        if portrait:
+            targets = [
+                (hosts[0], "left", .255, .64, False, .50, .48),
+                (hosts[1], "right", .745, .64, False, .50, .48),
+            ]
+        else:
+            targets = [
+                (hosts[0], "left", .28, .55, False, .43, .67),
+                (hosts[1], "right", .72, .55, False, .43, .67),
+            ]
     elif camera == "host_a_ots_left":
         targets = [(hosts[0], "left", .195, .55, True, .36, .68)]
     elif camera == "host_b_ots_right":
         targets = [(hosts[1], "right", .805, .55, True, .36, .68)]
     elif camera == "host_a_lower":
-        targets = [(hosts[0], "left", .50, .61, True, .74, .36)]
+        targets = [(hosts[0], "left", .50, .61, True, .78, .38)]
     elif camera == "host_b_lower":
-        targets = [(hosts[1], "right", .50, .61, True, .74, .36)]
+        targets = [(hosts[1], "right", .50, .61, True, .78, .38)]
     elif camera.startswith("host_a"):
-        targets = [(hosts[0], "left", .50, .55, True, .68, .68 if not portrait else .48)]
+        targets = [(hosts[0], "left", .50, .60 if portrait else .55, True, .86 if portrait else .68, .52 if portrait else .68)]
     else:
-        targets = [(hosts[1], "right", .50, .55, True, .68, .68 if not portrait else .48)]
+        targets = [(hosts[1], "right", .50, .60 if portrait else .55, True, .86 if portrait else .68, .52 if portrait else .68)]
 
     if not backdrop_only:
         for host, side, cx, cy, is_active, max_w_frac, max_h_frac in targets:
@@ -1283,8 +1318,12 @@ def _plate(
             scale = min(width * max_w_frac / graded.width, height * max_h_frac / graded.height)
             if "tight" in camera:
                 scale *= 1.07
-            fitted = graded.resize((max(2, round(graded.width * scale)), max(2, round(graded.height * scale))), Image.Resampling.LANCZOS)
-            image.alpha_composite(fitted, (round(width * cx - fitted.width / 2), round(height * cy - fitted.height / 2)))
+            fw = max(2, round(graded.width * scale))
+            fh = max(2, round(graded.height * scale))
+            fitted = graded.resize((fw, fh), Image.Resampling.LANCZOS)
+            px = max(0, min(max(0, width - fw), round(width * cx - fw / 2)))
+            py = _ground_host_y(round(height * cy - fh / 2), fh, height, portrait, camera)
+            image.alpha_composite(fitted, (px, py))
 
     # Shared continuous foreground podcast desk + dual broadcast mics + laptops
     # overlapping both hosts' lower torsos so they physically inhabit ONE studio room.
@@ -1314,6 +1353,19 @@ def _plate(
     return Image.alpha_composite(image.convert("RGBA"), vignette).convert("RGB")
 
 
+def _probe_video_dims(path: Path, default: tuple[int, int] = (1280, 704)) -> tuple[int, int]:
+    """Return (width, height) of a video file via ffprobe, or default if unavailable."""
+    try:
+        out = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(path)],
+            text=True, timeout=30, stdin=subprocess.DEVNULL,
+        )
+        stream = json.loads(out)["streams"][0]
+        return max(32, int(stream["width"])), max(32, int(stream["height"]))
+    except Exception:
+        return default
+
+
 def _build_loop_plate_videos(
     size: tuple[int, int],
     hosts: tuple[Image.Image, Image.Image],
@@ -1324,13 +1376,15 @@ def _build_loop_plate_videos(
     title: str = "Podcast Studio",
     studio_theme: str = "warm_studio",
 ) -> dict[str, Path]:
-    """Composite permanent R2 seated-host loops seamlessly into ONE unified dark studio room.
+    """Composite permanent R2 720p seated-host body loops seamlessly into ONE unified dark studio room
+    (and into the rounded zoomed-in speaker camera card on 16:9 Dedicated Presentation Slides).
 
     Each host loop is alpha-feathered along its perimeter with a smooth studio matte so
     ZERO rectangular box borders or split-screen seams ever appear, then grounded behind
     ONE shared continuous foreground dark desk + dual broadcast mics + dark laptops.
     """
     width, height = size
+    portrait = height > width
     loop_dir = Path(work_dir) / "host-loops"
     loop_dir.mkdir(parents=True, exist_ok=True)
     backdrop = _plate(size, hosts, "wide", title, studio_theme, False, show_title_card=False, backdrop_only=True)
@@ -1353,12 +1407,60 @@ def _build_loop_plate_videos(
     }
     mask_cache: dict[tuple[int, int], Path] = {}
     desk_cache: dict[str, Path] = {}
+    loop_dims_cache: dict[Path, tuple[int, int]] = {}
     built: dict[str, Path] = {}
     for camera in dict.fromkeys(cameras_needed):
         spec = specs.get(camera)
         if not spec:
             continue
         rect_camera = "wide" if camera.startswith("wide") or camera == "cutaway" else camera
+
+        # Dedicated Full-Canvas Broadcast Presentation Slide (16:9 host_a_ots_left / host_b_ots_right):
+        # clean deep-charcoal Keynote backdrop + live moving zoomed-in rounded speaker camera card + gold bezel.
+        if not portrait and camera in {"host_a_ots_left", "host_b_ots_right"}:
+            speaker, kind = spec[0]
+            loop_path = host_loops.get(speaker, {}).get(kind) or host_loops.get(speaker, {}).get("speaking")
+            card_rect = _presentation_speaker_card_rect(size, camera)
+            if loop_path is None or not Path(loop_path).is_file() or card_rect is None:
+                continue
+            pres_bg_path = loop_dir / f"pres_bg_{camera}.png"
+            _plate(size, hosts, camera, title, studio_theme, False, show_title_card=False, backdrop_only=True).save(pres_bg_path, format="PNG")
+            cw, ch = _even(card_rect["w"], 32), _even(card_rect["h"], 32)
+            cx, cy = int(card_rect["x"]), int(card_rect["y"])
+            card_mask = _render_presentation_card_mask_png((cw, ch), loop_dir / f"pres_mask_{cw}x{ch}.png")
+            card_bezel = _render_presentation_card_bezel_png((cw, ch), loop_dir / f"pres_bezel_{cw}x{ch}.png", theme=studio_theme)
+            loop_dur = 5.0
+            try:
+                loop_dur = max(2.0, min(10.0, _probe_seconds(Path(loop_path))))
+            except Exception:
+                loop_dur = 5.0
+            fc = (
+                f"[0:v]fps={FPS},format=rgba[bg];"
+                f"[1:v]fps={FPS},scale={cw}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={cw}:{ch}:(iw-ow)/2:0,setsar=1,format=rgba[spk_rgb];"
+                f"[2:v]scale={cw}:{ch}:flags=lanczos,format=gray[spk_m];"
+                f"[spk_rgb][spk_m]alphamerge[spk_a];"
+                f"[bg][spk_a]overlay=x={cx}:y={cy}:eof_action=pass:format=auto[with_spk];"
+                f"[3:v]scale={cw}:{ch}:flags=lanczos,format=rgba[bz];"
+                f"[with_spk][bz]overlay=x={cx}:y={cy}:eof_action=pass:format=auto,format=yuv420p[vout]"
+            )
+            out_path = loop_dir / f"{camera}.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-loop", "1", "-framerate", str(FPS), "-i", str(pres_bg_path),
+                    "-stream_loop", "-1", "-i", str(loop_path),
+                    "-loop", "1", "-framerate", str(FPS), "-i", str(card_mask),
+                    "-loop", "1", "-framerate", str(FPS), "-i", str(card_bezel),
+                    "-filter_complex", fc,
+                    "-map", "[vout]", "-t", f"{loop_dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
+                    "-pix_fmt", "yuv420p", "-an", str(out_path),
+                ],
+                check=True, timeout=300, stdin=subprocess.DEVNULL,
+            )
+            built[camera] = out_path
+            continue
+
         if rect_camera not in desk_cache:
             dp = loop_dir / f"desk_{rect_camera}.png"
             _desk_strip_image(size, studio_theme, camera=rect_camera).save(dp, format="PNG")
@@ -1375,7 +1477,10 @@ def _build_loop_plate_videos(
             if loop_path is None or not Path(loop_path).is_file():
                 ok = False
                 break
-            rect = host_slot_rect(size, (1920, 1080), rect_camera, speaker)
+            lp = Path(loop_path)
+            if lp not in loop_dims_cache:
+                loop_dims_cache[lp] = _probe_video_dims(lp, default=(1280, 704))
+            rect = host_slot_rect(size, loop_dims_cache[lp], rect_camera, speaker)
             if rect is None:
                 ok = False
                 break
@@ -1395,7 +1500,7 @@ def _build_loop_plate_videos(
             ]
             steps.append(
                 f"[{vid_idx}:v]fps={FPS},scale={rect['w']}:{rect['h']}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={rect['w']}:{rect['h']},setsar=1,eq=contrast=1.05:brightness=-0.03:saturation=0.96,format=rgba[hlv{slot}]"
+                f"crop={rect['w']}:{rect['h']},setsar=1,format=rgba[hlv{slot}]"
             )
             steps.append(f"[{mask_idx}:v]format=gray[hlm{slot}]")
             steps.append(f"[hlv{slot}][hlm{slot}]alphamerge[hl{slot}]")
@@ -2440,9 +2545,14 @@ def _prepare_podcast_lipsync_clips(
         return int(stream["width"]), int(stream["height"])
 
     def _encode_crop(source: Path, vf: str, out: Path) -> Path:
+        dur = 6.5
+        try:
+            dur = max(2.0, min(7.0, _probe_seconds(source)))
+        except Exception:
+            dur = 6.5
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", str(source), "-vf", vf,
-             "-t", "5.0", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
+             "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-threads", "0",
              "-pix_fmt", "yuv420p", "-an", str(out)],
             check=True, timeout=300, stdin=subprocess.DEVNULL,
         )
@@ -2456,13 +2566,32 @@ def _prepare_podcast_lipsync_clips(
         if key in video_crop_cache:
             return video_crop_cache[key]
         result: Path | None = None
+        # Dedicated 16:9 Presentation Slide speaker card: feed clean borderless zoomed-in moving
+        # waist/chest-up speaking loop to Ditto so the 2px gold bezel stays razor-sharp & stationary.
+        if width > height and camera in {"host_a_ots_left", "host_b_ots_right"}:
+            loop_speaking = (host_loops or {}).get(speaker, {}).get("speaking")
+            if loop_speaking is not None and Path(loop_speaking).is_file():
+                try:
+                    cw, ch = _even_px(rect["w"]), _even_px(rect["h"])
+                    out = ls_dir / f"vpres_{speaker}_{cw}x{ch}.mp4"
+                    result = _encode_crop(
+                        Path(loop_speaking),
+                        f"scale={cw}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,"
+                        f"crop={cw}:{ch}:(iw-ow)/2:0,fps={DEFAULT_LIPSYNC_FPS},setsar=1,format=yuv420p",
+                        out,
+                    )
+                except Exception as pres_err:
+                    print(f"[podcast:lipsync] presentation-card loop crop unavailable for {speaker} ({pres_err}); falling back.", flush=True)
+                    result = None
+            video_crop_cache[key] = result
+            return result
         plate_video = _loop_plate_for(camera, speaker)
         if plate_video is not None:
             try:
                 out = ls_dir / f"vcrop_{plate_video.stem}_{rect['x']}_{rect['y']}_{rect['w']}x{rect['h']}.mp4"
                 result = _encode_crop(
                     plate_video,
-                    f"crop={rect['w']}:{rect['h']}:{rect['x']}:{rect['y']},fps={FPS},setsar=1,format=yuv420p",
+                    f"crop={rect['w']}:{rect['h']}:{rect['x']}:{rect['y']},fps={DEFAULT_LIPSYNC_FPS},setsar=1,format=yuv420p",
                     out,
                 )
             except Exception as crop_err:
@@ -2480,7 +2609,7 @@ def _prepare_podcast_lipsync_clips(
                     out = ls_dir / f"vloop_{Path(loop_speaking).stem}_{fx0}_{fy0}_{cw}x{ch}.mp4"
                     result = _encode_crop(
                         Path(loop_speaking),
-                        f"crop={cw}:{ch}:{fx0}:{fy0},fps={FPS},setsar=1,format=yuv420p",
+                        f"crop={cw}:{ch}:{fx0}:{fy0},fps={DEFAULT_LIPSYNC_FPS},setsar=1,format=yuv420p",
                         out,
                     )
                 except Exception as loop_err:
@@ -2563,7 +2692,13 @@ def _prepare_podcast_lipsync_clips(
         else:
             camera = str(win.get("camera") or f"{speaker}_med")
             plate_path = plates.get(camera) or plates.get("wide")
-            rect = host_slot_rect(size, host_img.size, camera, speaker)
+            # Match exact pixel geometry of loop plates (720p 1280x704 loops) when active!
+            slot_host_size = host_img.size
+            if loop_plates:
+                spk_loop = (host_loops or {}).get(speaker, {}).get("speaking")
+                if spk_loop is not None and Path(spk_loop).is_file():
+                    slot_host_size = _probe_video_dims(Path(spk_loop), default=(1280, 704))
+            rect = host_slot_rect(size, slot_host_size, camera, speaker)
             if rect is None:
                 continue
             video_crop = _plate_video_crop(camera, speaker, rect)
