@@ -216,3 +216,13 @@
 - GitHub Actions scheduled slot finished with status `success`.
 - Last run: 2027-01-02T16:13:52.514733+01:00 | Next run: 2027-01-02T17:00:00+01:00.
 - Run id: 53315834750.
+
+## Run 2027-01-02 17:53 UTC — Pharmacology (scheduled 13:00)
+- Day (Africa/Lagos): 2027-01-02 | Active MB course: Pharmacology | Mode: scheduled
+- WAT slot 13:00: auto_long
+- Production paused: Boss Lenchi paused automated production renders until Podcast Studio is broadcast-grade (host-loop upgrade in progress). — Phase 0 sweep only; no new podcasts/Auto-Long/Auto-Short queued.
+
+## Scheduled run 2027-01-02T17:00+0100 — success
+- GitHub Actions scheduled slot finished with status `success`.
+- Last run: 2027-01-02T18:53:08.592592+01:00 | Next run: 2027-01-02T21:00:00+01:00.
+- Run id: 53334982110.
