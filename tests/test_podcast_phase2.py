@@ -289,16 +289,11 @@ class BroadcastSafeZoneAndFiltergraphTests(unittest.TestCase):
                     self.assertLessEqual(panel["y"] + panel["h"], height)
                     self.assertEqual(panel["w"] % 2, 0)
                     self.assertEqual(panel["h"] % 2, 0)
-                    # Zero overlap with top-right watermark and bottom captions
+                    # Zero overlap with top-right watermark and bottom captions; ZERO split-screen PiP boxes
                     self.assertFalse(rects_overlap(panel, wm), f"{mode} ({width}x{height}, {speaker}) panel overlapped watermark")
                     self.assertFalse(rects_overlap(panel, caps), f"{mode} ({width}x{height}, {speaker}) panel overlapped captions")
-                    if mode == "detail_pip":
-                        pip = geom["pip"]
-                        self.assertIsNotNone(pip)
-                        self.assertFalse(rects_overlap(pip, wm), f"detail_pip ({width}x{height}) PiP overlapped watermark")
-                        self.assertFalse(rects_overlap(pip, caps), f"detail_pip ({width}x{height}) PiP overlapped captions")
-                    else:
-                        self.assertIsNone(geom["pip"])
+                    self.assertIsNone(geom["pip"])
+                    self.assertEqual(geom["host_plate"], "wide")
 
     def test_filtergraph_and_real_ffmpeg_broadcast_render_16x9_and_9x16(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -339,13 +334,13 @@ class BroadcastSafeZoneAndFiltergraphTests(unittest.TestCase):
                 },
             ]
 
-            # Verify camera direction switches cleanly to OTS plates during showcase_panel
+            # Verify camera direction stays cleanly on unbroken "wide" 2-host studio (zero split-screen cuts)
             cams_16x9 = direct_cameras_from_turns(timeline, duration=timeline["total_duration_sec"], ratio="16:9", cutaways=cutaways)
-            self.assertTrue(any(seg["camera"] == "host_a_ots_left" for seg in cams_16x9))
+            self.assertEqual([seg["camera"] for seg in cams_16x9], ["wide"])
             cams_9x16 = direct_cameras_from_turns(timeline, duration=timeline["total_duration_sec"], ratio="9:16", cutaways=cutaways)
-            self.assertTrue(any(seg["camera"] == "host_a_lower" for seg in cams_9x16))
+            self.assertEqual([seg["camera"] for seg in cams_9x16], ["wide"])
 
-            # Verify filtergraph structure directly
+            # Verify filtergraph structure directly (CFR 25fps, zero zoompan)
             ass_16 = write_podcast_captions_ass(timeline, root / "cap16.ass", width=1920, height=1080)
             steps, out_lbl = build_podcast_overlay_filtergraph(
                 "[base]",
@@ -355,8 +350,6 @@ class BroadcastSafeZoneAndFiltergraphTests(unittest.TestCase):
                     {
                         "input_index": 3,
                         "rect": broadcast_layout_geometry(1920, 1080, "detail_pip", "host_b")["panel"],
-                        "pip_input_index": 4,
-                        "pip_rect": broadcast_layout_geometry(1920, 1080, "detail_pip", "host_b")["pip"],
                         "start": 2.5,
                         "end": 3.5,
                         "is_video": False,
@@ -369,9 +362,9 @@ class BroadcastSafeZoneAndFiltergraphTests(unittest.TestCase):
             )
             joined_fc = ";".join(steps)
             self.assertEqual(out_lbl, "[vfinal]")
-            self.assertIn("enable='between(t,0.200,1.600)'", joined_fc)
-            self.assertIn("enable='between(t,2.500,3.500)'", joined_fc)
-            self.assertIn("[pip_2]", joined_fc)
+            self.assertNotIn("zoompan", joined_fc)
+            self.assertIn("enable='between(t,0.200000,1.600000)'", joined_fc)
+            self.assertIn("enable='between(t,2.500000,3.500000)'", joined_fc)
             self.assertIn("subtitles='", joined_fc)
             self.assertIn("[wm_5]", joined_fc)
 

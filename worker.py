@@ -1930,6 +1930,15 @@ def storage_preview(path: Path, timeline=()) -> Path:
     track = picture_track(path)
     width, height = int(track["width"]), int(track["height"])
     short_side = min(width, height)
+    # Preserve source CFR cleanly (25fps for Podcast Studio, 30fps for Auto/Cinema) so
+    # review proxies never introduce VFR judder or B-frame tearing on Android/mobile decoders.
+    raw_rate = str(track.get("avg_frame_rate") or track.get("r_frame_rate") or "30/1")
+    try:
+        num, den = (raw_rate.split("/", 1) + ["1"])[:2]
+        src_fps = max(15, min(60, int(round(float(num) / max(1.0, float(den))))))
+    except Exception:
+        src_fps = 30
+    gop = src_fps * 2
     preview = path.with_name("stream_preview.mp4")
     if preview == path:
         preview = path.with_name("stream_review_copy.mp4")
@@ -1947,10 +1956,11 @@ def storage_preview(path: Path, timeline=()) -> Path:
         # AAC mono is sufficient for narration review; original stereo remains in the master.
         run(["ffmpeg", "-y", "-v", "error", "-threads", "2", "-i", str(path),
              "-map", "0:v:0", "-map", "0:a:0", "-map_metadata", "-1",
-             "-vf", f"scale={target_width}:{target_height}:flags=lanczos:out_color_matrix=bt709:out_range=tv,setsar=1",
+             "-vf", f"fps={src_fps},settb=AVTB,setpts=PTS-STARTPTS,scale={target_width}:{target_height}:flags=lanczos:out_color_matrix=bt709:out_range=tv,setsar=1",
+             "-r", str(src_fps), "-fps_mode", "cfr",
              "-c:v", "libx264", "-threads", "2", "-preset", "fast", "-pix_fmt", "yuv420p",
              "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-             "-bf", "0", "-g", "120", "-video_track_timescale", "90000",
+             "-bf", "0", "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0", "-video_track_timescale", "90000",
              "-b:v", f"{bitrate}k", "-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate * 2}k",
              *keyframe_options([entry["duration"] for entry in timeline]),
              "-c:a", "aac", "-b:a", f"{audio}k", "-ac", "1", "-ar", "24000",

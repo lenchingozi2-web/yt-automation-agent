@@ -8,6 +8,7 @@ hot path stays fast, crisp, and provably safe-zone compliant across 16:9 and 9:1
 """
 from __future__ import annotations
 
+import json
 import math
 import subprocess
 import tempfile
@@ -18,8 +19,15 @@ from typing import Any, Callable, Protocol, Sequence
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-FPS = 30
+FPS = 25
 ANALYSIS_RATE = 16000
+# Executive body-rhythm constants: slow down 25fps Wan2.2 body loops cleanly without
+# ghosting or stutter, and keep short backchannels (< 2.5s) on calm listening posture.
+SPEAKING_BODY_TEMPO = 0.52
+LISTENING_BODY_TEMPO = 0.42
+SHORT_TURN_LISTENING_THRESHOLD_SEC = 2.5
+TURN_TRANSITION_FADE_SEC = 0.25
+DIAGRAM_FADE_SEC = 0.25
 _PALETTE = {
     # Dark cinematic broadcast set: deep charcoal room, warm key light, cool rim accent.
     "warm_studio": ((13, 15, 19), (202, 158, 96)),
@@ -96,102 +104,51 @@ def broadcast_layout_geometry(
     speaker = "host_b" if active_speaker == "host_b" else "host_a"
 
     # Guaranteed vertical safe band strictly below watermark and strictly above captions.
-    top_safe = wm["y"] + wm["h"] + max(20, int(round(height * 0.022)))
-    bottom_safe = cap["y"] - max(18, int(round(height * 0.02)))
-    avail_h = max(120, bottom_safe - top_safe)
-    margin_x = max(24, int(round(width * (0.048 if portrait else 0.029))))
-
-    if display_mode == "showcase_panel":
-        if portrait:
-            # Upper-middle showcase panel (below top-right watermark, above live lower studio host).
-            panel_w = _even(width - margin_x * 2)
-            panel_h = _even(min(avail_h * 0.49, height * 0.315))
-            panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
-            return {
-                "mode": display_mode,
-                "panel": panel,
-                "pip": None,
-                "host_plate": f"{speaker}_lower",
-                "safe_zones": zones,
-            }
-        # 16:9 Dedicated Full-Canvas Broadcast Presentation Slide:
-        # Zoomed-in medium close-up active-speaker camera card docked cleanly on the left (~24.4%)
-        # (or right for Host B), with the crisp 2-column comparison or verified diagram occupying
-        # the main 69.6% presentation zone on a clean deep-charcoal Keynote backdrop (ZERO wide
-        # studio room/desk behind the slide, ZERO covering/erasing the co-host).
-        pres_margin_x = _even(max(36, width * 0.023))
-        card_w = _even(width * 0.244)
-        gap_x = _even(max(22, width * 0.015))
-        panel_w = _even(width - pres_margin_x * 2 - card_w - gap_x)
-        panel_h = _even(min(avail_h, height * 0.63))
-        panel_y = int(top_safe + max(0, (avail_h - panel_h) // 2))
-        if speaker == "host_a":
-            panel_x = int(pres_margin_x + card_w + gap_x)
-            host_plate = "host_a_ots_left"
-        else:
-            panel_x = int(pres_margin_x)
-            host_plate = "host_b_ots_right"
-        panel = {"x": panel_x, "y": panel_y, "w": panel_w, "h": panel_h}
-        return {
-            "mode": display_mode,
-            "panel": panel,
-            "pip": None,
-            "host_plate": host_plate,
-            "safe_zones": zones,
-        }
+    top_safe = _even(wm["y"] + wm["h"] + max(20, int(round(height * 0.022))))
+    bottom_safe = _even(cap["y"] - max(18, int(round(height * 0.02))))
+    avail_h = _even(max(120, bottom_safe - top_safe), 64)
+    margin_x = _even(max(24, int(round(width * (0.048 if portrait else 0.036)))))
 
     if display_mode == "popup_callout":
         if portrait:
-            panel_w = _even(width * 0.84)
-            panel_h = _even(min(avail_h * 0.40, height * 0.25))
-            panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
+            panel_w = _even(width * 0.86, 64)
+            panel_h = _even(min(avail_h * 0.40, height * 0.25), 64)
+            panel = {"x": _even((width - panel_w) // 2, 0), "y": int(top_safe), "w": panel_w, "h": panel_h}
         else:
-            # 16:9 minimalist upper-center editorial callout: centered cleanly in the upper dark
-            # space with strict bottom ceiling (y + h <= 340 at 1080p) so it NEVER crowds Host A
-            # or Host B's hair/head (~y=335), while staying ~240px clear of the top-right watermark.
-            panel_y = max(24, int(round(height * 0.024)))
-            max_bottom = int(round(height * (332.0 / 1080.0)))
-            panel_h = _even(min(height * 0.28, max(120, max_bottom - panel_y)))
-            panel_w = _even(min(width * 0.48, max(320, (wm["x"] - 36 - width // 2) * 2)))
-            panel = {"x": int((width - panel_w) // 2), "y": int(panel_y), "w": panel_w, "h": panel_h}
+            # 16:9 Unbroken Studio upper-center editorial card: floats cleanly in the open dark
+            # ceiling ABOVE both hosts (y + h <= 326 at 1080p, strictly above hair at ~y=335)
+            # and >= 150px clear of the top-right LenxiQ watermark. Spacious enough (~1114x304)
+            # for mobile-readable pathways, bullets, AND compact 2-column comparisons without
+            # ever dividing the screen.
+            panel_y = _even(max(22, int(round(height * 0.020))), 2)
+            max_bottom = _even(int(round(height * (326.0 / 1080.0))), 64)
+            panel_h = _even(min(height * 0.282, max(120, max_bottom - panel_y)), 64)
+            max_clear_w = max(320, (wm["x"] - 48 - width // 2) * 2)
+            panel_w = _even(min(width * 0.58, max_clear_w), 64)
+            panel = {"x": _even((width - panel_w) // 2, 0), "y": int(panel_y), "w": panel_w, "h": panel_h}
         return {
             "mode": display_mode,
             "panel": panel,
             "pip": None,
             "host_plate": "wide",
+            "full_canvas_diagram": False,
             "safe_zones": zones,
         }
 
-    # detail_pip: High-detail slide fills the safe showcase band + rounded live Host PiP bubble.
-    if portrait:
-        panel_w = _even(width - margin_x * 2)
-        panel_h = _even(avail_h)
-        panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
-        pip_w = _even(width * 0.29)
-        pip_h = _even(height * 0.118)
-        pip = {
-            "x": int(panel["x"] + panel["w"] - pip_w - 16),
-            "y": int(panel["y"] + panel["h"] - pip_h - 16),
-            "w": pip_w,
-            "h": pip_h,
-        }
-    else:
-        panel_w = _even(width - margin_x * 2)
-        panel_h = _even(avail_h)
-        panel = {"x": int((width - panel_w) // 2), "y": int(top_safe), "w": panel_w, "h": panel_h}
-        pip_w = _even(width * 0.172)
-        pip_h = _even(height * 0.198)
-        pip = {
-            "x": int(panel["x"] + panel["w"] - pip_w - 16),
-            "y": int(panel["y"] + panel["h"] - pip_h - 16),
-            "w": pip_w,
-            "h": pip_h,
-        }
+    # showcase_panel & detail_pip (Verified R2 Medical Diagrams ONLY):
+    # NEVER divide the screen with a split-screen host box. Fade smoothly (0.25s) into a
+    # rock-steady full-frame centered `object-contain` diagram on a clean obsidian canvas
+    # strictly clear of top-right watermark and bottom captions, then fade back to the
+    # unbroken 2-host studio.
+    panel_w = _even(width - margin_x * 2, 64)
+    panel_h = _even(avail_h, 64)
+    panel = {"x": _even((width - panel_w) // 2, 0), "y": int(top_safe), "w": panel_w, "h": panel_h}
     return {
-        "mode": "detail_pip",
+        "mode": display_mode,
         "panel": panel,
-        "pip": pip,
-        "host_plate": f"{speaker}_med",
+        "pip": None,
+        "host_plate": "wide",
+        "full_canvas_diagram": True,
         "safe_zones": zones,
     }
 
@@ -452,168 +409,25 @@ def direct_cameras_from_turns(
     speaker_layout: str = "dynamic_studio",
     cutaways: Sequence[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build exact active-speaker studio camera cuts from Dual-Host Kokoro `turns_timeline.json`.
+    """Build a rock-steady unbroken-studio camera timeline from Dual-Host Kokoro `turns_timeline.json`.
 
-    Switches smoothly to over-the-shoulder plates (`host_a_ots_left` / `host_b_ots_right` in 16:9,
-    `host_a_lower` / `host_b_lower` in 9:16) whenever a `showcase_panel` cutaway is active so the
-    speaking host remains live and unobstructed in the studio room.
+    Unbroken Studio Architecture:
+      - Dual-host mode stays continuously on the single unified 2-host `"wide"` studio room
+        with ZERO split-screen host boxes (`host_a_ots_left` / `host_b_ots_right` deleted)
+        and ZERO jarring `host_a_med` micro-flashes around editorial cards.
+      - Verified medical diagrams smoothly fade full-frame (`0.25s`) cleanly on top of the
+        steady studio canvas without cutting or desynchronizing the host layer.
+      - Solo-host mode stays continuously on `"host_a_med"`.
     """
     total = max(0.2, float(duration))
-    if speaker_layout == "wide_only":
-        return [{"start": 0.0, "end": total, "camera": "wide"}]
-
-    portrait = ratio == "9:16"
     turns = turns_timeline.get("turns") or []
-    if not turns:
-        return [{"start": 0.0, "end": total, "camera": "wide"}]
+    first_speaker = "host_a"
+    if turns and speaker_count == 2 and speaker_layout != "solo_host":
+        first_speaker = "host_b" if turns[0].get("speaker") == "host_b" else "host_a"
 
-    cutaway_list = list(cutaways or [])
-
-    def _active_cutaway(t_mid: float) -> dict[str, Any] | None:
-        for cut in cutaway_list:
-            if float(cut.get("start", 0.0)) <= t_mid <= float(cut.get("end", 0.0)):
-                return cut
-        return None
-
-    segments: list[dict[str, Any]] = []
-    cursor = 0.0
-
-    for idx, turn in enumerate(turns):
-        t_start = max(cursor, float(turn.get("start_sec", cursor)))
-        t_end = min(total, float(turn.get("end_sec", t_start)))
-        if t_start > cursor:
-            prev_cam = segments[-1]["camera"] if segments else "wide"
-            segments.append({"start": cursor, "end": t_start, "camera": prev_cam})
-        if t_end <= t_start:
-            continue
-
-        speaker = "host_a" if (speaker_count == 1 or speaker_layout == "solo_host" or turn.get("speaker") != "host_b") else "host_b"
-        rms_peak = float(turn.get("rms_peak") or 0.0)
-        # Two-host wide shot is the anchor; push in only for sustained energetic turns.
-        turn_span = max(0.0, float(turn.get("end_sec", t_start)) - t_start)
-        if speaker_count == 1 or speaker_layout == "solo_host":
-            base_cam = f"{speaker}_tight" if rms_peak >= 0.45 else f"{speaker}_med"
-        elif turn_span > 18.0 and rms_peak >= 0.45:
-            base_cam = f"{speaker}_tight"
-        elif turn_span > 10.0:
-            base_cam = f"{speaker}_med"
-        else:
-            base_cam = "wide"
-        if idx == 0 and (t_end - t_start) >= 4.0 and not _active_cutaway(t_start + 1.0):
-            # Brief 2.2s establishing two-shot before pushing in on the opening speaker.
-            intro_cut = min(t_end - 1.2, t_start + 2.2)
-            segments.append({"start": t_start, "end": intro_cut, "camera": "wide"})
-            t_start = intro_cut
-
-        # Check if a cutaway overlaps this turn; split cleanly with ZERO dropped micro-gaps
-        # so camera cuts stay millisecond-locked to overlay enable='between(t,start,end)'.
-        overlapping = [
-            cut for cut in cutaway_list
-            if float(cut.get("end", 0.0)) > t_start + 0.01 and float(cut.get("start", 0.0)) < t_end - 0.01
-        ]
-        if overlapping:
-            sub_cursor = t_start
-            for cut in sorted(overlapping, key=lambda item: float(item.get("start", 0.0))):
-                mode = str(cut.get("display_mode") or "showcase_panel")
-                cut_speaker = "host_b" if (cut.get("speaker") == "host_b" and speaker_count == 2 and speaker_layout != "solo_host") else speaker
-                if mode == "showcase_panel":
-                    ots_cam = f"{cut_speaker}_lower" if portrait else ("host_a_ots_left" if cut_speaker == "host_a" else "host_b_ots_right")
-                elif mode == "popup_callout":
-                    ots_cam = "wide"
-                else:
-                    ots_cam = f"{cut_speaker}_med"
-                c_start = max(sub_cursor, float(cut.get("start", sub_cursor)))
-                c_end = min(t_end, float(cut.get("end", t_end)))
-                # For showcase_panel diagrams, absorb short (<0.45s) pre/post lead-in edges into
-                # the dedicated single-speaker plate so the co-host NEVER flashes behind the slide.
-                if mode == "showcase_panel" and (c_start - sub_cursor) <= 0.45:
-                    c_start = sub_cursor
-                if mode == "showcase_panel" and (t_end - c_end) <= 0.45:
-                    c_end = t_end
-                if c_start > sub_cursor:
-                    segments.append({"start": sub_cursor, "end": c_start, "camera": base_cam})
-                if c_end > c_start:
-                    segments.append({"start": c_start, "end": c_end, "camera": ots_cam})
-                sub_cursor = max(sub_cursor, c_end)
-            if t_end > sub_cursor:
-                segments.append({"start": sub_cursor, "end": t_end, "camera": base_cam})
-        else:
-            span = t_end - t_start
-            if listener_reactions and speaker_count == 2 and speaker_layout != "solo_host" and span > 14.0:
-                at = t_start + min(10.0, span / 2.0)
-                cut_end = min(t_end - 1.0, at + 2.4)
-                segments.append({"start": t_start, "end": at, "camera": base_cam})
-                segments.append({"start": at, "end": cut_end, "camera": "cutaway"})
-                segments.append({"start": cut_end, "end": t_end, "camera": base_cam})
-            else:
-                segments.append({"start": t_start, "end": t_end, "camera": base_cam})
-
-        cursor = t_end
-
-    if cursor < total:
-        segments.append({"start": cursor, "end": total, "camera": "wide"})
-
-    # Enforce strict contiguous partition (ZERO dropped gaps, ZERO drift relative to overlay timestamps).
-    merged: list[dict[str, Any]] = []
-    for seg in segments:
-        s0, s1 = float(seg["start"]), float(seg["end"])
-        if s1 <= s0:
-            continue
-        if merged and merged[-1]["camera"] == seg["camera"]:
-            merged[-1]["end"] = max(merged[-1]["end"], s1)
-        else:
-            if merged:
-                s0 = merged[-1]["end"]
-            if s1 <= s0:
-                continue
-            merged.append({"start": s0, "end": s1, "camera": seg["camera"]})
-    if not merged:
-        return [{"start": 0.0, "end": total, "camera": "wide"}]
-    merged[0]["start"] = 0.0
-    merged[-1]["end"] = total
-    # Final safety pass: ensure EVERY showcase_panel cutaway window is strictly backed by its
-    # Dedicated Presentation Slide plate with a 1.5-frame (0.05s) guard band on both edges so
-    # ZERO 1-frame boundary bleed can ever overlay a slide onto the 2-host wide studio shot.
-    guard_sec = 0.05
-    for cut in cutaway_list:
-        if str(cut.get("display_mode") or "showcase_panel") != "showcase_panel":
-            continue
-        cs = max(0.0, float(cut.get("start", 0.0)) - guard_sec)
-        ce = min(total, float(cut.get("end", 0.0)) + guard_sec)
-        if ce <= cs:
-            continue
-        cut_spk = "host_b" if (cut.get("speaker") == "host_b" and speaker_count == 2 and speaker_layout != "solo_host") else "host_a"
-        required_cam = f"{cut_spk}_lower" if portrait else ("host_a_ots_left" if cut_spk == "host_a" else "host_b_ots_right")
-        rebuilt: list[dict[str, Any]] = []
-        for seg in merged:
-            s0, s1, cam = seg["start"], seg["end"], seg["camera"]
-            if s1 <= cs or s0 >= ce:
-                rebuilt.append(seg)
-                continue
-            if s0 < cs:
-                rebuilt.append({"start": s0, "end": cs, "camera": cam})
-            rebuilt.append({"start": max(s0, cs), "end": min(s1, ce), "camera": required_cam})
-            if s1 > ce:
-                rebuilt.append({"start": ce, "end": s1, "camera": cam})
-        # Coalesce adjacent identical cameras cleanly
-        merged = []
-        for seg in rebuilt:
-            if seg["end"] <= seg["start"]:
-                continue
-            if merged and merged[-1]["camera"] == seg["camera"]:
-                merged[-1]["end"] = seg["end"]
-            else:
-                merged.append(seg)
-    # Tag every segment with its active speaker (by midpoint) so loop-plate bases can
-    # play the speaking host's loop while the co-host listens.
-    for seg in merged:
-        mid = (float(seg["start"]) + float(seg["end"])) / 2.0
-        seg["speaker"] = "host_a"
-        for turn in turns:
-            if float(turn.get("start_sec", 0.0)) <= mid < float(turn.get("end_sec", 0.0)):
-                seg["speaker"] = "host_b" if turn.get("speaker") == "host_b" and speaker_count == 2 else "host_a"
-                break
-    return merged
+    if speaker_count == 1 or speaker_layout == "solo_host":
+        return [{"start": 0.0, "end": total, "camera": "host_a_med", "speaker": "host_a"}]
+    return [{"start": 0.0, "end": total, "camera": "wide", "speaker": first_speaker}]
 
 
 def _font(size: int, bold: bool = False) -> ImageFont.ImageFont:
@@ -1366,6 +1180,62 @@ def _probe_video_dims(path: Path, default: tuple[int, int] = (1280, 704)) -> tup
         return default
 
 
+def _prepare_calmed_host_loops(
+    host_loops: dict[str, dict[str, Path]],
+    work_dir: Path,
+    *,
+    speaking_tempo: float = SPEAKING_BODY_TEMPO,
+    listening_tempo: float = LISTENING_BODY_TEMPO,
+) -> dict[str, dict[str, Path]]:
+    """Slow 25fps body loops cleanly to calm executive tempo (0.52x speaking, 0.42x listening) at strict CFR 25fps.
+
+    Uses FFmpeg's temporally-clean `framerate=fps=25` linear interpolator (zero blurry ghosting,
+    zero AI finger warping, zero frame-stutter stripes, <1s per loop).
+    """
+    calm_dir = Path(work_dir) / "host-loops-calm"
+    calm_dir.mkdir(parents=True, exist_ok=True)
+    calmed: dict[str, dict[str, Path]] = {}
+    for speaker, mapping in (host_loops or {}).items():
+        if not isinstance(mapping, dict):
+            continue
+        out_map: dict[str, Path] = {}
+        for kind, raw_path in mapping.items():
+            src = Path(str(raw_path))
+            if not src.is_file():
+                continue
+            tempo = float(speaking_tempo if kind == "speaking" else listening_tempo)
+            tempo = max(0.30, min(1.0, tempo))
+            if tempo >= 0.99:
+                out_map[kind] = src
+                continue
+            dst = calm_dir / f"{speaker}_{kind}_calm_{int(round(tempo * 100))}.mp4"
+            if not dst.is_file():
+                pts_scale = 1.0 / tempo
+                vf = (
+                    f"settb=AVTB,setpts=PTS-STARTPTS,"
+                    f"setpts={pts_scale:.6f}*PTS,"
+                    f"framerate=fps={FPS}:interp_start=64:interp_end=192:scene=100,"
+                    f"settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p"
+                )
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-v", "error", "-i", str(src),
+                        "-vf", vf,
+                        "-r", str(FPS), "-fps_mode", "cfr",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-threads", "0",
+                        "-pix_fmt", "yuv420p", "-bf", "0", "-g", str(FPS * 2), "-keyint_min", str(FPS * 2),
+                        "-sc_threshold", "0", "-an", str(dst),
+                    ],
+                    check=True,
+                    timeout=180,
+                    stdin=subprocess.DEVNULL,
+                )
+            out_map[kind] = dst
+        if out_map:
+            calmed[speaker] = out_map
+    return calmed
+
+
 def _build_loop_plate_videos(
     size: tuple[int, int],
     hosts: tuple[Image.Image, Image.Image],
@@ -1376,15 +1246,13 @@ def _build_loop_plate_videos(
     title: str = "Podcast Studio",
     studio_theme: str = "warm_studio",
 ) -> dict[str, Path]:
-    """Composite permanent R2 720p seated-host body loops seamlessly into ONE unified dark studio room
-    (and into the rounded zoomed-in speaker camera card on 16:9 Dedicated Presentation Slides).
+    """Composite permanent R2 720p seated-host body loops seamlessly into ONE unified dark studio room.
 
-    Each host loop is alpha-feathered along its perimeter with a smooth studio matte so
-    ZERO rectangular box borders or split-screen seams ever appear, then grounded behind
-    ONE shared continuous foreground dark desk + dual broadcast mics + dark laptops.
+    Every stream is locked to strict CFR 25fps (`fps=25,settb=AVTB,setpts=PTS-STARTPTS`) with
+    even coordinates/dimensions and single-frame `alphamerge=eof_action=repeat` perimeter mattes
+    so ZERO seams, stripes, or timestamp drift can ever occur.
     """
     width, height = size
-    portrait = height > width
     loop_dir = Path(work_dir) / "host-loops"
     loop_dir.mkdir(parents=True, exist_ok=True)
     backdrop = _plate(size, hosts, "wide", title, studio_theme, False, show_title_card=False, backdrop_only=True)
@@ -1400,10 +1268,6 @@ def _build_loop_plate_videos(
         "host_a_tight": [("host_a", "speaking")],
         "host_b_med": [("host_b", "speaking")],
         "host_b_tight": [("host_b", "speaking")],
-        "host_a_ots_left": [("host_a", "speaking")],
-        "host_b_ots_right": [("host_b", "speaking")],
-        "host_a_lower": [("host_a", "speaking")],
-        "host_b_lower": [("host_b", "speaking")],
     }
     mask_cache: dict[tuple[int, int], Path] = {}
     desk_cache: dict[str, Path] = {}
@@ -1415,52 +1279,6 @@ def _build_loop_plate_videos(
             continue
         rect_camera = "wide" if camera.startswith("wide") or camera == "cutaway" else camera
 
-        # Dedicated Full-Canvas Broadcast Presentation Slide (16:9 host_a_ots_left / host_b_ots_right):
-        # clean deep-charcoal Keynote backdrop + live moving zoomed-in rounded speaker camera card + gold bezel.
-        if not portrait and camera in {"host_a_ots_left", "host_b_ots_right"}:
-            speaker, kind = spec[0]
-            loop_path = host_loops.get(speaker, {}).get(kind) or host_loops.get(speaker, {}).get("speaking")
-            card_rect = _presentation_speaker_card_rect(size, camera)
-            if loop_path is None or not Path(loop_path).is_file() or card_rect is None:
-                continue
-            pres_bg_path = loop_dir / f"pres_bg_{camera}.png"
-            _plate(size, hosts, camera, title, studio_theme, False, show_title_card=False, backdrop_only=True).save(pres_bg_path, format="PNG")
-            cw, ch = _even(card_rect["w"], 32), _even(card_rect["h"], 32)
-            cx, cy = int(card_rect["x"]), int(card_rect["y"])
-            card_mask = _render_presentation_card_mask_png((cw, ch), loop_dir / f"pres_mask_{cw}x{ch}.png")
-            card_bezel = _render_presentation_card_bezel_png((cw, ch), loop_dir / f"pres_bezel_{cw}x{ch}.png", theme=studio_theme)
-            loop_dur = 5.0
-            try:
-                loop_dur = max(2.0, min(10.0, _probe_seconds(Path(loop_path))))
-            except Exception:
-                loop_dur = 5.0
-            fc = (
-                f"[0:v]fps={FPS},format=rgba[bg];"
-                f"[1:v]fps={FPS},scale={cw}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={cw}:{ch}:(iw-ow)/2:0,setsar=1,format=rgba[spk_rgb];"
-                f"[2:v]scale={cw}:{ch}:flags=lanczos,format=gray[spk_m];"
-                f"[spk_rgb][spk_m]alphamerge[spk_a];"
-                f"[bg][spk_a]overlay=x={cx}:y={cy}:eof_action=pass:format=auto[with_spk];"
-                f"[3:v]scale={cw}:{ch}:flags=lanczos,format=rgba[bz];"
-                f"[with_spk][bz]overlay=x={cx}:y={cy}:eof_action=pass:format=auto,format=yuv420p[vout]"
-            )
-            out_path = loop_dir / f"{camera}.mp4"
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-v", "error",
-                    "-loop", "1", "-framerate", str(FPS), "-i", str(pres_bg_path),
-                    "-stream_loop", "-1", "-i", str(loop_path),
-                    "-loop", "1", "-framerate", str(FPS), "-i", str(card_mask),
-                    "-loop", "1", "-framerate", str(FPS), "-i", str(card_bezel),
-                    "-filter_complex", fc,
-                    "-map", "[vout]", "-t", f"{loop_dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
-                    "-pix_fmt", "yuv420p", "-an", str(out_path),
-                ],
-                check=True, timeout=300, stdin=subprocess.DEVNULL,
-            )
-            built[camera] = out_path
-            continue
-
         if rect_camera not in desk_cache:
             dp = loop_dir / f"desk_{rect_camera}.png"
             _desk_strip_image(size, studio_theme, camera=rect_camera).save(dp, format="PNG")
@@ -1468,7 +1286,7 @@ def _build_loop_plate_videos(
         desk_path = desk_cache[rect_camera]
 
         inputs: list[str] = ["-loop", "1", "-framerate", str(FPS), "-i", str(backdrop_path)]
-        steps: list[str] = [f"[0:v]fps={FPS},format=rgba[bg]"]
+        steps: list[str] = [f"[0:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,format=rgba[bg]"]
         current = "[bg]"
         next_idx = 1
         ok = True
@@ -1484,10 +1302,12 @@ def _build_loop_plate_videos(
             if rect is None:
                 ok = False
                 break
-            dim_key = (rect["w"], rect["h"])
+            rw, rh = _even(rect["w"], 32), _even(rect["h"], 32)
+            rx, ry = _even(rect["x"], 0), _even(rect["y"], 0)
+            dim_key = (rw, rh)
             if dim_key not in mask_cache:
-                mp = loop_dir / f"mask_{rect['w']}x{rect['h']}.png"
-                _host_loop_feather_mask(rect["w"], rect["h"]).save(mp, format="PNG")
+                mp = loop_dir / f"mask_{rw}x{rh}.png"
+                _host_loop_feather_mask(rw, rh).save(mp, format="PNG")
                 mask_cache[dim_key] = mp
             mask_path = mask_cache[dim_key]
 
@@ -1496,39 +1316,43 @@ def _build_loop_plate_videos(
             next_idx += 2
             inputs += [
                 "-stream_loop", "-1", "-i", str(loop_path),
-                "-loop", "1", "-framerate", str(FPS), "-i", str(mask_path),
+                "-i", str(mask_path),
             ]
             steps.append(
-                f"[{vid_idx}:v]fps={FPS},scale={rect['w']}:{rect['h']}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={rect['w']}:{rect['h']},setsar=1,format=rgba[hlv{slot}]"
+                f"[{vid_idx}:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,"
+                f"scale={rw}:{rh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={rw}:{rh},setsar=1,format=rgba[hlv{slot}]"
             )
-            steps.append(f"[{mask_idx}:v]format=gray[hlm{slot}]")
-            steps.append(f"[hlv{slot}][hlm{slot}]alphamerge[hl{slot}]")
+            steps.append(f"[{mask_idx}:v]settb=AVTB,setpts=PTS-STARTPTS,format=gray[hlm{slot}]")
+            steps.append(f"[hlv{slot}][hlm{slot}]alphamerge=eof_action=repeat[hl{slot}]")
             out = f"[lp{slot}]"
-            steps.append(f"{current}[hl{slot}]overlay=x={rect['x']}:y={rect['y']}:eof_action=pass:format=auto{out}")
+            steps.append(f"{current}[hl{slot}]overlay=x={rx}:y={ry}:eof_action=pass:format=auto{out}")
             current = out
         if not ok:
             continue
         desk_idx = next_idx
-        inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(desk_path)]
-        steps.append(f"[{desk_idx}:v]format=rgba[desk]")
-        steps.append(f"{current}[desk]overlay=x=0:y=0:eof_action=pass:format=auto,format=yuv420p[vout]")
+        inputs += ["-i", str(desk_path)]
+        steps.append(f"[{desk_idx}:v]settb=AVTB,setpts=PTS-STARTPTS,format=rgba[desk]")
+        steps.append(f"{current}[desk]overlay=x=0:y=0:eof_action=repeat:format=auto,format=yuv420p[vout]")
         out_path = loop_dir / f"{camera}.mp4"
-        # Match actual forward-reverse loop length (or default 5.0s for shorter synthetic clips)
         first_loop = host_loops.get(spec[0][0], {}).get(spec[0][1]) or host_loops.get(spec[0][0], {}).get("speaking")
-        loop_dur = 5.0
+        loop_dur = 8.0
         if first_loop and Path(first_loop).is_file():
             try:
-                loop_dur = max(2.0, min(10.0, _probe_seconds(Path(first_loop))))
+                loop_dur = max(2.0, min(16.0, _probe_seconds(Path(first_loop))))
             except Exception:
-                loop_dur = 5.0
+                loop_dur = 8.0
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(steps),
-             "-map", "[vout]", "-t", f"{loop_dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
-             "-pix_fmt", "yuv420p", "-an", str(out_path)],
+             "-map", "[vout]", "-t", f"{loop_dur:.3f}", "-r", str(FPS), "-fps_mode", "cfr",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-threads", "0",
+             "-pix_fmt", "yuv420p", "-bf", "0", "-g", str(FPS * 2), "-keyint_min", str(FPS * 2),
+             "-sc_threshold", "0", "-an", str(out_path)],
             check=True, timeout=300, stdin=subprocess.DEVNULL,
         )
         built[camera] = out_path
+    if "wide" in desk_cache:
+        built["_desk_wide"] = desk_cache["wide"]
     return built
 
 
@@ -1593,6 +1417,55 @@ def _render_glass_card_png(
     card.alpha_composite(border)
 
     canvas.alpha_composite(card, (pad, pad))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_path, format="PNG", optimize=True)
+    return output_path
+
+
+def _render_full_diagram_png(
+    image_path: Path,
+    frame_size: tuple[int, int],
+    panel_rect: dict[str, int],
+    output_path: Path,
+    *,
+    caption_label: str = "",
+    theme: str = "warm_studio",
+) -> Path:
+    """Render a rock-steady full-frame obsidian canvas with a centered `object-contain` verified diagram.
+
+    Used ONLY when a verified R2 medical diagram matches — smoothly fades (0.25s) in and out
+    over the unbroken 2-host studio with ZERO split-screen host box, keeping captions cleanly
+    in the solid bottom band and the LenxiQ watermark crisp at top-right.
+    """
+    fw, fh = _even(frame_size[0], 64), _even(frame_size[1], 64)
+    canvas = Image.new("RGBA", (fw, fh), (10, 13, 19, 255))
+    cd = ImageDraw.Draw(canvas, "RGBA")
+    zones = safe_zones(fw, fh)
+    cap_top = int(zones["captions"]["y"])
+    # Subtle deep charcoal top-to-bottom studio gradient above the caption anchor strip
+    for band in range(36):
+        y0 = int(band * cap_top / 36)
+        y1 = int((band + 1) * cap_top / 36) + 1
+        t = band / 35.0
+        r = int(11 + 4 * math.sin(t * math.pi))
+        g = int(14 + 5 * math.sin(t * math.pi))
+        b = int(20 + 7 * math.sin(t * math.pi))
+        cd.rectangle((0, y0, fw, min(cap_top, y1)), fill=(r, g, b, 255))
+    cd.rectangle((0, cap_top, fw, fh), fill=(9, 11, 16, 255))
+
+    pw, ph = _even(panel_rect["w"], 64), _even(panel_rect["h"], 64)
+    px, py = _even(panel_rect["x"], 0), _even(panel_rect["y"], 0)
+    with tempfile.TemporaryDirectory(prefix="full-diag-") as dtmp:
+        card_path = _render_glass_card_png(
+            image_path,
+            (pw, ph),
+            Path(dtmp) / "diagram_card.png",
+            caption_label=caption_label,
+            theme=theme,
+        )
+        with Image.open(card_path) as cim:
+            canvas.alpha_composite(cim.convert("RGBA"), (px, py))
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output_path, format="PNG", optimize=True)
     return output_path
@@ -1784,19 +1657,28 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
 
     title = assert_zero_speaker_leak(str(cut.get("concept_title") or cut.get("title") or "Key Concept"), context="card_title", auto_clean=True).strip()[:64]
 
-    margin_x = max(30, int(inner_w * 0.048))
-    pad_top = max(22, min(36, int(round(32 * min(1.0, inner_h / 260.0)))))
+    margin_x = max(26, int(inner_w * (0.044 if layout != "comparison" else 0.028)))
+    pad_top = (
+        max(16, min(22, int(round(inner_h * 0.068))))
+        if (layout == "comparison" and not is_large_panel)
+        else max(22, min(36, int(round(32 * min(1.0, inner_h / 260.0)))))
+    )
     pad_bottom = pad_top
 
     # NO top micro-kicker line — pixel-measured headline auto-fits cleanly within inner_w - 2*margin_x.
-    title_start = max(36, min(44, int(inner_w * 0.039))) if is_large_panel else max(28, min(38, int(min(inner_h * 0.145, inner_w * 0.046))))
+    if is_large_panel:
+        title_start = max(36, min(44, int(inner_w * 0.039)))
+    elif layout == "comparison":
+        title_start = max(26, min(32, int(min(inner_h * 0.115, inner_w * 0.032))))
+    else:
+        title_start = max(28, min(38, int(min(inner_h * 0.145, inner_w * 0.046))))
     title_font, title_size, title_lines = _fit_text_lines(
         cd,
         title,
         start_size=title_start,
         min_size=max(20, title_start - 10),
         max_width_px=inner_w - margin_x * 2,
-        max_lines=2,
+        max_lines=1 if (layout == "comparison" and not is_large_panel) else 2,
         bold=True,
         prefer_single_line=True,
     )
@@ -1805,11 +1687,11 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
     for line in title_lines:
         tb = cd.textbbox((0, 0), line, font=title_font)
         cd.text((margin_x, y - min(0, int(tb[1]))), line, font=title_font, fill=(248, 250, 252, 255))
-        y += int(title_size * 1.18)
+        y += int(title_size * 1.16)
 
-    y += 10 if is_large_panel else 6
+    y += 10 if is_large_panel else (4 if layout == "comparison" else 6)
     cd.line((margin_x, y, inner_w - margin_x, y), fill=(255, 255, 255, 32), width=2 if is_large_panel else 1)
-    y += 22 if is_large_panel else 14
+    y += 22 if is_large_panel else (10 if layout == "comparison" else 14)
 
     avail_w = inner_w - margin_x * 2
     avail_h = max(48, inner_h - y - pad_bottom)
@@ -1817,16 +1699,24 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
     if layout == "comparison" and cut.get("concept_left") and cut.get("concept_right"):
         left_col = cut["concept_left"]
         right_col = cut["concept_right"]
-        gap = max(24, int(avail_w * 0.034))
+        gap = max(18, int(avail_w * 0.024))
         col_w = max(140, (avail_w - gap) // 2)
-        col_pad_x = max(26, int(col_w * 0.058))  # >=26px left & right inner column padding
+        col_pad_x = max(20, int(col_w * 0.045)) if not is_large_panel else max(26, int(col_w * 0.058))
         col_text_w = max(80, col_w - col_pad_x * 2)
         col_specs = [
             (margin_x, left_col, accent),
             (margin_x + col_w + gap, right_col, cool_accent),
         ]
-        head_start = max(28, min(34, int(min(avail_h * 0.105, col_w * 0.068)))) if is_large_panel else max(18, min(24, int(col_w * 0.064)))
-        item_start = max(26, min(31, int(min(avail_h * 0.09, col_w * 0.062)))) if is_large_panel else max(16, min(22, int(col_w * 0.056)))
+        head_start = (
+            max(28, min(34, int(min(avail_h * 0.105, col_w * 0.068))))
+            if is_large_panel
+            else max(21, min(25, int(min(avail_h * 0.155, col_w * 0.054))))
+        )
+        item_start = (
+            max(26, min(31, int(min(avail_h * 0.09, col_w * 0.062))))
+            if is_large_panel
+            else max(19, min(22, int(min(avail_h * 0.135, col_w * 0.048))))
+        )
         col_h = min(avail_h, max(int(avail_h * 0.78), int(head_start * 2.6 + 3 * item_start * 3.1))) if is_large_panel else avail_h
         col_y = y + max(0, (avail_h - col_h) // 2)
 
@@ -1840,9 +1730,9 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
                 cd,
                 ct,
                 start_size=head_start,
-                min_size=max(18, head_start - 10),
+                min_size=max(16, head_start - 8),
                 max_width_px=col_text_w,
-                max_lines=2,
+                max_lines=1 if not is_large_panel else 2,
                 bold=True,
                 prefer_single_line=True,
             )
@@ -1852,52 +1742,54 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
         shared_head_font = _font(shared_head_size, True)
 
         for idx_col, (cx, col_data, col_acc) in enumerate(col_specs):
-            cd.rounded_rectangle((cx, col_y, cx + col_w, col_y + col_h), radius=18, fill=(20, 25, 36, 235), outline=(*col_acc, 105), width=2)
-            cd.rectangle((cx + 18, col_y, cx + col_w - 18, col_y + 5), fill=(*col_acc, 240))
+            cd.rounded_rectangle((cx, col_y, cx + col_w, col_y + col_h), radius=14 if not is_large_panel else 18, fill=(20, 25, 36, 235), outline=(*col_acc, 105), width=2)
+            cd.rectangle((cx + 14, col_y, cx + col_w - 14, col_y + (5 if is_large_panel else 4)), fill=(*col_acc, 240))
             col_title = col_titles[idx_col]
             _, _, head_lines = _fit_text_lines(
                 cd,
                 col_title,
                 start_size=shared_head_size,
-                min_size=max(16, shared_head_size - 4),
+                min_size=max(15, shared_head_size - 4),
                 max_width_px=col_text_w,
-                max_lines=2,
+                max_lines=1 if not is_large_panel else 2,
                 bold=True,
                 prefer_single_line=True,
             )
-            cy = col_y + max(28, int(col_h * 0.085))
+            cy = col_y + (max(28, int(col_h * 0.085)) if is_large_panel else max(14, int(col_h * 0.095)))
             for h_ln in head_lines:
                 cd.text((cx + col_pad_x, cy), h_ln, font=shared_head_font, fill=(*col_acc, 255))
-                cy += int(shared_head_size * 1.24)
-            cy += max(18, int(shared_head_size * 0.55))
+                cy += int(shared_head_size * 1.22)
+            cy += max(18, int(shared_head_size * 0.55)) if is_large_panel else max(10, int(shared_head_size * 0.42))
 
+            max_pts = 3 if is_large_panel else 2
             pts = [
                 assert_zero_speaker_leak(str(p), context="card_point", auto_clean=True).strip()
                 for p in (col_data.get("points") or [])
                 if str(p).strip()
-            ][:3]
+            ][:max_pts]
             for pt in pts:
-                dot_r = max(5, item_start // 6)
-                indent = dot_r * 2 + 14
+                dot_r = max(4, item_start // 6)
+                indent = dot_r * 2 + 12
                 item_font, item_size, wrapped_pt = _fit_text_lines(
                     cd,
                     pt,
                     start_size=item_start,
-                    min_size=max(16, item_start - 6),
+                    min_size=max(15, item_start - 5),
                     max_width_px=col_text_w - indent,
-                    max_lines=2,
+                    max_lines=2 if is_large_panel else 1,
                     bold=False,
+                    prefer_single_line=not is_large_panel,
                 )
-                if cy + item_size > col_y + col_h - 18:
+                if cy + item_size > col_y + col_h - 10:
                     break
                 dot_cy = cy + int(item_size * 0.58)
                 cd.ellipse((cx + col_pad_x, dot_cy - dot_r, cx + col_pad_x + dot_r * 2, dot_cy + dot_r), fill=(*col_acc, 242))
                 for ln in wrapped_pt:
-                    if cy + item_size > col_y + col_h - 14:
+                    if cy + item_size > col_y + col_h - 8:
                         break
                     cd.text((cx + col_pad_x + indent, cy), ln, font=item_font, fill=(238, 242, 249, 255))
-                    cy += int(item_size * 1.40)
-                cy += max(18, int(item_size * 0.65))
+                    cy += int(item_size * (1.40 if is_large_panel else 1.28))
+                cy += max(18, int(item_size * 0.65)) if is_large_panel else max(10, int(item_size * 0.48))
     elif layout == "pathway" and cut.get("concept_steps"):
         steps = [
             assert_zero_speaker_leak(str(s), context="card_step", auto_clean=True).strip()[:36]
@@ -2024,6 +1916,55 @@ def _render_concept_card_png(cut: dict[str, Any], card_size: tuple[int, int], ou
     return output_path
 
 
+def _render_full_diagram_png(
+    image_path: Path,
+    frame_size: tuple[int, int],
+    panel_rect: dict[str, int],
+    output_path: Path,
+    *,
+    caption_label: str = "",
+    theme: str = "warm_studio",
+) -> Path:
+    """Render a rock-steady full-frame obsidian canvas with a centered `object-contain` verified diagram.
+
+    Used ONLY when a verified R2 medical diagram matches — smoothly fades (0.25s) in and out
+    over the unbroken 2-host studio with ZERO split-screen host box, keeping captions cleanly
+    in the solid bottom band and the LenxiQ watermark crisp at top-right.
+    """
+    fw, fh = _even(frame_size[0], 64), _even(frame_size[1], 64)
+    canvas = Image.new("RGBA", (fw, fh), (10, 13, 19, 255))
+    cd = ImageDraw.Draw(canvas, "RGBA")
+    zones = safe_zones(fw, fh)
+    cap_top = int(zones["captions"]["y"])
+    # Subtle deep charcoal top-to-bottom studio gradient above the caption anchor strip
+    for band in range(36):
+        y0 = int(band * cap_top / 36)
+        y1 = int((band + 1) * cap_top / 36) + 1
+        t = band / 35.0
+        r = int(11 + 4 * math.sin(t * math.pi))
+        g = int(14 + 5 * math.sin(t * math.pi))
+        b = int(20 + 7 * math.sin(t * math.pi))
+        cd.rectangle((0, y0, fw, min(cap_top, y1)), fill=(r, g, b, 255))
+    cd.rectangle((0, cap_top, fw, fh), fill=(9, 11, 16, 255))
+
+    pw, ph = _even(panel_rect["w"], 64), _even(panel_rect["h"], 64)
+    px, py = _even(panel_rect["x"], 0), _even(panel_rect["y"], 0)
+    with tempfile.TemporaryDirectory(prefix="full-diag-") as dtmp:
+        card_path = _render_glass_card_png(
+            image_path,
+            (pw, ph),
+            Path(dtmp) / "diagram_card.png",
+            caption_label=caption_label,
+            theme=theme,
+        )
+        with Image.open(card_path) as cim:
+            canvas.alpha_composite(cim.convert("RGBA"), (px, py))
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output_path, format="PNG", optimize=True)
+    return output_path
+
+
 def _escape_subtitles_path(path: Path) -> str:
     return path.as_posix().replace("\\", "\\\\").replace(":", r"\:").replace("'", r"\'")
 
@@ -2038,149 +1979,154 @@ def build_podcast_overlay_filtergraph(
     captions_ass: Path | None = None,
     lipsync_overlays: Sequence[dict[str, Any]] | None = None,
     idle_overlays: Sequence[dict[str, Any]] | None = None,
+    desk_input_index: int | None = None,
 ) -> tuple[list[str], str]:
-    """Build deterministic FFmpeg filtergraph compositing calm idle listeners, Ditto/MuseTalk speakers, cutaways, captions, and watermark.
+    """Build deterministic CFR-locked FFmpeg filtergraph compositing hosts, foreground desk, cards/diagrams, captions, and watermark.
 
-    Calm idle listener clips loop underneath wide two-shot windows first; active-speaker
-    Ditto/MuseTalk clips composite on top at exact millisecond PTS timestamps (zero drift)
-    before broadcast cutaway panels, captions, and the top-right LenxiQ watermark are applied.
+    Every stream is locked to exact `fps=25,settb=AVTB,setpts=PTS-STARTPTS` with strictly even
+    pixel coordinates/dimensions and ZERO `zoompan` jitter so master and review MP4s are 100%
+    rock-steady with zero stripes, zero strobe spikes, and smooth 0.25s turn/card transitions.
     """
     from studio_watermark import watermark_overlay_filter
 
     steps: list[str] = []
     current = base_label
 
-    # 0. Calm idle listener loops on wide two-shot windows (keeps non-speaking co-host alive & grounded).
+    # Pre-split any shared grayscale feather masks cleanly so NO filter input is reused illegally.
+    mask_usage: dict[int, list[int]] = {}
+    for lidx, lspec in enumerate(lipsync_overlays or []):
+        m_idx = lspec.get("mask_input_index")
+        if m_idx is not None:
+            mask_usage.setdefault(int(m_idx), []).append(lidx)
+    mask_label_for_clip: dict[int, str] = {}
+    for m_idx, clip_indices in mask_usage.items():
+        if len(clip_indices) == 1:
+            lbl = f"[ls_mask_{clip_indices[0]}]"
+            steps.append(f"[{m_idx}:v]settb=AVTB,setpts=PTS-STARTPTS,format=gray{lbl}")
+            mask_label_for_clip[clip_indices[0]] = lbl
+        else:
+            split_labels = [f"[ls_mask_{ci}]" for ci in clip_indices]
+            steps.append(
+                f"[{m_idx}:v]settb=AVTB,setpts=PTS-STARTPTS,format=gray,split={len(clip_indices)}"
+                + "".join(split_labels)
+            )
+            for ci, lbl in zip(clip_indices, split_labels):
+                mask_label_for_clip[ci] = lbl
+
+    # 0. Optional calm idle listener loops (used only when static portrait fallback is active).
     for iidx, ispec in enumerate(idle_overlays or []):
         in_idx = int(ispec["input_index"])
         rect = ispec["rect"]
         enable_expr = str(ispec.get("enable_expr") or "1")
         w, h = _even(rect["w"], 32), _even(rect["h"], 32)
-        x, y = int(rect["x"]), int(rect["y"])
+        x, y = _even(rect["x"], 0), _even(rect["y"], 0)
         id_lbl = f"[idle_{iidx}]"
         id_out = f"[stage_idle_{iidx}]"
         steps.append(
-            f"[{in_idx}:v]fps={FPS},scale={w}:{h}:flags=lanczos,setsar=1,format=yuv420p{id_lbl}"
+            f"[{in_idx}:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,setsar=1,format=yuv420p{id_lbl}"
         )
         steps.append(
             f"{current}{id_lbl}overlay=x={x}:y={y}:enable='{enable_expr}':eof_action=pass:shortest=0{id_out}"
         )
         current = id_out
 
-    # 1. Lip-sync active-speaker host slots BEFORE broadcast cutaways so panels/watermark stay on top.
+    # 1. Active-speaker host slots BEFORE foreground desk & overlays, with smooth 0.25s alpha fades.
     for lidx, lspec in enumerate(lipsync_overlays or []):
         in_idx = int(lspec["input_index"])
         rect = lspec["rect"]
         start = max(0.0, float(lspec["start"]))
         end = max(start + 0.1, float(lspec["end"]))
+        dur = max(0.1, end - start)
+        fade = min(float(lspec.get("fade_sec", TURN_TRANSITION_FADE_SEC)), dur * 0.25)
+        fade_in = 0.0 if start < 0.05 else fade
+        fade_out_st = max(0.0, dur - fade)
         w, h = _even(rect["w"], 32), _even(rect["h"], 32)
-        x, y = int(rect["x"]), int(rect["y"])
+        x, y = _even(rect["x"], 0), _even(rect["y"], 0)
         ls_lbl = f"[ls_{lidx}]"
         ls_out = f"[stage_ls_{lidx}]"
-        mask_idx = lspec.get("mask_input_index")
-        bezel_idx = lspec.get("bezel_input_index")
-        if mask_idx is not None:
+        fade_parts: list[str] = []
+        if fade_in >= 0.02:
+            fade_parts.append(f"fade=t=in:st=0:d={fade_in:.6f}:alpha=1")
+        if fade >= 0.02:
+            fade_parts.append(f"fade=t=out:st={fade_out_st:.6f}:d={fade:.6f}:alpha=1")
+        fade_expr = ("," + ",".join(fade_parts)) if fade_parts else ""
+
+        trim_expr = f"trim=start=0:end={dur:.6f},setpts=PTS-STARTPTS," if lspec.get("loop_source") else ""
+        if lidx in mask_label_for_clip:
             ls_raw = f"[ls_raw_{lidx}]"
-            ls_m = f"[ls_mask_{lidx}]"
+            ls_m = f"[ls_mscaled_{lidx}]"
             steps.append(
-                f"[{in_idx}:v]fps={FPS},scale={w}:{h}:flags=lanczos,setsar=1,"
-                f"setpts=PTS-STARTPTS+({start:.6f}/TB),format=rgba{ls_raw}"
+                f"[{in_idx}:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,{trim_expr}"
+                f"scale={w}:{h}:flags=lanczos,setsar=1,format=rgba{ls_raw}"
             )
-            steps.append(f"[{int(mask_idx)}:v]scale={w}:{h}:flags=lanczos,format=gray{ls_m}")
-            steps.append(f"{ls_raw}{ls_m}alphamerge{ls_lbl}")
+            steps.append(f"{mask_label_for_clip[lidx]}scale={w}:{h}:flags=lanczos,format=gray{ls_m}")
+            # Apply alphamerge & local alpha fades at PTS=0 BEFORE shifting to timeline start!
+            steps.append(
+                f"{ls_raw}{ls_m}alphamerge=eof_action=repeat{fade_expr},"
+                f"setpts=PTS-STARTPTS+({start:.6f}/TB){ls_lbl}"
+            )
             steps.append(
                 f"{current}{ls_lbl}overlay=x={x}:y={y}:enable='between(t,{start:.6f},{end:.6f})':eof_action=pass:shortest=0:format=auto{ls_out}"
             )
             current = ls_out
-            if bezel_idx is not None:
-                bz_lbl = f"[ls_bz_{lidx}]"
-                bz_out = f"[stage_ls_bz_{lidx}]"
-                steps.append(f"[{int(bezel_idx)}:v]scale={w}:{h}:flags=lanczos,format=rgba{bz_lbl}")
-                steps.append(
-                    f"{current}{bz_lbl}overlay=x={x}:y={y}:enable='between(t,{start:.6f},{end:.6f})':eof_action=pass:shortest=0:format=auto{bz_out}"
-                )
-                current = bz_out
         else:
             steps.append(
-                f"[{in_idx}:v]fps={FPS},scale={w}:{h}:flags=lanczos,setsar=1,"
-                f"setpts=PTS-STARTPTS+({start:.6f}/TB),format=yuv420p{ls_lbl}"
+                f"[{in_idx}:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,{trim_expr}"
+                f"scale={w}:{h}:flags=lanczos,setsar=1,format=rgba{fade_expr},"
+                f"setpts=PTS-STARTPTS+({start:.6f}/TB){ls_lbl}"
             )
             steps.append(
-                f"{current}{ls_lbl}overlay=x={x}:y={y}:enable='between(t,{start:.6f},{end:.6f})':eof_action=pass:shortest=0{ls_out}"
+                f"{current}{ls_lbl}overlay=x={x}:y={y}:enable='between(t,{start:.6f},{end:.6f})':eof_action=pass:shortest=0:format=auto{ls_out}"
             )
             current = ls_out
 
+    # 1b. Lock the continuous shared foreground studio desk + broadcast mics + laptops cleanly ON TOP
+    # of all host layers so hands stay physically behind the desk and mics NEVER ghost on fades.
+    if desk_input_index is not None:
+        desk_lbl = "[fg_desk]"
+        desk_out = "[stage_desk]"
+        steps.append(
+            f"[{int(desk_input_index)}:v]settb=AVTB,setpts=PTS-STARTPTS,scale={width}:{height}:flags=lanczos,format=rgba{desk_lbl}"
+        )
+        steps.append(f"{current}{desk_lbl}overlay=x=0:y=0:eof_action=repeat:format=auto{desk_out}")
+        current = desk_out
+
+    # 2. Rock-steady floating upper concept cards & smooth 0.25s full-frame verified medical diagrams.
+    # ZERO `zoompan` anywhere — eliminates integer-pixel card shaking/strobing completely.
     for idx, spec in enumerate(overlay_specs):
         in_idx = int(spec["input_index"])
         rect = spec["rect"]
         start = max(0.0, float(spec["start"]))
         end = max(start + 0.2, float(spec["end"]))
-        fade = min(0.28, max(0.08, (end - start) * 0.14))
+        dur = max(0.2, end - start)
+        fade = min(float(spec.get("fade_sec", DIAGRAM_FADE_SEC)), max(0.08, dur * 0.18))
         is_video = bool(spec.get("is_video"))
         w, h = _even(rect["w"], 32), _even(rect["h"], 32)
-        x, y = int(rect["x"]), int(rect["y"])
+        x, y = _even(rect["x"], 0), _even(rect["y"], 0)
         lbl = f"[ov_{idx}]"
         out_lbl = f"[stage_{idx}]"
 
         if is_video:
-            # Contextual video B-roll inside popup_callout frame
             steps.append(
-                f"[{in_idx}:v]scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={w}:{h},setsar=1,fps={FPS},format=rgba,"
-                f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
-                f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{lbl}"
+                f"[{in_idx}:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,"
+                f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={w}:{h},setsar=1,format=rgba,"
+                f"fade=t=in:st=0:d={fade:.6f}:alpha=1,"
+                f"fade=t=out:st={max(0.0, dur - fade):.6f}:d={fade:.6f}:alpha=1,"
+                f"setpts=PTS-STARTPTS+({start:.6f}/TB){lbl}"
             )
         else:
-            # Crisp pre-rendered glass card PNG with very subtle smooth zoom (1.0 -> 1.035) + alpha fade
-            dur = max(0.2, end - start)
-            zoom_frames = max(1, int(round(dur * FPS)))
-            zoom_step = round(0.035 / zoom_frames, 6)
-            if spec.get("subtle_zoom", True) and w >= 240 and h >= 180:
-                steps.append(
-                    f"[{in_idx}:v]format=rgba,scale={w}:{h}:flags=lanczos,"
-                    f"zoompan=z='min(1.035,1+{zoom_step:.6f}*on)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={zoom_frames}:s={w}x{h}:fps={FPS},"
-                    f"setpts=PTS-STARTPTS+({start:.3f}/TB),"
-                    f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
-                    f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{lbl}"
-                )
-            else:
-                steps.append(
-                    f"[{in_idx}:v]format=rgba,scale={w}:{h}:flags=lanczos,"
-                    f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
-                    f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{lbl}"
-                )
+            steps.append(
+                f"[{in_idx}:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,"
+                f"scale={w}:{h}:flags=lanczos,setsar=1,format=rgba,"
+                f"fade=t=in:st={start:.6f}:d={fade:.6f}:alpha=1,"
+                f"fade=t=out:st={max(start, end - fade):.6f}:d={fade:.6f}:alpha=1{lbl}"
+            )
 
         steps.append(
-            f"{current}{lbl}overlay=x={x}:y={y}:enable='between(t,{start:.3f},{end:.3f})':eof_action=pass:format=auto{out_lbl}"
+            f"{current}{lbl}overlay=x={x}:y={y}:enable='between(t,{start:.6f},{end:.6f})':eof_action=pass:shortest=0:format=auto{out_lbl}"
         )
         current = out_lbl
-
-        # Optional live host PiP bubble for detail_pip mode (supports lip-synced video or static PNG)
-        if spec.get("pip_input_index") is not None and spec.get("pip_rect"):
-            pip_idx = int(spec["pip_input_index"])
-            pr = spec["pip_rect"]
-            pw, ph = _even(pr["w"], 32), _even(pr["h"], 32)
-            px, py = int(pr["x"]), int(pr["y"])
-            pip_lbl = f"[pip_{idx}]"
-            pip_out = f"[stage_pip_{idx}]"
-            if spec.get("pip_is_video"):
-                pip_start = max(0.0, float(spec.get("pip_start", start)))
-                steps.append(
-                    f"[{pip_idx}:v]fps={FPS},scale={pw}:{ph}:flags=lanczos,setsar=1,format=rgba,"
-                    f"setpts=PTS-STARTPTS+({pip_start:.6f}/TB),"
-                    f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
-                    f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{pip_lbl}"
-                )
-            else:
-                steps.append(
-                    f"[{pip_idx}:v]format=rgba,scale={pw}:{ph}:flags=lanczos,"
-                    f"fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1,"
-                    f"fade=t=out:st={max(start, end - fade):.3f}:d={fade:.3f}:alpha=1{pip_lbl}"
-                )
-            steps.append(
-                f"{current}{pip_lbl}overlay=x={px}:y={py}:enable='between(t,{start:.3f},{end:.3f})':eof_action=pass:format=auto{pip_out}"
-            )
-            current = pip_out
 
     if captions_ass and captions_ass.is_file():
         escaped = _escape_subtitles_path(captions_ass)
@@ -2189,7 +2135,7 @@ def build_podcast_overlay_filtergraph(
 
     wm_steps, wm_label = watermark_overlay_filter(current, wm_input_index, width, height, output_label="[wmout]")
     steps.extend(wm_steps)
-    steps.append(f"{wm_label}format=yuv420p[vfinal]")
+    steps.append(f"{wm_label}fps={FPS},settb=AVTB,format=yuv420p[vfinal]")
     return steps, "[vfinal]"
 
 
@@ -2224,13 +2170,12 @@ def _write_concat_video(
     fade_out_start = max(0.0, duration - 0.55)
     fade_chain = f"fade=t=in:st=0:d=0.4,fade=t=out:st={fade_out_start:.3f}:d=0.55" if duration >= 1.8 else "null"
 
-    def _loop_key_for(item: dict[str, Any]) -> str:
+    def _base_loop_key_for(item: dict[str, Any]) -> str:
         cam = str(item.get("camera") or "wide")
-        if cam == "wide":
-            spk = str(item.get("speaker") or "")
-            wide_key = f"wide_{spk}"
-            if loop_plates and wide_key in loop_plates:
-                return wide_key
+        # In unbroken 2-host wide studio, ALWAYS use the continuous calmed listening base `wide`
+        # underneath active-speaker Ditto clips (zero camera-cut concat drift, zero hand snaps!).
+        if cam == "wide" and loop_plates and "wide" in loop_plates:
+            return "wide"
         return cam
 
     with tempfile.TemporaryDirectory(prefix="podcast-segments-") as tmp:
@@ -2240,7 +2185,7 @@ def _write_concat_video(
         loop_input_index: dict[str, int] = {}
         if loop_mode:
             for item in timeline:
-                key = _loop_key_for(item)
+                key = _base_loop_key_for(item)
                 if key in (loop_plates or {}) and key not in loop_keys:
                     loop_keys.append(key)
             if not loop_keys:
@@ -2266,19 +2211,13 @@ def _write_concat_video(
         idle_overlays: list[dict[str, Any]] = []
         overlay_specs: list[dict[str, Any]] = []
 
-        # Register calm looping Ditto idle listener clips across all 'wide' two-shot segments,
-        # inset by 0.04s at any edge touching a non-wide camera so idle listeners never flash on
-        # frame 0 or the final frame of a Dedicated Presentation Slide cut.
+        # Optional calm Ditto idle listener clips (used ONLY when falling back to static portraits).
         wide_ranges: list[str] = []
-        for s_idx, seg in enumerate(timeline):
+        for seg in timeline:
             if str(seg.get("camera") or "wide") != "wide":
                 continue
             ws = max(0.0, float(seg.get("start", 0.0)))
             we = min(duration, float(seg.get("end", 0.0)))
-            if s_idx > 0 and str(timeline[s_idx - 1].get("camera") or "wide") != "wide":
-                ws += 0.04
-            if s_idx + 1 < len(timeline) and str(timeline[s_idx + 1].get("camera") or "wide") != "wide":
-                we -= 0.04
             if we > ws + 0.05:
                 wide_ranges.append(f"between(t,{ws:.4f},{we:.4f})")
         if wide_ranges and lipsync_idle_clips:
@@ -2296,9 +2235,8 @@ def _write_concat_video(
                 })
                 next_input += 1
 
-        # Register selective lip-synced active-speaker host clips on base plate.
-        pres_mask_cache: dict[tuple[int, int], int] = {}
-        pres_bezel_cache: dict[tuple[int, int], int] = {}
+        # Register active-speaker Ditto clips with soft feathered perimeter mattes & 0.25s alpha fades.
+        feather_mask_cache: dict[tuple[int, int], int] = {}
         for item in lipsync_plate_clips or []:
             clip_path = Path(str(item.get("clip_path") or ""))
             rect = item.get("rect")
@@ -2308,34 +2246,46 @@ def _write_concat_video(
             end = min(duration, float(item.get("end", start)))
             if end - start < 0.15:
                 continue
-            ffmpeg_inputs += ["-i", str(clip_path)]
+            rw, rh = _even(rect["w"], 32), _even(rect["h"], 32)
+            rx, ry = _even(rect["x"], 0), _even(rect["y"], 0)
+            if item.get("loop_source"):
+                ffmpeg_inputs += ["-stream_loop", "-1", "-i", str(clip_path)]
+            else:
+                ffmpeg_inputs += ["-i", str(clip_path)]
             ls_entry: dict[str, Any] = {
                 "input_index": next_input,
-                "rect": rect,
+                "rect": {"x": rx, "y": ry, "w": rw, "h": rh},
                 "start": start,
                 "end": end,
+                "fade_sec": TURN_TRANSITION_FADE_SEC,
+                "loop_source": bool(item.get("loop_source")),
             }
             next_input += 1
-            cam_name = str(item.get("camera") or "")
-            if width > height and cam_name in {"host_a_ots_left", "host_b_ots_right"}:
-                dim_key = (_even(rect["w"], 32), _even(rect["h"], 32))
-                if dim_key not in pres_mask_cache:
-                    m_path = _render_presentation_card_mask_png(dim_key, tmp_dir / f"pres_mask_{dim_key[0]}x{dim_key[1]}.png")
-                    ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(m_path)]
-                    pres_mask_cache[dim_key] = next_input
+            if str(item.get("camera") or "wide") == "wide":
+                dim_key = (rw, rh)
+                if dim_key not in feather_mask_cache:
+                    m_path = tmp_dir / f"host_feather_{rw}x{rh}.png"
+                    _host_loop_feather_mask(rw, rh).save(m_path, format="PNG")
+                    ffmpeg_inputs += ["-i", str(m_path)]
+                    feather_mask_cache[dim_key] = next_input
                     next_input += 1
-                if dim_key not in pres_bezel_cache:
-                    b_path = _render_presentation_card_bezel_png(dim_key, tmp_dir / f"pres_bezel_{dim_key[0]}x{dim_key[1]}.png", theme=studio_theme)
-                    ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(b_path)]
-                    pres_bezel_cache[dim_key] = next_input
-                    next_input += 1
-                ls_entry["mask_input_index"] = pres_mask_cache[dim_key]
-                ls_entry["bezel_input_index"] = pres_bezel_cache[dim_key]
+                ls_entry["mask_input_index"] = feather_mask_cache[dim_key]
             lipsync_overlays.append(ls_entry)
 
-        # Pre-render PiP host bubbles once if any detail_pip cutaway exists
-        pip_paths: dict[str, Path] = {}
-        pip_videos = lipsync_pip_clips or {}
+        # Register stationary foreground studio desk + mics ON TOP of wide host overlays so desk
+        # hardware stays razor-sharp and never ghosts during 0.25s hand fades.
+        desk_input_index: int | None = None
+        all_wide = all(str(seg.get("camera") or "wide") == "wide" for seg in timeline)
+        if all_wide and lipsync_overlays:
+            desk_png = (loop_plates or {}).get("_desk_wide")
+            if desk_png is None or not Path(desk_png).is_file():
+                desk_png = tmp_dir / "desk_wide.png"
+                _desk_strip_image(size, studio_theme, camera="wide").save(desk_png, format="PNG")
+            ffmpeg_inputs += ["-i", str(desk_png)]
+            desk_input_index = next_input
+            next_input += 1
+
+        # Register floating upper editorial concept cards & smooth 0.25s full-frame verified diagrams.
         for idx, cut in enumerate(cutaways or []):
             is_concept = str(cut.get("source") or "") == "concept_card"
             local_raw = cut.get("local_path")
@@ -2349,11 +2299,12 @@ def _write_concat_video(
             if end - start < 0.35:
                 continue
 
-            mode = str(cut.get("display_mode") or "showcase_panel")
+            # Concept cards ALWAYS use upper-center floating `popup_callout` (NEVER split-screen).
+            mode = "popup_callout" if is_concept else str(cut.get("display_mode") or "showcase_panel")
             speaker = "host_b" if cut.get("speaker") == "host_b" else "host_a"
             geom = broadcast_layout_geometry(width, height, mode, speaker)
             panel = geom["panel"]
-            is_video = src_path.suffix.lower() in {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
+            is_video = (not is_concept) and src_path.suffix.lower() in {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
 
             if is_concept:
                 card_png = tmp_dir / f"concept_{idx:03d}.png"
@@ -2361,10 +2312,28 @@ def _write_concat_video(
                 ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(card_png)]
                 panel_input_idx = next_input
                 next_input += 1
+                overlay_rect = panel
             elif is_video:
                 ffmpeg_inputs += ["-stream_loop", "-1", "-i", str(src_path)]
                 panel_input_idx = next_input
                 next_input += 1
+                overlay_rect = panel
+            elif geom.get("full_canvas_diagram"):
+                # Verified R2 medical diagram: full-frame obsidian canvas with centered `object-contain`
+                # diagram (zero split-screen host box), fading smoothly in/out over 0.25s.
+                diag_png = tmp_dir / f"diagram_{idx:03d}.png"
+                _render_full_diagram_png(
+                    src_path,
+                    (width, height),
+                    panel,
+                    diag_png,
+                    caption_label=str(cut.get("caption_label") or cut.get("title") or ""),
+                    theme=studio_theme,
+                )
+                ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(diag_png)]
+                panel_input_idx = next_input
+                next_input += 1
+                overlay_rect = {"x": 0, "y": 0, "w": width, "h": height}
             else:
                 card_png = tmp_dir / f"card_{idx:03d}.png"
                 _render_glass_card_png(
@@ -2377,43 +2346,16 @@ def _write_concat_video(
                 ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(card_png)]
                 panel_input_idx = next_input
                 next_input += 1
+                overlay_rect = panel
 
-            spec: dict[str, Any] = {
+            overlay_specs.append({
                 "input_index": panel_input_idx,
-                "rect": panel,
+                "rect": overlay_rect,
                 "start": start,
                 "end": end,
                 "is_video": is_video,
-                "subtle_zoom": mode in {"showcase_panel", "detail_pip"},
-            }
-
-            if geom.get("pip") and hosts is not None:
-                pip_rect = geom["pip"]
-                pip_ls = pip_videos.get(idx)
-                if pip_ls and Path(str(pip_ls.get("clip_path") or "")).is_file():
-                    ffmpeg_inputs += ["-i", str(pip_ls["clip_path"])]
-                    spec["pip_input_index"] = next_input
-                    spec["pip_rect"] = pip_rect
-                    spec["pip_is_video"] = True
-                    spec["pip_start"] = float(pip_ls.get("start", start))
-                    next_input += 1
-                else:
-                    if speaker not in pip_paths:
-                        pip_file = tmp_dir / f"pip_{speaker}.png"
-                        _render_host_pip_png(
-                            hosts[0] if speaker == "host_a" else hosts[1],
-                            (pip_rect["w"], pip_rect["h"]),
-                            pip_file,
-                            speaker_name=host_a_name if speaker == "host_a" else host_b_name,
-                            theme=studio_theme,
-                        )
-                        pip_paths[speaker] = pip_file
-                    ffmpeg_inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(pip_paths[speaker])]
-                    spec["pip_input_index"] = next_input
-                    spec["pip_rect"] = pip_rect
-                    next_input += 1
-
-            overlay_specs.append(spec)
+                "fade_sec": DIAGRAM_FADE_SEC,
+            })
 
         # Watermark is always the final input so it overlays cleanly on top of everything.
         wm_input_index = next_input
@@ -2428,25 +2370,47 @@ def _write_concat_video(
             captions_ass=captions_ass,
             lipsync_overlays=lipsync_overlays,
             idle_overlays=idle_overlays,
+            desk_input_index=desk_input_index,
         )
-        # Crisp, native-resolution studio frames ONLY: synthetic sinusoidal FFmpeg
-        # sway/crop-rescale is permanently deleted to eliminate artificial hazy waves.
-        if loop_mode:
-            seg_steps: list[str] = []
+        # Single unbroken CFR 25fps studio base (NO multi-segment trim/concat drift!).
+        if loop_mode and len(timeline) == 1:
+            only_key = _base_loop_key_for(timeline[0])
+            base_steps = [
+                f"[{loop_input_index[only_key]}:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,"
+                f"scale={width}:{height}:flags=lanczos,setsar=1,{fade_chain},format=yuv420p[base]"
+            ]
+        elif loop_mode:
+            # Explicit split if any loop input is referenced by >1 timeline segment
+            seg_counts: dict[int, int] = {}
+            for item in timeline:
+                k = loop_input_index[_base_loop_key_for(item)]
+                seg_counts[k] = seg_counts.get(k, 0) + 1
+            split_steps: list[str] = []
+            split_queues: dict[int, list[str]] = {}
+            for k, cnt in seg_counts.items():
+                if cnt == 1:
+                    split_queues[k] = [f"[{k}:v]"]
+                else:
+                    lbls = [f"[lsrc_{k}_{i}]" for i in range(cnt)]
+                    split_steps.append(f"[{k}:v]split={cnt}" + "".join(lbls))
+                    split_queues[k] = lbls
+            seg_steps: list[str] = [*split_steps]
             seg_labels: list[str] = []
             for seg_idx, item in enumerate(timeline):
                 seg_dur = max(.1, float(item["end"]) - float(item["start"]))
+                k = loop_input_index[_base_loop_key_for(item)]
+                src_lbl = split_queues[k].pop(0)
                 seg_steps.append(
-                    f"[{loop_input_index[_loop_key_for(item)]}:v]trim=start=0:end={seg_dur:.3f},setpts=PTS-STARTPTS[fseg{seg_idx}]"
+                    f"{src_lbl}fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,trim=start=0:end={seg_dur:.6f},setpts=PTS-STARTPTS[fseg{seg_idx}]"
                 )
                 seg_labels.append(f"[fseg{seg_idx}]")
             if len(seg_labels) == 1:
                 seg_steps.append("[fseg0]null[basecat]")
             else:
                 seg_steps.append("".join(seg_labels) + f"concat=n={len(seg_labels)}:v=1:a=0[basecat]")
-            base_steps = [*seg_steps, f"[basecat]fps={FPS},scale={width}:{height}:flags=lanczos,setsar=1,{fade_chain},format=yuv420p[base]"]
+            base_steps = [*seg_steps, f"[basecat]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,scale={width}:{height}:flags=lanczos,setsar=1,{fade_chain},format=yuv420p[base]"]
         else:
-            base_steps = [f"[0:v]fps={FPS},scale={width}:{height}:flags=lanczos,setsar=1,{fade_chain},format=yuv420p[base]"]
+            base_steps = [f"[0:v]fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,scale={width}:{height}:flags=lanczos,setsar=1,{fade_chain},format=yuv420p[base]"]
         filter_complex = ";".join([*base_steps, *overlay_steps])
 
         subprocess.run(
@@ -2455,8 +2419,9 @@ def _write_concat_video(
                 *ffmpeg_inputs,
                 "-filter_complex", filter_complex,
                 "-map", final_label,
-                "-t", f"{duration:.6f}", "-r", str(FPS),
+                "-t", f"{duration:.6f}", "-r", str(FPS), "-fps_mode", "cfr",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "0", "-pix_fmt", "yuv420p",
+                "-bf", "0", "-g", str(FPS * 2), "-keyint_min", str(FPS * 2), "-sc_threshold", "0",
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
                 str(output),
             ],
@@ -2524,11 +2489,14 @@ def _prepare_podcast_lipsync_clips(
     # frame and animates only the lower face. Prefer a cropped clip from the
     # composited loop plate (exact rect geometry), then the raw speaking loop,
     # and only as a last resort the static PNG crop.
-    def _loop_plate_for(camera: str, speaker: str) -> Path | None:
+    def _loop_plate_for(camera: str, speaker: str, body_kind: str = "speaking") -> Path | None:
         if not loop_plates:
             return None
-        if camera == "wide" and f"wide_{speaker}" in loop_plates:
-            return loop_plates[f"wide_{speaker}"]
+        if camera == "wide":
+            if body_kind == "listening" and "wide" in loop_plates:
+                return loop_plates["wide"]
+            if f"wide_{speaker}" in loop_plates:
+                return loop_plates[f"wide_{speaker}"]
         found = loop_plates.get(camera)
         return found if found and Path(found).is_file() else None
 
@@ -2545,75 +2513,60 @@ def _prepare_podcast_lipsync_clips(
         return int(stream["width"]), int(stream["height"])
 
     def _encode_crop(source: Path, vf: str, out: Path) -> Path:
-        dur = 6.5
+        dur = 12.0
         try:
-            dur = max(2.0, min(7.0, _probe_seconds(source)))
+            dur = max(2.0, min(14.0, _probe_seconds(source)))
         except Exception:
-            dur = 6.5
+            dur = 12.0
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-i", str(source), "-vf", vf,
-             "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-threads", "0",
-             "-pix_fmt", "yuv420p", "-an", str(out)],
+             "-t", f"{dur:.3f}", "-r", str(DEFAULT_LIPSYNC_FPS), "-fps_mode", "cfr",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-threads", "0",
+             "-pix_fmt", "yuv420p", "-bf", "0", "-g", str(DEFAULT_LIPSYNC_FPS * 2),
+             "-keyint_min", str(DEFAULT_LIPSYNC_FPS * 2), "-sc_threshold", "0", "-an", str(out)],
             check=True, timeout=300, stdin=subprocess.DEVNULL,
         )
         return out
 
-    video_crop_cache: dict[tuple[str, str], Path | None] = {}
+    video_crop_cache: dict[tuple[str, str, str], Path | None] = {}
     pip_video_cache: dict[str, Path | None] = {}
 
-    def _plate_video_crop(camera: str, speaker: str, rect: dict[str, int]) -> Path | None:
-        key = (camera, speaker)
+    def _plate_video_crop(camera: str, speaker: str, rect: dict[str, int], *, body_kind: str = "speaking") -> Path | None:
+        key = (camera, speaker, body_kind)
         if key in video_crop_cache:
             return video_crop_cache[key]
         result: Path | None = None
-        # Dedicated 16:9 Presentation Slide speaker card: feed clean borderless zoomed-in moving
-        # waist/chest-up speaking loop to Ditto so the 2px gold bezel stays razor-sharp & stationary.
-        if width > height and camera in {"host_a_ots_left", "host_b_ots_right"}:
-            loop_speaking = (host_loops or {}).get(speaker, {}).get("speaking")
-            if loop_speaking is not None and Path(loop_speaking).is_file():
-                try:
-                    cw, ch = _even_px(rect["w"]), _even_px(rect["h"])
-                    out = ls_dir / f"vpres_{speaker}_{cw}x{ch}.mp4"
-                    result = _encode_crop(
-                        Path(loop_speaking),
-                        f"scale={cw}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,"
-                        f"crop={cw}:{ch}:(iw-ow)/2:0,fps={DEFAULT_LIPSYNC_FPS},setsar=1,format=yuv420p",
-                        out,
-                    )
-                except Exception as pres_err:
-                    print(f"[podcast:lipsync] presentation-card loop crop unavailable for {speaker} ({pres_err}); falling back.", flush=True)
-                    result = None
-            video_crop_cache[key] = result
-            return result
-        plate_video = _loop_plate_for(camera, speaker)
+        plate_video = _loop_plate_for(camera, speaker, body_kind=body_kind)
         if plate_video is not None:
             try:
-                out = ls_dir / f"vcrop_{plate_video.stem}_{rect['x']}_{rect['y']}_{rect['w']}x{rect['h']}.mp4"
+                rw, rh = _even_px(rect["w"]), _even_px(rect["h"])
+                rx, ry = _even_px(rect["x"]) if rect["x"] > 0 else 0, _even_px(rect["y"]) if rect["y"] > 0 else 0
+                out = ls_dir / f"vcrop_{plate_video.stem}_{body_kind}_{rx}_{ry}_{rw}x{rh}.mp4"
                 result = _encode_crop(
                     plate_video,
-                    f"crop={rect['w']}:{rect['h']}:{rect['x']}:{rect['y']},fps={DEFAULT_LIPSYNC_FPS},setsar=1,format=yuv420p",
+                    f"crop={rw}:{rh}:{rx}:{ry},fps={DEFAULT_LIPSYNC_FPS},settb=AVTB,setpts=PTS-STARTPTS,setsar=1,format=yuv420p",
                     out,
                 )
             except Exception as crop_err:
-                print(f"[podcast:lipsync] loop-plate video crop unavailable for {camera}/{speaker} ({crop_err}); trying speaking loop.", flush=True)
+                print(f"[podcast:lipsync] loop-plate video crop unavailable for {camera}/{speaker}/{body_kind} ({crop_err}); trying host loop.", flush=True)
                 result = None
         if result is None:
-            loop_speaking = (host_loops or {}).get(speaker, {}).get("speaking")
-            if loop_speaking is not None and Path(loop_speaking).is_file():
+            loop_src = (host_loops or {}).get(speaker, {}).get(body_kind) or (host_loops or {}).get(speaker, {}).get("speaking")
+            if loop_src is not None and Path(loop_src).is_file():
                 try:
-                    fw, fh = _probe_dims(Path(loop_speaking))
+                    fw, fh = _probe_dims(Path(loop_src))
                     fx0 = _even_px(rect["x"] / max(1, width) * fw)
                     fy0 = _even_px(rect["y"] / max(1, height) * fh)
                     cw = _even_px(min(fw - fx0, rect["w"] / max(1, width) * fw))
                     ch = _even_px(min(fh - fy0, rect["h"] / max(1, height) * fh))
-                    out = ls_dir / f"vloop_{Path(loop_speaking).stem}_{fx0}_{fy0}_{cw}x{ch}.mp4"
+                    out = ls_dir / f"vloop_{Path(loop_src).stem}_{fx0}_{fy0}_{cw}x{ch}.mp4"
                     result = _encode_crop(
-                        Path(loop_speaking),
-                        f"crop={cw}:{ch}:{fx0}:{fy0},fps={DEFAULT_LIPSYNC_FPS},setsar=1,format=yuv420p",
+                        Path(loop_src),
+                        f"crop={cw}:{ch}:{fx0}:{fy0},fps={DEFAULT_LIPSYNC_FPS},settb=AVTB,setpts=PTS-STARTPTS,setsar=1,format=yuv420p",
                         out,
                     )
                 except Exception as loop_err:
-                    print(f"[podcast:lipsync] speaking-loop video crop unavailable for {speaker} ({loop_err}); using static crop.", flush=True)
+                    print(f"[podcast:lipsync] host-loop video crop unavailable for {speaker} ({loop_err}); using static crop.", flush=True)
                     result = None
         video_crop_cache[key] = result
         return result
@@ -2701,16 +2654,20 @@ def _prepare_podcast_lipsync_clips(
             rect = host_slot_rect(size, slot_host_size, camera, speaker)
             if rect is None:
                 continue
-            video_crop = _plate_video_crop(camera, speaker, rect)
+            # Short turns / backchannels (< 2.5s) stay on the calm `listening` body posture
+            # while Ditto drives crisp lip-sync + gentle head poise (zero abrupt hand-snaps!).
+            win_dur = float(win["duration_sec"])
+            body_kind = "listening" if win_dur < SHORT_TURN_LISTENING_THRESHOLD_SEC else "speaking"
+            video_crop = _plate_video_crop(camera, speaker, rect, body_kind=body_kind)
             if video_crop is not None:
                 runner_windows.append({
                     "window_id": wid,
                     "source_path": video_crop,
                     "source_kind": "video",
                     "audio_path": audio_slice,
-                    "duration_sec": float(win["duration_sec"]),
+                    "duration_sec": win_dur,
                 })
-                window_lookup[wid] = {**win, "rect": rect}
+                window_lookup[wid] = {**win, "rect": rect, "body_kind": body_kind}
                 continue
             if not plate_path or not plate_path.is_file():
                 continue
@@ -2985,25 +2942,39 @@ def render_podcast_studio(
             plates[camera] = path
         _stage("plates")
 
-        # Permanent R2 host loops (when present) replace static plates as the moving base;
-        # any failure falls back cleanly to the static plate path.
+        # Permanent R2 720p host loops (when present) are slowed cleanly to executive tempo
+        # (0.52x speaking, 0.42x listening at strict CFR 25fps) before compositing the unified
+        # dark studio base plates; any failure falls back cleanly to static portraits.
+        effective_host_loops: dict[str, dict[str, Path]] | None = None
         loop_plates: dict[str, Path] | None = None
         if host_loops:
-            needed: set[str] = set()
-            for item in director:
-                cam = str(item.get("camera") or "wide")
-                if cam == "wide" and str(item.get("speaker") or "") in {"host_a", "host_b"}:
-                    needed.add(f"wide_{item['speaker']}")
-                needed.add(cam)
             try:
+                effective_host_loops = _prepare_calmed_host_loops(
+                    host_loops,
+                    root,
+                    speaking_tempo=SPEAKING_BODY_TEMPO,
+                    listening_tempo=LISTENING_BODY_TEMPO,
+                ) or host_loops
+                needed: set[str] = set()
+                for item in director:
+                    cam = str(item.get("camera") or "wide")
+                    needed.add(cam)
+                    if cam == "wide":
+                        needed.update({"wide", "wide_host_a", "wide_host_b"})
                 loop_plates = _build_loop_plate_videos(
-                    size, hosts, host_loops, sorted(needed), root,
+                    size, hosts, effective_host_loops, sorted(needed), root,
                     title=title, studio_theme=studio_theme,
                 ) or None
                 if loop_plates:
-                    print(f"[podcast:loops] using {len(loop_plates)} moving host-loop plate(s): {sorted(loop_plates)}", flush=True)
+                    plate_names = sorted(k for k in loop_plates if not k.startswith("_"))
+                    print(
+                        f"[podcast:loops] using {len(plate_names)} calmed CFR {FPS}fps host-loop plate(s) "
+                        f"(speaking={SPEAKING_BODY_TEMPO:.2f}x listening={LISTENING_BODY_TEMPO:.2f}x): {plate_names}",
+                        flush=True,
+                    )
             except Exception as loop_err:
                 print(f"[podcast:loops] unavailable ({loop_err}); falling back to static plates.", flush=True)
+                effective_host_loops = host_loops
                 loop_plates = None
         _stage("loop_plates")
 
@@ -3027,7 +2998,7 @@ def render_podcast_studio(
                     db=lipsync_db,
                     cache_dir=lipsync_cache_dir,
                     lipsync_runner=lipsync_runner,
-                    host_loops=host_loops,
+                    host_loops=effective_host_loops,
                     loop_plates=loop_plates,
                     speaker_count=speaker_count,
                 )
@@ -3065,6 +3036,58 @@ def render_podcast_studio(
                         pass
 
         _stage("lipsync")
+        # If lip-sync is off or any >=2.5s speaking turn fell back, overlay the calmed 0.52x
+        # speaking host slot with smooth 0.25s alpha fades while keeping <2.5s backchannels
+        # calmly on the continuous listening base (zero abrupt hand snaps even in $0 mode).
+        if loop_plates and turns_timeline and turns_timeline.get("turns") and speaker_count == 2 and speaker_layout != "solo_host":
+            covered_ranges = [(float(c["start"]), float(c["end"])) for c in lipsync_plate_clips]
+            fallback_crop_cache: dict[str, tuple[Path, dict[str, int]]] = {}
+            fb_dir = root / "fallback_speaking_crops"
+            for turn in turns_timeline.get("turns") or []:
+                ts = max(0.0, float(turn.get("start_sec", 0.0)))
+                te = min(duration, float(turn.get("end_sec", ts)))
+                if te - ts < SHORT_TURN_LISTENING_THRESHOLD_SEC:
+                    continue
+                if any(min(te, ce) - max(ts, cs) >= 0.4 for cs, ce in covered_ranges):
+                    continue
+                spk = "host_b" if turn.get("speaker") == "host_b" else "host_a"
+                spk_plate = loop_plates.get(f"wide_{spk}")
+                if spk_plate is None or not Path(spk_plate).is_file():
+                    continue
+                if spk not in fallback_crop_cache:
+                    spk_loop = (effective_host_loops or {}).get(spk, {}).get("speaking")
+                    slot_dims = _probe_video_dims(Path(spk_loop), default=(1280, 704)) if (spk_loop and Path(spk_loop).is_file()) else (1280, 704)
+                    rect = host_slot_rect(size, slot_dims, "wide", spk)
+                    if rect is None:
+                        continue
+                    fb_dir.mkdir(parents=True, exist_ok=True)
+                    rw, rh = _even(rect["w"], 32), _even(rect["h"], 32)
+                    rx, ry = _even(rect["x"], 0), _even(rect["y"], 0)
+                    crop_out = fb_dir / f"fb_{spk}.mp4"
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-y", "-v", "error", "-stream_loop", "-1", "-i", str(spk_plate),
+                            "-vf", f"crop={rw}:{rh}:{rx}:{ry},fps={FPS},settb=AVTB,setpts=PTS-STARTPTS,setsar=1,format=yuv420p",
+                            "-t", f"{min(16.0, max(6.0, _probe_seconds(Path(spk_plate)))):.3f}",
+                            "-r", str(FPS), "-fps_mode", "cfr",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "0",
+                            "-pix_fmt", "yuv420p", "-bf", "0", "-g", str(FPS * 2), "-keyint_min", str(FPS * 2),
+                            "-sc_threshold", "0", "-an", str(crop_out),
+                        ],
+                        check=True, timeout=180, stdin=subprocess.DEVNULL,
+                    )
+                    fallback_crop_cache[spk] = (crop_out, {"x": rx, "y": ry, "w": rw, "h": rh})
+                if spk in fallback_crop_cache:
+                    fb_path, fb_rect = fallback_crop_cache[spk]
+                    lipsync_plate_clips.append({
+                        "clip_path": fb_path,
+                        "rect": fb_rect,
+                        "camera": "wide",
+                        "start": ts,
+                        "end": te,
+                        "loop_source": True,
+                    })
+
         picture = root / "picture.mp4"
         _write_concat_video(
             plates,

@@ -1095,13 +1095,11 @@ def resolve_podcast_cutaways(
                     cut_end = round(min(end_sec, max(cut_start + 1.8, end_sec - 0.15)), 3)
                     if cut_end - cut_start >= 1.8:
                         card_layout = str(card.get("concept_layout") or "bullets").strip().lower()
-                        # Route 2-column comparisons to the large 58% Broadcast Speaker + Slide
-                        # layout (zero co-host behind it, big phone-readable typography); keep
-                        # concise bullets / 3-step pathways in the minimalist upper-center strip.
-                        if card_layout == "comparison":
-                            card_display = "showcase_panel"
-                        else:
-                            card_display = "popup_callout" if turn_display == "showcase_panel" else turn_display
+                        # Unbroken 2-Host Studio Rule: NEVER divide the screen with a split-screen
+                        # host box. ALL editorial concept cards (including compact 2-column
+                        # comparisons, pathways, and bullets) float cleanly in the upper-center
+                        # dark ceiling space ABOVE both hosts (`popup_callout`).
+                        card_display = "popup_callout"
                         cutaways.append({
                             "tier": 3,
                             "source": "concept_card",

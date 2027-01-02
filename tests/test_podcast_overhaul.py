@@ -319,26 +319,23 @@ class BroadcastPolishPassTests(unittest.TestCase):
         self.assertIn("podcast-assets/host-loops-v2", worker_src)
         self.assertIn("disable_host_loops_v2", worker_src)
 
-    def test_fix2_speaker_slide_layout_zero_host_overlap_and_contiguous_timeline(self) -> None:
+    def test_fix2_unbroken_studio_zero_split_screen_and_full_diagram_fade(self) -> None:
         from studio_podcast import direct_cameras_from_turns, rects_overlap
 
-        # 16:9 Speaker + Slide: speaker occupies left third, diagram occupies right ~58% with ZERO overlap.
-        host_a = _cutout(ROOT / "public/assets/avatars/user_host_avatar.jpg")
-        geom_a = broadcast_layout_geometry(1920, 1080, "showcase_panel", "host_a")
-        rect_a = host_slot_rect((1920, 1080), host_a.size, "host_a_ots_left", "host_a")
-        self.assertIsNotNone(rect_a)
-        assert rect_a is not None
-        self.assertFalse(rects_overlap(rect_a, geom_a["panel"]), f"Host A overlaps showcase diagram: {rect_a} vs {geom_a['panel']}")
-        self.assertIsNone(host_slot_rect((1920, 1080), host_a.size, "host_a_ots_left", "host_b"))
+        # Unbroken Studio Rule: NEVER divide the screen with a split-screen host box.
+        # Both showcase_panel and detail_pip resolve to full-frame centered diagram geometry
+        # (pip=None, host_plate="wide", full_canvas_diagram=True) strictly clear of watermark & captions.
+        for mode in ("showcase_panel", "detail_pip"):
+            for speaker in ("host_a", "host_b"):
+                geom = broadcast_layout_geometry(1920, 1080, mode, speaker)
+                self.assertEqual(geom["host_plate"], "wide")
+                self.assertIsNone(geom["pip"])
+                self.assertTrue(geom["full_canvas_diagram"])
+                self.assertFalse(rects_overlap(geom["panel"], geom["safe_zones"]["watermark"]))
+                self.assertFalse(rects_overlap(geom["panel"], geom["safe_zones"]["captions"]))
 
-        geom_b = broadcast_layout_geometry(1920, 1080, "showcase_panel", "host_b")
-        rect_b = host_slot_rect((1920, 1080), host_a.size, "host_b_ots_right", "host_b")
-        self.assertIsNotNone(rect_b)
-        assert rect_b is not None
-        self.assertFalse(rects_overlap(rect_b, geom_b["panel"]), f"Host B overlaps showcase diagram: {rect_b} vs {geom_b['panel']}")
-        self.assertIsNone(host_slot_rect((1920, 1080), host_a.size, "host_b_ots_right", "host_a"))
-
-        # Strict contiguous zero-drift timeline partition: showcase_panel window ALWAYS maps to OTS plate.
+        # Dual-host timeline stays 100% continuous on unbroken "wide" (zero host_a_med flashes,
+        # zero split-screen host_a_ots_left / host_b_ots_right cuts).
         timeline = {
             "turns": [
                 {"index": 1, "speaker": "host_a", "start_sec": 0.0, "end_sec": 6.0, "rms_peak": 0.3},
@@ -351,21 +348,18 @@ class BroadcastPolishPassTests(unittest.TestCase):
             {"start": 12.07, "end": 21.85, "display_mode": "showcase_panel", "speaker": "host_a", "source": "verified_asset"},
         ]
         cams = direct_cameras_from_turns(timeline, duration=28.0, ratio="16:9", cutaways=cutaways)
+        self.assertEqual(len(cams), 1)
+        self.assertEqual(cams[0]["camera"], "wide")
         self.assertAlmostEqual(cams[0]["start"], 0.0, places=4)
-        self.assertAlmostEqual(cams[-1]["end"], 28.0, places=4)
-        for prev, nxt in zip(cams, cams[1:]):
-            self.assertAlmostEqual(prev["end"], nxt["start"], places=4, msg=f"Timeline gap/overlap: {prev} -> {nxt}")
-        # Every millisecond inside [12.07, 21.85] must be on host_a_ots_left (never wide!).
-        for seg in cams:
-            if seg["end"] > 12.07 and seg["start"] < 21.85:
-                self.assertEqual(seg["camera"], "host_a_ots_left")
+        self.assertAlmostEqual(cams[0]["end"], 28.0, places=4)
 
-    def test_fix3_minimalist_upper_card_ceiling_and_comparison_speaker_slide_routing(self) -> None:
+    def test_fix3_minimalist_upper_card_ceiling_and_comparison_unbroken_routing(self) -> None:
         # 1. Floating upper-center popup_callout stays strictly above Host A/B heads (y + h <= 340 at 1080p)
         popup = broadcast_layout_geometry(1920, 1080, "popup_callout", "host_a")["panel"]
         self.assertLessEqual(popup["y"] + popup["h"], 340, f"popup_callout exceeds y<=340 ceiling: {popup}")
 
-        # 2. 2-column comparison (Platelet vs Endothelium Recovery) routes strictly to 58% showcase_panel
+        # 2. ALL editorial concept cards (including 2-column comparisons like Platelet vs Endothelium Recovery)
+        # route strictly to floating upper-center popup_callout — NEVER split-screen!
         turns = [
             {
                 "index": 1,
@@ -379,7 +373,7 @@ class BroadcastPolishPassTests(unittest.TestCase):
         self.assertEqual(len(res["cutaways"]), 1)
         comp_card = res["cutaways"][0]
         self.assertEqual(comp_card["concept_layout"], "comparison")
-        self.assertEqual(comp_card["display_mode"], "showcase_panel")
+        self.assertEqual(comp_card["display_mode"], "popup_callout")
 
         # 3. Concept cards render cleanly without any micro-kicker text
         card_src = (ROOT / "studio_podcast.py").read_text(encoding="utf-8")
@@ -390,16 +384,16 @@ class BroadcastPolishPassTests(unittest.TestCase):
         from PIL import ImageDraw
         from studio_podcast import _fit_text_lines, _text_width_px
 
-        probe_im = Image.new("RGBA", (1114, 666), (0, 0, 0, 0))
+        probe_im = Image.new("RGBA", (1114, 304), (0, 0, 0, 0))
         draw = ImageDraw.Draw(probe_im)
         col_text_w = 450
         font, size, lines = _fit_text_lines(
             draw,
             "Endothelium (Has Nucleus)",
-            start_size=34,
-            min_size=18,
+            start_size=25,
+            min_size=16,
             max_width_px=col_text_w,
-            max_lines=2,
+            max_lines=1,
             bold=True,
             prefer_single_line=True,
         )
@@ -410,7 +404,7 @@ class BroadcastPolishPassTests(unittest.TestCase):
         # 5. Default studio plate strips bottom title bar / HOST A / horizontal progress line / waveform chrome
         host_a = _cutout(ROOT / "public/assets/avatars/user_host_avatar.jpg")
         host_b = _cutout(ROOT / "public/assets/avatars/female_co_presenter.jpg")
-        default_plate = _plate((1920, 1080), (host_a, host_b), "host_a_ots_left", "Why Low-Dose Aspirin Protects the Heart", "warm_studio")
+        default_plate = _plate((1920, 1080), (host_a, host_b), "wide", "Why Low-Dose Aspirin Protects the Heart", "warm_studio")
         bottom_band = np.asarray(default_plate, dtype=np.float32)[880:1040, 120:1800, :]
         # Solid obsidian bottom caption zone has zero bright title text or gold progress bar crossing it
         self.assertLess(float(bottom_band.max()), 35.0, f"Unexpected bottom chrome pixels in caption band: max={bottom_band.max()}")
@@ -520,47 +514,54 @@ class BroadcastPolishPassTests(unittest.TestCase):
             self.assertNotEqual(k_mt, k_dt)
             self.assertNotEqual(k_dt, k_id)
 
-    def test_dedicated_presentation_slide_layout_and_zero_boundary_bleed(self) -> None:
-        from studio_podcast import direct_cameras_from_turns, rects_overlap
+    def test_cfr_25fps_zero_zoompan_and_calm_executive_body_rhythm_contracts(self) -> None:
+        from studio_podcast import (
+            DIAGRAM_FADE_SEC,
+            FPS,
+            LISTENING_BODY_TEMPO,
+            SHORT_TURN_LISTENING_THRESHOLD_SEC,
+            SPEAKING_BODY_TEMPO,
+            TURN_TRANSITION_FADE_SEC,
+            build_podcast_overlay_filtergraph,
+        )
 
-        # Presentation slide occupies 68%-72% of 1920px canvas; zoomed speaker card sits cleanly on the left (~24.4%)
-        geom = broadcast_layout_geometry(1920, 1080, "showcase_panel", "host_a")
-        panel = geom["panel"]
-        panel_frac = panel["w"] / 1920.0
-        self.assertGreaterEqual(panel_frac, 0.68)
-        self.assertLessEqual(panel_frac, 0.72)
+        # 1. Pipeline locked strictly to CFR 25fps matching host-loops-v2 & Ditto
+        self.assertEqual(FPS, 25)
+        self.assertTrue(0.50 <= SPEAKING_BODY_TEMPO <= 0.55)
+        self.assertTrue(0.40 <= LISTENING_BODY_TEMPO <= 0.45)
+        self.assertEqual(SHORT_TURN_LISTENING_THRESHOLD_SEC, 2.5)
+        self.assertEqual(TURN_TRANSITION_FADE_SEC, 0.25)
+        self.assertEqual(DIAGRAM_FADE_SEC, 0.25)
 
-        host_a = _cutout(ROOT / "public/assets/avatars/user_host_avatar.jpg")
-        host_b = _cutout(ROOT / "public/assets/avatars/female_co_presenter.jpg")
-        card_rect = host_slot_rect((1920, 1080), host_a.size, "host_a_ots_left", "host_a")
-        self.assertIsNotNone(card_rect)
-        assert card_rect is not None
-        self.assertFalse(rects_overlap(card_rect, panel))
-        self.assertFalse(rects_overlap(card_rect, geom["safe_zones"]["captions"]))
-        self.assertFalse(rects_overlap(panel, geom["safe_zones"]["watermark"]))
-        self.assertFalse(rects_overlap(panel, geom["safe_zones"]["captions"]))
+        # 2. Zero `zoompan` anywhere in podcast filtergraph (eliminates card shaking/strobing)
+        panel = broadcast_layout_geometry(1920, 1080, "popup_callout", "host_a")["panel"]
+        steps, out_lbl = build_podcast_overlay_filtergraph(
+            "[base]",
+            [{"input_index": 2, "rect": panel, "start": 1.0, "end": 5.0, "is_video": False}],
+            wm_input_index=3,
+            width=1920,
+            height=1080,
+            lipsync_overlays=[
+                {"input_index": 1, "rect": {"x": 124, "y": 368, "w": 826, "h": 454}, "start": 0.5, "end": 4.5, "mask_input_index": 4},
+            ],
+            desk_input_index=5,
+        )
+        fc = ";".join(steps)
+        self.assertEqual(out_lbl, "[vfinal]")
+        self.assertNotIn("zoompan", fc)
+        self.assertIn("fps=25,settb=AVTB,setpts=PTS-STARTPTS", fc)
+        self.assertIn("alphamerge=eof_action=repeat", fc)
+        self.assertIn("fade=t=in:st=0:d=0.250000:alpha=1", fc)
+        self.assertIn("[fg_desk]", fc)
 
-        # Verify Dedicated Presentation Slide has NO wide-shot studio desk/laptop/mic behind the right slide zone
-        pres_plate = _plate((1920, 1080), (host_a, host_b), "host_a_ots_left", "Presentation Proof", "warm_studio")
-        arr = np.asarray(pres_plate, dtype=np.float32)
-        slide_bg = arr[panel["y"]:panel["y"] + panel["h"], panel["x"]:panel["x"] + panel["w"], :]
-        self.assertLess(float(slide_bg.mean()), 25.0)
-        self.assertLess(float(slide_bg.std()), 8.0)
-
-        # Verify 1.5-frame guard band around showcase_panel cuts prevents 1-frame boundary bleed onto wide shot
-        timeline = {
-            "turns": [
-                {"index": 1, "speaker": "host_b", "start_sec": 0.0, "end_sec": 10.0, "rms_peak": 0.3},
-                {"index": 2, "speaker": "host_a", "start_sec": 10.0, "end_sec": 20.0, "rms_peak": 0.3},
-                {"index": 3, "speaker": "host_b", "start_sec": 20.0, "end_sec": 26.0, "rms_peak": 0.3},
-            ]
-        }
-        cutaways = [{"start": 11.0, "end": 19.0, "display_mode": "showcase_panel", "speaker": "host_a", "source": "concept_card"}]
-        cams = direct_cameras_from_turns(timeline, duration=26.0, ratio="16:9", cutaways=cutaways)
-        pres_segs = [s for s in cams if s["camera"] == "host_a_ots_left"]
-        self.assertEqual(len(pres_segs), 1)
-        self.assertLessEqual(pres_segs[0]["start"], 11.0 - 0.04)
-        self.assertGreaterEqual(pres_segs[0]["end"], 19.0 + 0.04)
+        # 3. Master AND review proxy enforce CFR + zero B-frames + fixed GOP
+        pod_src = (ROOT / "studio_podcast.py").read_text(encoding="utf-8")
+        worker_src = (ROOT / "worker.py").read_text(encoding="utf-8")
+        self.assertIn('"-fps_mode", "cfr"', pod_src)
+        self.assertIn('"-bf", "0"', pod_src)
+        self.assertIn('"-sc_threshold", "0"', pod_src)
+        self.assertIn('"-fps_mode", "cfr"', worker_src)
+        self.assertIn('"-sc_threshold", "0"', worker_src)
 
     def test_fix4_global_posh_voices_and_zero_clipping_2pass_broadcast_master(self) -> None:
         from studio_audio_master import broadcast_voice_polish_filters, master_audio_two_pass, measure_audio_mastering_metrics
